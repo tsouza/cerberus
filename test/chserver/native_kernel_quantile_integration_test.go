@@ -100,15 +100,16 @@ func get(ctx context.Context, mux http.Handler, path string) (int, string) {
 	return rec.Code, rec.Body.String()
 }
 
-// kernelStatements counts the statements that called the kernel since from, by
-// the exception code each ended with, 0 for the ones it answered.
-func (s *server) kernelStatements(ctx context.Context, t *testing.T, from time.Time) map[int32]uint64 {
+// kernelStatements counts the statements of user's that called the kernel since
+// from, by the exception code each ended with, 0 for the ones it answered. A
+// statement refused over a setting is not logged, so it is not counted.
+func (s *server) kernelStatements(ctx context.Context, t *testing.T, user string, from time.Time) map[int32]uint64 {
 	t.Helper()
 	s.flushLogs(ctx, t)
 	rows, err := s.admin.Conn().Query(ctx, `SELECT exception_code, count() FROM system.query_log
-WHERE type != 'QueryStart' AND event_time_microseconds >= fromUnixTimestamp64Micro(?)
+WHERE type != 'QueryStart' AND user = ? AND event_time_microseconds >= fromUnixTimestamp64Micro(?)
   AND position(query, ?) > 0 AND position(query, 'query_log') = 0
-GROUP BY exception_code`, from.UnixMicro(), xcerb.HistogramQuantile.Function()+"(")
+GROUP BY exception_code`, user, from.UnixMicro(), xcerb.HistogramQuantile.Function()+"(")
 	if err != nil {
 		t.Fatalf("%s: query_log: %v", s.image, err)
 	}
@@ -162,8 +163,8 @@ func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 			s := startKernelServer(ctx, t, image)
 			s.exec(ctx, t, "CREATE DATABASE "+fixtureDB)
 			client := s.client(t, adminUser, adminPassword, chclient.Config{Database: fixtureDB})
-			refused := s.client(t, s.constrainedUser(ctx, t, "refused", chclient.SettingWebAssemblyMaxFuel+" = 1 CONST"),
-				adminPassword, chclient.Config{Database: fixtureDB})
+			refusedUser := s.constrainedUser(ctx, t, "refused", chclient.SettingWebAssemblyMaxFuel+" = 1 CONST")
+			refused := s.client(t, refusedUser, adminPassword, chclient.Config{Database: fixtureDB})
 			type pair struct {
 				name              string
 				generated, kernel chopt.EnabledSet
@@ -206,15 +207,15 @@ func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 					}
 				}
 			})
-			counts := s.kernelStatements(ctx, t, start)
+			counts := s.kernelStatements(ctx, t, adminUser, start)
 			t.Logf("%s: %d fixtures; statements with the kernel by exception code: %v", image, fixtures, counts)
 			for code := range counts {
-				if code != 0 && code != codeThrowIf && code != codeSettingConstraint {
+				if code != 0 && code != codeThrowIf {
 					t.Errorf("%s: %d statement(s) with the kernel failed with code %d", image, counts[code], code)
 				}
 			}
-			if fallbacks := uint64(fixtures * len(pairs)); counts[codeSettingConstraint] < fallbacks {
-				t.Errorf("%s: the server refused the kernel to %d statement(s); want at least %d", image, counts[codeSettingConstraint], fallbacks)
+			if ran := s.kernelStatements(ctx, t, refusedUser, start); len(ran) != 0 {
+				t.Errorf("%s: the kernel ran for the user it is refused to: %v", image, ran)
 			}
 			if counts[0] <= counts[codeThrowIf] {
 				t.Errorf("%s: the kernel answered %d statement(s) and the guard refused %d", image, counts[0], counts[codeThrowIf])
@@ -226,9 +227,6 @@ func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 // codeThrowIf is ClickHouse's FUNCTION_THROW_IF_VALUE_IS_NON_ZERO, what the
 // kernel's input guard fails a statement with.
 const codeThrowIf = 395
-
-// codeSettingConstraint is ClickHouse's SETTING_CONSTRAINT_VIOLATION.
-const codeSettingConstraint = 452
 
 // kernelFixture returns the API path that evaluates c's query as the fixture
 // does and the schema it lowers over, and whether the kernel answers a
@@ -607,7 +605,9 @@ FROM numbers(50 * 41)`)
 				}
 				want[i] = body
 			}
-			require := func(state string, mux http.Handler, code int32) {
+			// require serves every path to user and holds the statements that
+			// called the kernel to want, as kernelStatements counts them.
+			require := func(state, user string, mux http.Handler, wantStatements map[int32]uint64) {
 				t.Helper()
 				from := time.Now()
 				for i, path := range paths {
@@ -615,32 +615,33 @@ FROM numbers(50 * 41)`)
 						t.Errorf("%s: GET %s: HTTP %d\n%s\nwant\n%s", state, path, status, body, want[i])
 					}
 				}
-				if counts := s.kernelStatements(ctx, t, from); len(counts) != 1 || counts[code] != uint64(len(paths)) {
-					t.Errorf("%s: statements with the kernel by exception code = %v; want %d with %d", state, counts, len(paths), code)
+				if counts := s.kernelStatements(ctx, t, user, from); !maps.Equal(counts, wantStatements) {
+					t.Errorf("%s: statements with the kernel by exception code = %v; want %v", state, counts, wantStatements)
 				}
 			}
+			each := func(code int32) map[int32]uint64 { return map[int32]uint64{code: uint64(len(paths))} }
 
 			function := xcerb.HistogramQuantile.Function()
-			require("installed", with, 0)
+			require("installed", adminUser, with, each(0))
 			for user, pinned := range map[string]string{
 				"pinned_fuel": chclient.SettingWebAssemblyMaxFuel + " = 100000 CONST",
 				"pinned_rows": chclient.SettingWebAssemblyMaxInputBlockSize + " = 65536 CONST",
 			} {
 				s.constrainedUser(ctx, t, user, pinned)
-				require(user, kernelMux(s.client(t, user, adminPassword, chclient.Config{}), schema.DefaultOTelMetrics(), set), codeSettingConstraint)
+				require(user, user, kernelMux(s.client(t, user, adminPassword, chclient.Config{}), schema.DefaultOTelMetrics(), set), nil)
 				requireNoKernel(user, user)
 			}
 			s.exec(ctx, t, "DROP FUNCTION "+function)
 			s.exec(ctx, t, "CREATE FUNCTION "+function+" LANGUAGE WASM FROM 'xcerb' :: '"+xcerb.HistogramQuantile.Export()+"' "+
 				"ARGUMENTS (phis Array(Float64), counts Array(Float64)) RETURNS Array(Float64) "+
 				"ABI BUFFERED_V1 DETERMINISTIC SETTINGS serialization_format = 'RowBinary'")
-			require("another signature", with, codeArgumentsDoNotMatch)
+			require("another signature", adminUser, with, each(codeArgumentsDoNotMatch))
 			requireNoKernel("another signature", adminUser)
 			s.exec(ctx, t, "DROP FUNCTION "+function)
 			if probes.Load() != 0 {
 				t.Errorf("%d probe(s) asked for before a name was unknown", probes.Load())
 			}
-			require("dropped", with, codeUnknownFunction)
+			require("dropped", adminUser, with, each(codeUnknownFunction))
 			if got := probes.Load(); got != int64(len(paths)) {
 				t.Errorf("%d probe(s) asked for by %d statement(s) over an unknown function", got, len(paths))
 			}
