@@ -2,6 +2,7 @@ package logql
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
@@ -95,24 +96,42 @@ const (
 	seriesHashAlias   = "_logql_series_hash"
 )
 
+// groupedLabelColumn is the column of a [hashedSeriesKey] that holds the i-th
+// label its reader groups by.
+func groupedLabelColumn(i int) string { return "_logql_grouped_" + strconv.Itoa(i) }
+
 // hashedSeriesKey is the key columns of a window whose reader needs of a series
 // only the labels by groups by, where identity is its canonical labels map: the
-// [seriesHash] of the map, which is far shorter than the map, and, when there
-// are any, the grouped labels under the names [levelAwareGroupKey] reads them
-// by.
+// [seriesHash] of the map, which is far shorter than the map, and the value of
+// each grouped label. The reader takes the values from their columns
+// ([hashedGroupBy]) rather than resolving a label among its spellings again:
+// ClickHouse substitutes the inner reads for each outer one when it pushes a
+// filter down, so a second resolution multiplies what the statement costs to
+// plan.
 func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping, s schema.Logs) []chplan.Projection {
 	labels := rows.define(seriesLabelsAlias, identity)
 	key := []chplan.Projection{{Expr: seriesHash(labels), Alias: seriesHashAlias}}
-	if by == nil || len(by.Groups) == 0 {
+	if by == nil {
 		return key
 	}
-	named := s
-	named.ResourceAttributesColumn = seriesLabelsAlias
-	var grouped []chplan.Expr
-	for _, label := range by.Groups {
-		grouped = append(grouped, &chplan.LitString{V: groupedName(label)}, levelAwareGroupKey(label, named))
+	s.ResourceAttributesColumn = seriesLabelsAlias
+	for i, label := range by.Groups {
+		key = append(key, chplan.Projection{Expr: levelAwareGroupKey(label, s), Alias: groupedLabelColumn(i)})
 	}
-	return append(key, chplan.Projection{Expr: fnCall(chplan.FnMap, grouped...), Alias: s.ResourceAttributesColumn})
+	return key
+}
+
+// hashedGroupBy is the i-th grouping key of an aggregation over input, and
+// whether input keeps its series under a [hashedSeriesKey].
+func hashedGroupBy(input chplan.Node, i int) (chplan.Expr, bool) {
+	w, ok := input.(*chplan.RangeWindow)
+	if !ok || len(w.GroupBy) == 0 {
+		return nil, false
+	}
+	if key, ok := w.GroupBy[0].(*chplan.ColumnRef); !ok || key.Name != seriesHashAlias {
+		return nil, false
+	}
+	return &chplan.ColumnRef{Name: groupedLabelColumn(i)}, true
 }
 
 // seriesHash is a 128-bit hash of a canonical labels map, as wide as the one

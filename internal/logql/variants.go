@@ -81,28 +81,30 @@ func lowerMultiVariant(e *syntax.MultiVariantExpr, s schema.Logs, lc lowerCtx) (
 	}
 
 	armCtx := lc
+	merging := 0
 	for _, v := range variants {
 		armCtx.variantArmsReadLine = armCtx.variantArmsReadLine || readsLogLine(v)
-		if agg, ok := v.(*syntax.VectorAggregationExpr); ok && !mergesSeries(agg) {
-			armCtx.variantSplitsSeries = true
+		if agg, ok := v.(*syntax.VectorAggregationExpr); ok && mergesSeries(agg) {
+			merging++
 		}
 	}
-	lowered := make([]chplan.Node, 0, len(variants))
-	for i, v := range variants {
-		ve, ok := v.(syntax.Expr)
-		if !ok {
-			return nil, fmt.Errorf("logql: variant %d is not an Expr (%T)", i, v)
-		}
-		_, armCtx.variantRange = ve.(*syntax.RangeAggregationExpr)
-		inner, err := lower(ve, s, armCtx)
-		if err != nil {
-			return nil, fmt.Errorf("logql: variant %d: %w", i, err)
-		}
-		lowered = append(lowered, inner)
+	lowered, err := lowerVariantArms(variants, s, armCtx)
+	if err != nil {
+		return nil, err
 	}
-
 	// Fused shape: one scan feeding every arm's aggregation.
-	if top, ok := fuseVariants(lowered); ok {
+	top, fused := fuseVariants(lowered)
+	if !fused && merging > 0 && merging < len(variants) {
+		// A sum that merges its series ([mergesSeries]) shares no window with
+		// an arm that needs them apart. It can when it keeps them apart too.
+		armCtx.variantSplitsSeries = true
+		split, err := lowerVariantArms(variants, s, armCtx)
+		if err != nil {
+			return nil, err
+		}
+		top, fused = fuseVariants(split)
+	}
+	if fused {
 		return variantFusedSampleShape(top, s, lc)
 	}
 
@@ -119,6 +121,24 @@ func lowerMultiVariant(e *syntax.MultiVariantExpr, s schema.Logs, lc lowerCtx) (
 	// the series with `__variant__="0"`. UnionAll with one input renders
 	// as the bare arm (no UNION ALL keyword), which is correct.
 	return &chplan.UnionAll{Inputs: arms}, nil
+}
+
+// lowerVariantArms lowers each arm of `variants(...)` under lc.
+func lowerVariantArms(variants []syntax.SampleExpr, s schema.Logs, lc lowerCtx) ([]chplan.Node, error) {
+	lowered := make([]chplan.Node, 0, len(variants))
+	for i, v := range variants {
+		ve, ok := v.(syntax.Expr)
+		if !ok {
+			return nil, fmt.Errorf("logql: variant %d is not an Expr (%T)", i, v)
+		}
+		_, lc.variantRange = ve.(*syntax.RangeAggregationExpr)
+		arm, err := lower(ve, s, lc)
+		if err != nil {
+			return nil, fmt.Errorf("logql: variant %d: %w", i, err)
+		}
+		lowered = append(lowered, arm)
+	}
+	return lowered, nil
 }
 
 // readsLogLine reports whether e evaluates a range function whose

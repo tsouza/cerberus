@@ -1,6 +1,7 @@
 package logql
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,14 @@ func TestSeriesKeyFollowsWhatTheAggregationReads(t *testing.T) {
 		// The aggregation needs the series apart and answers its groups.
 		`sum(avg_over_time` + unwrap + `)`:                                                hash(""),
 		`sum(max_over_time` + unwrap + `)`:                                                hash(""),
+		`sum(min_over_time` + unwrap + `)`:                                                hash(""),
+		`sum(first_over_time` + unwrap + `)`:                                              hash(""),
+		`sum(last_over_time` + unwrap + `)`:                                               hash(""),
+		`sum(stddev_over_time` + unwrap + `)`:                                             hash(""),
+		`sum(stdvar_over_time` + unwrap + `)`:                                             hash(""),
+		`sum(quantile_over_time(0.5, ` + strings.Trim(unwrap, "()") + `))`:                hash(""),
+		`sum(rate_counter` + unwrap + `)`:                                                 hash(""),
+		`sum(rate` + unwrap + `)`:                                                         labels(""),
 		`avg(count_over_time` + traces + `)`:                                              hash(""),
 		`min(count_over_time` + traces + `)`:                                              hash(""),
 		`max(count_over_time` + traces + `)`:                                              hash(""),
@@ -72,20 +81,23 @@ func TestSeriesKeyFollowsWhatTheAggregationReads(t *testing.T) {
 	}
 }
 
-// TestVariantArmsKeepTheirSeriesAlike pins that a sum beside another vector
-// aggregation of `variants(...)` keeps its series as that one does, so that the
-// two share one window, and that a sum beside a range aggregation, which it
-// shares none with, merges them.
+// TestVariantArmsKeepTheirSeriesAlike pins that a sum of `variants(...)` keeps
+// its series apart where that lets it share one window with the other arms, and
+// merges them beside an arm it shares none with.
 func TestVariantArmsKeepTheirSeriesAlike(t *testing.T) {
 	t.Parallel()
 	const count, bytes = `count_over_time({TraceId=~"a.+"}[5m])`, `bytes_over_time({TraceId=~"a.+"}[5m])`
 	const unwrap = `({TraceId=~"a.+"} | logfmt | unwrap n [5m])`
 	merged, split, whole := seriesKey{}, seriesKey{hashed: true}, seriesKey{labels: "TraceId"}
 	for arms, want := range map[string][]seriesKey{
-		`sum(` + count + `), sum(` + bytes + `)`:                             {merged},
-		`sum(sum_over_time` + unwrap + `), sum(avg_over_time` + unwrap + `)`: {split},
-		`sum(avg_over_time` + unwrap + `), sum(sum_over_time` + unwrap + `)`: {split},
-		`sum(` + count + `), ` + count:                                       {merged, whole},
+		`sum(` + count + `), sum(` + bytes + `)`:                                       {merged},
+		`sum(sum_over_time` + unwrap + `), sum(avg_over_time` + unwrap + `)`:           {split},
+		`sum(avg_over_time` + unwrap + `), sum(sum_over_time` + unwrap + `)`:           {split},
+		`sum(` + count + `), ` + count:                                                 {merged, whole},
+		`sum(` + count + `), max(` + count + `)`:                                       {merged, split},
+		`max(` + count + `), sum(` + count + `)`:                                       {split, merged},
+		`sum(sum_over_time` + unwrap + `), sum by (job) (avg_over_time` + unwrap + `)`: {merged, {hashed: true, labels: "job"}},
+		`sum(` + count + `), sum(` + bytes + `), max(` + count + `)`:                   {merged, merged, split},
 	} {
 		t.Run(arms, func(t *testing.T) {
 			t.Parallel()
@@ -156,27 +168,34 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 	if w.GroupBy[0].(*chplan.ColumnRef).Name != seriesHashAlias {
 		t.Errorf("the window groups by %v first, want the hash", w.GroupBy[0])
 	}
-	if grouped := columns[resource]; grouped != nil {
-		if len(w.GroupBy) != 2 || w.GroupBy[1].(*chplan.ColumnRef).Name != resource {
-			t.Errorf("the window groups by %v, want the hash and the grouped labels", w.GroupBy)
+	// A hash of fewer bits would merge series by chance.
+	if !strings.HasPrefix(emittedSQL(t, hash), "sipHash128(") {
+		t.Errorf("the hash is %s, want a sipHash128", emittedSQL(t, hash))
+	}
+	if columns[resource] != nil {
+		t.Error("the key holds a labels map beside the hash")
+	}
+	var grouped []string
+	for i, key := range w.GroupBy[1:] {
+		column := key.(*chplan.ColumnRef).Name
+		if column != groupedLabelColumn(i) {
+			t.Errorf("the window groups by %s, want %s", column, groupedLabelColumn(i))
 		}
-		var names []string
-		for i, arg := range grouped.(*chplan.FuncCall).Args {
-			if i%2 == 0 {
-				names = append(names, arg.(*chplan.LitString).V)
-			}
-		}
-		held = strings.Join(names, ",")
-		chplan.InspectExpr(grouped, func(e chplan.Expr) bool {
-			if c, ok := e.(*chplan.ColumnRef); ok && c.Name != seriesLabelsAlias {
-				t.Errorf("the grouped labels read the column %s, want the labels of the series", c.Name)
+		name := ""
+		chplan.InspectExpr(columns[column], func(e chplan.Expr) bool {
+			switch v := e.(type) {
+			case *chplan.ColumnRef:
+				if v.Name != seriesLabelsAlias {
+					t.Errorf("the grouped label %s reads the column %s, want the labels of the series", column, v.Name)
+				}
+			case *chplan.LitString:
+				name = cmp.Or(name, v.V)
 			}
 			return true
 		})
-		if held == "" {
-			t.Error("the key has a column of grouped labels and none in it")
-		}
+		grouped = append(grouped, name)
 	}
+	held = strings.Join(grouped, ",")
 	chplan.Walk(w.Input, func(n chplan.Node) bool {
 		if p, ok := n.(*chplan.Project); ok {
 			for _, projection := range p.Projections {

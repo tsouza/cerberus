@@ -79,10 +79,9 @@ type lowerCtx struct {
 	// it reads of the series decides their key ([hashedSeriesKey]).
 	enclosing *syntax.VectorAggregationExpr
 
-	// variantSplitsSeries marks the lowering of an arm of `variants(...) of
-	// (...)` beside a vector aggregation that needs every series. The arm keeps every series
-	// too, even where enclosing merges them, so that the two can share one row
-	// stage ([fuseVariantArms]).
+	// variantSplitsSeries marks the lowering of the arms of `variants(...) of
+	// (...)` that can share one window ([fuseVariants]) only when each keeps
+	// every series, also where enclosing merges them.
 	variantSplitsSeries bool
 
 	// variantRange marks the lowering of a range aggregation that is itself

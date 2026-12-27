@@ -47,7 +47,7 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 		return nil, err
 	}
 
-	groupBy, aliases := vectorAggregationGroupBy(e, s)
+	groupBy, aliases := vectorAggregationGroupBy(e, input, s)
 	aggFunc, err := buildVectorAggFunc(e, s)
 	if err != nil {
 		return nil, err
@@ -105,7 +105,7 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 // produces. Without this, `sum by (level) (...)` collapses every record
 // into one empty-value group (the user-facing reason 15 loki-compat
 // `matrix length: expected=4 actual=1` failures persisted post-PR #545).
-func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs) ([]chplan.Expr, []string) {
+func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, input chplan.Node, s schema.Logs) ([]chplan.Expr, []string) {
 	if e.Grouping == nil {
 		return nil, nil
 	}
@@ -131,7 +131,11 @@ func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs) ([
 	out := make([]chplan.Expr, 0, len(e.Grouping.Groups))
 	aliases := make([]string, 0, len(e.Grouping.Groups))
 	for i, label := range e.Grouping.Groups {
-		out = append(out, levelAwareGroupKey(label, s))
+		key, ok := hashedGroupBy(input, i)
+		if !ok {
+			key = levelAwareGroupKey(label, s)
+		}
+		out = append(out, key)
 		aliases = append(aliases, fmt.Sprintf("gkey_%d", i))
 	}
 	return out, aliases
