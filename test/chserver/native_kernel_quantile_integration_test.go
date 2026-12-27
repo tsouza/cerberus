@@ -529,9 +529,7 @@ FROM numbers(%d)`, kernelRungCap, kernelRungCap-1, rows))
 						settings[name] = value
 					}
 				}
-				for name, value := range more {
-					settings[name] = value
-				}
+				maps.Copy(settings, more)
 				answers, err := s.ladderAnswers(ctx, t, plan, settings)
 				if want := rows * len(kernelPhis); err == nil && len(answers) != want {
 					t.Errorf("%d answers; want %d", len(answers), want)

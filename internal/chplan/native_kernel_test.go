@@ -46,6 +46,14 @@ func TestWithoutNativeKernels_ClearsEveryQuantile(t *testing.T) {
 			t.Errorf("%s: HasNativeKernel = true on a plan with none", name)
 		}
 	}
+	if !chplan.CallsNativeKernel(quantile("kernel")) || !chplan.CallsNativeKernel(&chplan.HistogramQuantiles{Histogram: quantile("kernel")}) {
+		t.Error("CallsNativeKernel = false on a quantile a kernel answers")
+	}
+	for _, n := range []chplan.Node{quantile(""), &chplan.HistogramQuantiles{}, &chplan.Limit{Input: quantile("kernel"), Count: 1}} {
+		if chplan.CallsNativeKernel(n) {
+			t.Errorf("CallsNativeKernel(%T) = true on a node no kernel answers", n)
+		}
+	}
 	if chplan.HasNativeKernel(nil) {
 		t.Error("HasNativeKernel(nil) = true")
 	}

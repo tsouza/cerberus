@@ -32,6 +32,13 @@ const (
 // query with the generated SQL instead ([WithoutNativeKernels]).
 const NativeKernelInputMessage = "a histogram ladder is outside the domain of the native kernel"
 
+// CallsNativeKernel reports whether n itself, not the plan below it, is
+// answered by a native kernel.
+func CallsNativeKernel(n Node) bool {
+	h := histogramQuantileOf(n)
+	return h != nil && h.NativeKernel != ""
+}
+
 // HasNativeKernel reports whether plan calls a native kernel anywhere, the
 // plans embedded in its expressions included.
 func HasNativeKernel(plan Node) bool {
@@ -57,14 +64,21 @@ func forEachHistogramQuantile(plan Node, visit func(*HistogramQuantile)) {
 		return
 	}
 	WalkDeep(plan, func(n Node) bool {
-		switch v := n.(type) {
-		case *HistogramQuantile:
-			visit(v)
-		case *HistogramQuantiles:
-			if v.Histogram != nil {
-				visit(v.Histogram)
-			}
+		if h := histogramQuantileOf(n); h != nil {
+			visit(h)
 		}
 		return true
 	})
+}
+
+// histogramQuantileOf returns the classic-histogram quantile n is, or the one
+// a HistogramQuantiles wraps, and nil for any other node.
+func histogramQuantileOf(n Node) *HistogramQuantile {
+	switch v := n.(type) {
+	case *HistogramQuantile:
+		return v
+	case *HistogramQuantiles:
+		return v.Histogram
+	}
+	return nil
 }
