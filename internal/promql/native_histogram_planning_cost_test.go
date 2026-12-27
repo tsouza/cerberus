@@ -73,7 +73,7 @@ func TestNativeHistogramTrim_KeptCountsRenderOnce(t *testing.T) {
 						t.Errorf("the statement writes %s %d times, want %d", value, got, want)
 					}
 				}
-				if got := strings.Count(sql, "multiIf((`HistogramZeroCount` = ?)"); got != 1 {
+				if got := strings.Count(sql, "multiIf((`_untrimmed_HistogramZeroCount` = ?)"); got != 1 {
 					t.Errorf("the statement writes the surviving zero count %d times, want 1", got)
 				}
 			})
