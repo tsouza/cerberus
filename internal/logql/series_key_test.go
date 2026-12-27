@@ -167,6 +167,12 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 			}
 		}
 		held = strings.Join(names, ",")
+		chplan.InspectExpr(grouped, func(e chplan.Expr) bool {
+			if c, ok := e.(*chplan.ColumnRef); ok && c.Name != seriesLabelsAlias {
+				t.Errorf("the grouped labels read the column %s, want the labels of the series", c.Name)
+			}
+			return true
+		})
 		if held == "" {
 			t.Error("the key has a column of grouped labels and none in it")
 		}

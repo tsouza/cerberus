@@ -18,6 +18,7 @@ import (
 	_ "github.com/chdb-io/chdb-go/chdb/driver"
 
 	"github.com/tsouza/cerberus/internal/api/format"
+	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/logql"
@@ -215,6 +216,43 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestSeriesHashTellsLabelsApart pins that label sets hash alike only when they
+// are the same, also where a name or value holds what [seriesHash] writes
+// between them or for it.
+func TestSeriesHashTellsLabelsApart(t *testing.T) {
+	db, err := sql.Open("chdb", "")
+	if err != nil {
+		t.Fatalf("open chdb: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sets := []string{
+		`map()`,
+		`map('a', '')`,
+		`map('a', '1', 'b', '2')`,
+		`map('a', '2', 'b', '1')`,
+		`map('a', '1', 'c', '2')`,
+		`map('a', '12', 'b', '')`,
+		`map('a', '1~12', 'b', '3')`,
+		`map('a', '1', 'b', '2~13')`,
+		`map('a', '1~012', 'b', '3')`,
+		`map('a', '1~', 'b', '12~13')`,
+		`map('a~1b', '1')`,
+		`map('a', 'b~11')`,
+	}
+	var arms []string
+	for _, set := range append(sets, sets...) {
+		arms = append(arms, "SELECT CAST("+set+", 'Map(LowCardinality(String), String)') AS m")
+	}
+	var hashes int
+	query := "SELECT uniqExact(" + emittedSQL(t, seriesHash(&chplan.ColumnRef{Name: "m"})) + ") FROM (" + strings.Join(arms, " UNION ALL ") + ")"
+	if err := db.QueryRow(query).Scan(&hashes); err != nil {
+		t.Fatalf("query: %v\nsql: %s", err, query)
+	}
+	if hashes != len(sets) {
+		t.Errorf("%d label sets have %d hashes", len(sets), hashes)
 	}
 }
 

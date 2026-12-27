@@ -89,31 +89,43 @@ func (r pipelineRow) matchesManyValues() bool {
 }
 
 // The columns of a [hashedSeriesKey]: the labels as the row stage defines them,
-// which a key with grouped labels reads twice, and their hash.
+// which the key reads more than once, and their hash.
 const (
 	seriesLabelsAlias = "_logql_series_labels"
 	seriesHashAlias   = "_logql_series_hash"
 )
 
 // hashedSeriesKey is the key columns of a window whose reader needs of a series
-// only the labels by groups by, where identity is its canonical labels map: a
-// 128-bit hash of the map, which is far shorter than the map, and, when there
+// only the labels by groups by, where identity is its canonical labels map: the
+// [seriesHash] of the map, which is far shorter than the map, and, when there
 // are any, the grouped labels under the names [levelAwareGroupKey] reads them
-// by. The hash is as wide as the one ClickHouse's own uniqExact tells strings
-// apart by.
+// by.
 func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping, s schema.Logs) []chplan.Projection {
-	hash := func(labels chplan.Expr) chplan.Projection {
-		return chplan.Projection{Expr: fnCall(chplan.FnSipHash128, labels), Alias: seriesHashAlias}
-	}
-	if by == nil || len(by.Groups) == 0 {
-		return []chplan.Projection{hash(identity)}
-	}
 	labels := rows.define(seriesLabelsAlias, identity)
+	key := []chplan.Projection{{Expr: seriesHash(labels), Alias: seriesHashAlias}}
+	if by == nil || len(by.Groups) == 0 {
+		return key
+	}
 	named := s
 	named.ResourceAttributesColumn = seriesLabelsAlias
 	var grouped []chplan.Expr
 	for _, label := range by.Groups {
 		grouped = append(grouped, &chplan.LitString{V: groupedName(label)}, levelAwareGroupKey(label, named))
 	}
-	return []chplan.Projection{hash(labels), {Expr: fnCall(chplan.FnMap, grouped...), Alias: s.ResourceAttributesColumn}}
+	return append(key, chplan.Projection{Expr: fnCall(chplan.FnMap, grouped...), Alias: s.ResourceAttributesColumn})
+}
+
+// seriesHash is a 128-bit hash of a canonical labels map, as wide as the one
+// ClickHouse's own uniqExact tells strings apart by. It hashes the names and
+// values as one string, because ClickHouse hashes a map one element at a time,
+// which costs more than grouping by the map does. Two maps never share a
+// string: a `~` in a name or value is written `~0` and each end is written `~1`.
+func seriesHash(labels chplan.Expr) chplan.Expr {
+	const mark, escapedMark, end, part = "~", "~0", "~1", "s"
+	escaped := &chplan.Lambda{
+		Params: []string{part},
+		Body:   fnCall(chplan.FnReplaceAll, &chplan.BareIdent{Name: part}, &chplan.LitString{V: mark}, &chplan.LitString{V: escapedMark}),
+	}
+	parts := fnCall(chplan.FnArrayConcat, fnCall(chplan.FnMapKeys, labels), fnCall(chplan.FnMapValues, labels))
+	return fnCall(chplan.FnSipHash128, fnCall(chplan.FnArrayStringConcat, fnCall(chplan.FnArrayMap, escaped, parts), &chplan.LitString{V: end}))
 }
