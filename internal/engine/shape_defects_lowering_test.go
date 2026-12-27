@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -157,7 +158,7 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := engine.SharedQuerySettingsForTest(shapeDefectFleetRules(), tc.plan(t))
+			got := engine.SharedQuerySettingsForTest(shapeDefectFleetRules(), tc.plan(t), strings.Fields(tc.name)[0])
 			if got[settingQCC] != tc.wantQCC {
 				t.Errorf("%s = %v; want %v", settingQCC, got[settingQCC], tc.wantQCC)
 			}

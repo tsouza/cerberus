@@ -11,6 +11,8 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/solver"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // defaultRules returns SettingsRules with both flags ON and the default OTel
@@ -1182,5 +1184,37 @@ func TestClassicBucketLayoutTwoLevelBound_YieldsToTheExpHistogramWindow(t *testi
 				t.Fatalf("%s = %v (stamped %v); want %v", settingGroupByTwoLevelThresholdBytes, got, ok, tc.want)
 			}
 		})
+	}
+}
+
+// TestHistogramAdaptiveAggregatorOff_LanguageReachesBothRoutes pins that each
+// dispatch route hands the rule its query language: a LogQL window keeps the
+// adaptive aggregator without its byte limit, and the same plan served for
+// PromQL or TraceQL switches the aggregator off.
+func TestHistogramAdaptiveAggregatorOff_LanguageReachesBothRoutes(t *testing.T) {
+	t.Parallel()
+	rules := SettingsRules{HistogramAdaptiveAggregatorOff: true}
+	plan := &chplan.RangeWindow{Input: &chplan.Scan{Table: "otel_logs"}}
+	// Literals: the values the measurements validated.
+	const stamped = 0
+	for language, want := range map[string]string{
+		telemetry.QLLogQL:   "adaptive_aggregator_freeze_threshold_bytes",
+		telemetry.QLPromQL:  "enable_adaptive_aggregator",
+		telemetry.QLTraceQL: "enable_adaptive_aggregator",
+	} {
+		routeA, _ := (&Engine{Settings: rules}).execContext(context.Background(), plan, language, nil)
+		routeB := routeBExecCtx(context.Background(), language, chclient.ResponseShapeMatrix, &solver.Decision{K: 1},
+			plan, 0, rules, 0, false, ResourceBoundOverrides{}, 1, 0, 0, nil)
+		for route, ctx := range map[string]context.Context{"A": routeA, "B": routeB} {
+			for _, setting := range []string{"adaptive_aggregator_freeze_threshold_bytes", "enable_adaptive_aggregator"} {
+				var wantValue any
+				if setting == want {
+					wantValue = stamped
+				}
+				if got := settingValue(ctx, setting); got != wantValue {
+					t.Errorf("%s on route %s: %s = %v; want %v", language, route, setting, got, wantValue)
+				}
+			}
+		}
 	}
 }

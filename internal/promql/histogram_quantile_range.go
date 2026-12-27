@@ -657,7 +657,6 @@ func buildHistogramNativeRangeTreeMerge(
 		fold,
 		shape.windowFn,
 		winIn,
-		expHistogramValuedWindowScalars(fold, s),
 		s,
 	)
 
