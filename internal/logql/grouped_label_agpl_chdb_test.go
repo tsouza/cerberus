@@ -47,10 +47,12 @@ var groupedLabelStreams = map[string][]groupedLabelStream{
 
 // groupedLabelRows are the kinds of row a query reads: rows whose value
 // converts, rows whose value does not, and rows one of the parsers fails on.
+// That parser comes first: the reference runs no parser once the labels the
+// query reads are extracted (#5022).
 var groupedLabelRows = []string{
 	`{service_name=~".+", job="clean"} | logfmt | unwrap n`,
 	`{service_name=~".+", job="oops"} | logfmt | unwrap n`,
-	`{service_name=~".+", job="mixed"} | logfmt | unpack | unwrap n`,
+	`{service_name=~".+", job="mixed"} | unpack | logfmt | unwrap n`,
 }
 
 // groupedLabelQueries are aggregations by each of the labels, over series an
