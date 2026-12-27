@@ -111,7 +111,9 @@ var envDocGroups = []envDocGroup{
 	{
 		Name: "ClickHouse HTTP-protocol knobs",
 		Intro: "Consulted only under `CERBERUS_CH_PROTOCOL=http`; setting any of them under\n" +
-			"`native` is **rejected at startup** (they would be silently ignored).",
+			"`native` is **rejected at startup** (they would be silently ignored).\n\n" +
+			"HTTP redirects are not followed: a redirect response fails the query. Set\n" +
+			"`CERBERUS_CH_ADDR` and `CERBERUS_CH_HTTP_URL_PATH` to the final endpoint.",
 	},
 	{
 		Name: groupConnectionPool,
