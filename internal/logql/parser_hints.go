@@ -132,8 +132,9 @@ func nodeFields(node parse.Node) []string {
 
 // logfmtReads is what a typed `| logfmt` reads of the line for the labels it
 // names, as the reference's LogfmtExpressionParser does. A pair sets the label
-// whose source its key is, or else the label its key names, and the last pair
-// that sets a label stands. Except that
+// whose source its key is, or else the label its key names. The last pair that
+// sets a label stands, but the first of a label moved away from a stream label,
+// which counts as extracted from then on. Except that
 //
 //   - a pair whose key the stage does not name as a label is skipped once a
 //     stage before extracted that key, and, where only some labels are
@@ -198,9 +199,13 @@ func (r logfmtReads) value(e syntax.LabelExtractionExpr) chplan.Expr {
 	if sets == nil {
 		return &chplan.LitString{V: ""}
 	}
-	last := jsonTupleField(r.pairAt(sets, lastPair), jsonPairValueField)
+	var position chplan.Expr = &chplan.LitInt{V: firstPair}
+	if !r.before.stream.has(e.Identifier) {
+		position = fnCall(chplan.FnIf, r.before.stream.collides(&chplan.LitString{V: e.Identifier}), position, &chplan.LitInt{V: lastPair})
+	}
+	standing := jsonTupleField(r.pairAt(sets, position), jsonPairValueField)
 	if r.stops == nil {
-		return last
+		return standing
 	}
 	var any chplan.Expr
 	for _, o := range r.exprs {
@@ -214,9 +219,9 @@ func (r logfmtReads) value(e syntax.LabelExtractionExpr) chplan.Expr {
 		&chplan.Lambda{Params: []string{logfmtPairParam}, Body: fnCall(
 			chplan.FnIf, chplan.CloneExpr(sets), logfmtPairField(jsonPairValueField), &chplan.LitString{V: ""},
 		)},
-		fnCall(chplan.FnArray, r.pairAt(any, firstPair)),
+		fnCall(chplan.FnArray, r.pairAt(any, &chplan.LitInt{V: firstPair})),
 	)
-	return fnCall(chplan.FnIf, chplan.CloneExpr(r.stops), fnCall(chplan.FnArrayElement, first, &chplan.LitInt{V: firstPair}), last)
+	return fnCall(chplan.FnIf, chplan.CloneExpr(r.stops), fnCall(chplan.FnArrayElement, first, &chplan.LitInt{V: firstPair}), standing)
 }
 
 const (
@@ -233,10 +238,10 @@ func logfmtPairField(field int64) chplan.Expr {
 
 // pairAt is the pair at position among those of the line sets holds of, a pair
 // of empty strings where there is none.
-func (r logfmtReads) pairAt(sets chplan.Expr, position int64) chplan.Expr {
+func (r logfmtReads) pairAt(sets, position chplan.Expr) chplan.Expr {
 	return fnCall(
 		chplan.FnArrayElement,
 		fnCall(chplan.FnArrayFilter, &chplan.Lambda{Params: []string{logfmtPairParam}, Body: chplan.CloneExpr(sets)}, chplan.CloneExpr(r.pairs)),
-		&chplan.LitInt{V: position},
+		position,
 	)
 }
