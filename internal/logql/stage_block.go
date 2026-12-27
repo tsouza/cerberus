@@ -8,69 +8,70 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// maxStageExpansion bounds the expanded size, in expression nodes, of a value
-// a pipeline stage defines and a filter reads: its size with every read of a
-// stage's value replaced by that value's own expanded size. ClickHouse merges
-// the layers below a filter into the scan and then visits the condition as a
-// tree, once for each path from the condition to a value, so its planning
-// cost follows the expanded size and not the size of the text. A stage that
-// reads the labels and the structured metadata before it several times, as
-// each rename of a `| label_format` does, multiplies that size, so a few
-// stages reach hundreds of thousands of nodes. Past the bound
+// maxConditionExpansion bounds the expanded size, in expression nodes, of a
+// filter's condition over the pipeline's stages: its size with every read of
+// a layer's value replaced by that value's own expanded size. ClickHouse
+// merges the layers below a filter into the scan and then visits the
+// condition as a tree, once for each path from the condition to a value, so
+// its planning cost follows the expanded size and not the size of the text.
+// A stage that reads the labels and the structured metadata before it several
+// times, as each rename of a `| label_format` does, multiplies that size, so
+// a few stages reach hundreds of thousands of nodes. Past the bound
 // [rowLayers.nestStages] computes the stages the filter reads in lambdas,
-// whose bodies ClickHouse does not visit. Below it the layers plan in no more
-// time than the lambdas do.
-const maxStageExpansion = 500
+// whose bodies ClickHouse does not visit. Below it the layers plan in about
+// the time the lambdas do.
+const maxConditionExpansion = 1000
 
 // stageBlockAliasPrefix starts the alias of each column
 // [rowLayers.nestStages] defines; the columns are numbered from the scan up.
 const stageBlockAliasPrefix = "_logql_stages_"
 
-// nestStages rewrites the stack below consumer when a filter on it reads a
-// stage's value that expands past [maxStageExpansion]. The stages' values up
-// to that filter that a filter reads, directly or through other layers,
-// become one column per run of layers between two filters: the values bound as
-// lambda parameters ([stageBinding]), and a tuple of those anything above
-// reads. A run reads the runs below it through the one column of the run
-// before it, which passes on what later runs need. A condition then holds one
-// path to each run, so its expanded size grows with the number of runs, and
-// each value is still computed once per row.
+// nestStages rewrites the stack below consumer when a filter's condition
+// expands past [maxConditionExpansion]. The values up to that filter that a
+// filter reads, directly or through other layers, become one column per run
+// of layers between two filters: the values bound as lambda parameters
+// ([stageBinding]), and a tuple of those anything above reads. A run reads
+// the runs below it through the one column of the run before it, which passes
+// on what later runs need. A condition then holds one path to each run, so
+// its expanded size grows with the number of runs, and each value is still
+// computed once per row.
 //
-// Every other layer stays one, above the run it sat in: a value no filter
-// reads, and the parts of one filter's or an unwrap's own conversion, which
-// do not grow with the stages. The values ahead of the first stage are
-// columns to the stages: the detected_level, and what
-// [rowLayers.gatherAtScan] moved into the stream scan's scope, whose expansion
-// it bounds. carry is as in [rowLayers.seal].
+// Every other layer stays one, above the run it sat in, and so does a value
+// ahead of the stages ([rowLayers.aheadOfStages]). carry is as in
+// [rowLayers.seal].
 func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 	base, items := r.stack()
-	defs := r.stageValues()
-	for len(items) > 0 && r.aheadOfStages(items[0]) {
+	// alone is what filters read, directly or through the detected_level.
+	alone, ahead := map[string]bool{}, map[string]bool{}
+	for _, item := range slices.Backward(items) {
+		switch n := item.(type) {
+		case *chplan.Filter:
+			addColumnsRead(alone, n.Predicate)
+		case *chplan.Project:
+			if r.owns(n) && n.Projections[0].Alias == detectedLevelAlias && alone[detectedLevelAlias] {
+				addColumnsRead(alone, n.Projections[0].Expr)
+			}
+		}
+	}
+	for len(items) > 0 && r.aheadOfStages(items[0], alone) {
 		if p, ok := items[0].(*chplan.Project); ok {
-			delete(defs, p.Projections[0].Alias)
+			ahead[p.Projections[0].Alias] = true
 		}
 		base, items = items[0], items[1:]
 	}
-	deep := r.deepFilters(items, defs)
+	deep := deepFilters(items, r.values(nil).defs)
 	if deep == 0 {
 		return
 	}
 
-	// read is what the filters read, directly or through a layer that stays,
-	// and readNested what the nested layers read.
-	read, readNested := map[string]bool{}, map[string]bool{}
-	nested := map[*chplan.Project]bool{}
+	read, nested := map[string]bool{}, map[*chplan.Project]bool{}
 	for _, item := range slices.Backward(items[:deep]) {
 		switch n := item.(type) {
 		case *chplan.Filter:
 			addColumnsRead(read, n.Predicate)
 		case *chplan.Project:
-			value := n.Projections[0]
-			switch {
-			case readNested[value.Alias], read[value.Alias] && slices.Contains(r.wide, n):
+			if value := n.Projections[0]; read[value.Alias] {
 				nested[n] = true
-				addColumnsRead(readNested, value.Expr)
-			case read[value.Alias]:
 				addColumnsRead(read, value.Expr)
 			}
 		}
@@ -82,7 +83,7 @@ func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 	var below *stageBlock
 	for i, run := range runs {
 		if len(run.nested) > 0 {
-			below = run.block(stageBlockAliasPrefix+strconv.Itoa(i), below)
+			below = run.block(stageBlockAliasPrefix+strconv.Itoa(i), below, ahead)
 			for _, layer := range below.layers() {
 				r.layers = append(r.layers, layer)
 				layer.Input, node = node, layer
@@ -99,41 +100,33 @@ func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 	consumer.Input, r.node = node, node
 }
 
-// aheadOfStages reports whether n, a node of the stack, holds a value defined
-// ahead of the first stage: the detected_level or its source, or one
-// [rowLayers.gatherAtScan] moved into the stream scan's scope.
-func (r *rowLayers) aheadOfStages(n chplan.Node) bool {
+// aheadOfStages reports whether n, a node of the stack, stays a column to the
+// stages: [rowLayers.gatherAtScan] moved it into the stream scan's scope, or
+// it is the detected_level or its source and in alone, what filters read
+// without a stage. Such a filter then waits for no parser.
+func (r *rowLayers) aheadOfStages(n chplan.Node, alone map[string]bool) bool {
 	if slices.Contains(r.atScan, n) {
 		return true
 	}
 	p, ok := n.(*chplan.Project)
-	return ok && r.owns(p) && (p.Projections[0].Alias == detectedLevelAlias || levelSourceAliases[p.Projections[0].Alias])
+	if !ok || !r.owns(p) {
+		return false
+	}
+	alias := p.Projections[0].Alias
+	return alone[alias] && (alias == detectedLevelAlias || levelSourceAliases[alias])
 }
 
 // deepFilters returns the number of nodes of items, a stack from the scan
-// up, to the topmost filter that reads, directly or through other layers, a
-// stage's value of defs that expands past [maxStageExpansion]; 0 without one.
-func (r *rowLayers) deepFilters(items []chplan.Node, defs map[string]chplan.Expr) int {
+// up, to the topmost filter whose condition expands past
+// [maxConditionExpansion] over defs; 0 without one.
+func deepFilters(items []chplan.Node, defs map[string]chplan.Expr) int {
 	size := scanScope{defs: defs, expanded: map[string]int{}}
-	past := map[string]bool{}
-	deep := 0
-	for i, item := range items {
-		switch n := item.(type) {
-		case *chplan.Filter:
-			if chplan.ReadsAnyColumn(n.Predicate, past) {
-				deep = i + 1
-			}
-		case *chplan.Project:
-			if !r.owns(n) {
-				continue
-			}
-			value := n.Projections[0]
-			if chplan.ReadsAnyColumn(value.Expr, past) || slices.Contains(r.wide, n) && size.expandedSize(value.Expr) > maxStageExpansion {
-				past[value.Alias] = true
-			}
+	for i, item := range slices.Backward(items) {
+		if f, ok := item.(*chplan.Filter); ok && size.expandedSize(f.Predicate) > maxConditionExpansion {
+			return i + 1
 		}
 	}
-	return deep
+	return 0
 }
 
 // stageRun is the layers of a stack between two of its other nodes: the ones
@@ -210,8 +203,8 @@ type stageBlock struct {
 
 // block nests the values of run's nested layers, which read those of the
 // runs below through below, the block of the nearest one that has nested
-// layers, or nil.
-func (run *stageRun) block(alias string, below *stageBlock) *stageBlock {
+// layers, or nil, and those of ahead from their own columns.
+func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]bool) *stageBlock {
 	b := &stageBlock{alias: alias}
 	bound := map[string]chplan.Expr{}
 	if below != nil {
@@ -228,8 +221,19 @@ func (run *stageRun) block(alias string, below *stageBlock) *stageBlock {
 	}
 	// Each binding is a lambda of its own. A value read once is written where
 	// it is read, and consecutive values that do not read each other share
-	// one.
+	// one; a value ahead of the stages is bound first when they read it more
+	// than once.
 	var bindings []stageBinding
+	for _, name := range slices.Sorted(maps.Keys(ahead)) {
+		if reads[name] <= 1 {
+			continue
+		}
+		if len(bindings) == 0 {
+			bindings = append(bindings, stageBinding{})
+		}
+		bindings[0].add(name, &chplan.ColumnRef{Name: name})
+		bound[name] = &chplan.BareIdent{Name: name}
+	}
 	for _, layer := range run.nested {
 		value := layer.Projections[0]
 		expr := chplan.BindColumns(value.Expr, bound)
