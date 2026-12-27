@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
+
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 )
@@ -53,8 +55,8 @@ const nativeQuantileRangePoints = int(nativeQuantileRangeSpan / nativeQuantileRa
 // every series and step at once. Over this shape such a quantile peaked at
 // 1757 MiB against 530 MiB before the sort on 26.8 (3.3x), past the 1 GiB a
 // query is given; one that reduces its rows first peaks at the same 530 MiB.
-// A fraction, whose value carries one copy of the bucket arrays, peaked at
-// 1.4x on 26.3 and 1.3x on 26.6.
+// One copy of the bucket arrays alone, a fraction's, can stay within it, which
+// is why the plan is read as well.
 const nativeQuantileRangeMaxRatio = 1.25
 
 // nativeQuantileRangeLow and nativeQuantileRangeHigh are the ends of the
@@ -83,7 +85,8 @@ var nativeQuantileRangeShapes = []struct {
 // a query is given by default, and requires the answer. It then runs each
 // dispatched statement again with nothing lifted above the series-order sort:
 // the served statement must peak at no more than nativeQuantileRangeMaxRatio
-// times that, so the sort carries the answer's rows and not the histograms.
+// times that, and its plan must sort no bucket array, so the sort carries the
+// answer's rows and not the histograms.
 func TestNativeQuantileRange_PeakBelowTheSort(t *testing.T) {
 	for _, image := range nativeQuantileRangeBuilds {
 		t.Run(image, func(t *testing.T) {
@@ -102,6 +105,8 @@ func TestNativeQuantileRange_PeakBelowTheSort(t *testing.T) {
 					assertNativeQuantileRangeAnswer(t, s, code, body, series, shape.low, shape.high)
 					served := s.classicKernelBlockRecord(ctx, t, qid)
 
+					s.assertSortCarriesNoBucketArray(ctx, t, served)
+
 					replayed, belowSort := s.classicReplay(ctx, t, served, qid+"-below-sort", classicKernelSortSetting, classicKernelBelowSort)
 					if want := series * nativeQuantileRangePoints; replayed != want {
 						t.Fatalf("%s: the statement run before the sort returned %d rows; want %d", s.version, replayed, want)
@@ -114,6 +119,57 @@ func TestNativeQuantileRange_PeakBelowTheSort(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// The column types a sort's header tells the histograms' bucket arrays from a
+// fraction's fixed-size windows of them by.
+const (
+	bucketArrayType       = "Array(UInt64)"
+	bucketArrayWindowType = "Array(Array(UInt64))"
+)
+
+// assertSortCarriesNoBucketArray plans run's statement under its own settings
+// and fails if a sort's input holds a histogram's bucket array, on its own or
+// inside a tuple.
+func (s *server) assertSortCarriesNoBucketArray(ctx context.Context, t *testing.T, run classicKernelBlockRun) {
+	t.Helper()
+	settings := clickhouse.Settings{}
+	for name, v := range run.settings {
+		settings[name] = v
+	}
+	var plan string
+	if err := s.admin.Conn().QueryRow(clickhouse.Context(ctx, clickhouse.WithSettings(settings)),
+		"EXPLAIN PLAN json = 1, header = 1 "+run.statement).Scan(&plan); err != nil {
+		t.Fatalf("%s: explain the served statement: %v", s.version, err)
+	}
+	type step struct {
+		Node   string `json:"Node Type"`
+		Header []struct{ Name, Type string }
+		Plans  []step
+	}
+	var roots []struct{ Plan step }
+	decodeJSON(t, plan, &roots)
+	sorts := 0
+	var walk func(step)
+	walk = func(n step) {
+		if n.Node == "Sorting" {
+			sorts++
+			for _, column := range n.Header {
+				if strings.Contains(strings.ReplaceAll(column.Type, bucketArrayWindowType, ""), bucketArrayType) {
+					t.Errorf("%s: the sort carries %s %s; want no bucket array above the value", s.version, column.Name, column.Type)
+				}
+			}
+		}
+		for _, child := range n.Plans {
+			walk(child)
+		}
+	}
+	for _, root := range roots {
+		walk(root.Plan)
+	}
+	if sorts == 0 {
+		t.Fatalf("%s: the served statement's plan has no sort", s.version)
 	}
 }
 
