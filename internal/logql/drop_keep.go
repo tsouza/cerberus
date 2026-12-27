@@ -42,7 +42,12 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 	if !ok {
 		return identity
 	}
-	for _, stage := range pipe.MultiStages {
+	return narrowIdentityByStages(identity, pipe.MultiStages)
+}
+
+// narrowIdentityByStages is [narrowIdentityByProjection] over stages.
+func narrowIdentityByStages(identity chplan.Expr, stages []syntax.StageExpr) chplan.Expr {
+	for _, stage := range stages {
 		switch st := stage.(type) {
 		case *syntax.DropLabelsExpr:
 			if pred := anyProjectionEntryMatches(st.Matchers()); pred != nil {
@@ -81,6 +86,37 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 		}
 	}
 	return identity
+}
+
+// stagesParsedOver returns the `| drop`, `| keep` and `| label_format` stages
+// of sel whose outcome a later parser, one that extracts whatever the line
+// holds, can undo by extracting a label again. The reference extracts no label
+// twice, so the label stays as the stage left it; the labels map does not
+// record that (#5118), and a series identity taken from it is narrowed by
+// these stages. A `| drop` or `| keep` ahead of every parser decides nothing
+// about the labels the parsers extract.
+func stagesParsedOver(sel syntax.LogSelectorExpr) []syntax.StageExpr {
+	pipe, ok := sel.(*syntax.PipelineExpr)
+	if !ok {
+		return nil
+	}
+	var undone, since []syntax.StageExpr
+	parsed := false
+	for _, stage := range pipe.MultiStages {
+		switch stage.(type) {
+		case *syntax.LabelFmtExpr:
+			since = append(since, stage)
+		case *syntax.DropLabelsExpr, *syntax.KeepLabelsExpr:
+			if parsed {
+				since = append(since, stage)
+			}
+		case *syntax.LineParserExpr, *syntax.LogfmtParserExpr:
+			undone, since, parsed = append(undone, since...), nil, true
+		case *syntax.LogfmtExpressionParserExpr, *syntax.JSONExpressionParserExpr:
+			parsed = true
+		}
+	}
+	return undone
 }
 
 // keepPredicateForKey reduces a `| keep` stage's entries to the
@@ -183,12 +219,9 @@ func projectionEntryMatches(e syntax.NamedLabelMatcher) chplan.Expr {
 
 // specialLabelKeyPredicate matches the reserved error labels `| keep`
 // always retains.
-func specialLabelKeyPredicate() chplan.Expr { return keyAmong(specialLabels) }
-
-// keyAmong matches a map entry whose key is one of names, as they are spelled.
-func keyAmong(names []string) chplan.Expr {
-	list := make([]chplan.Expr, len(names))
-	for i, name := range names {
+func specialLabelKeyPredicate() chplan.Expr {
+	list := make([]chplan.Expr, len(specialLabels))
+	for i, name := range specialLabels {
 		list[i] = &chplan.LitString{V: name}
 	}
 	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}

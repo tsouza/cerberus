@@ -100,14 +100,13 @@ func capHintMarks(n int) []labelFilterMark {
 	return marks
 }
 
-// TestParsedFieldsMap_CapHintMutantKilled kills the ARITHMETIC_BASE mutant
+// TestMergeParsedFields_CapHintMutantKilled kills the ARITHMETIC_BASE mutant
 // gremlins reports on lower.go:`len(fields)*2`.
 //
-// Escape surface: [concatParsedLabels] returns a `mapMerge` FuncCall whose
-// second argument is the `map(...)` literal of [parsedFieldsMap], which this
-// hint sizes, so the slice is
+// Escape surface: [mergeParsedFields] returns a `mapMerge` FuncCall whose
+// second argument is the `map(...)` literal this hint sizes, so the slice is
 // its exported `Args`.
-func TestParsedFieldsMap_CapHintMutantKilled(t *testing.T) {
+func TestMergeParsedFields_CapHintMutantKilled(t *testing.T) {
 	t.Parallel()
 
 	const fields = 5
@@ -128,8 +127,8 @@ func TestParsedFieldsMap_CapHintMutantKilled(t *testing.T) {
 					value: &chplan.LitString{V: "v"},
 				})
 			}
-			merged := concatParsedLabels(&chplan.ColumnRef{Name: s.AttributesColumn}, parsedFieldsMap(storedStreamLabels(s), parsed))
-			outer := capHintExprArgs(t, merged, "concatParsedLabels result")
+			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, storedStreamLabels(s), parsed)
+			outer := capHintExprArgs(t, merged, "mergeParsedFields result")
 			if len(outer) != 2 {
 				t.Fatalf("mapMerge carries %d args; want the previous labels and the map literal", len(outer))
 			}

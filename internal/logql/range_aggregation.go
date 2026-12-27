@@ -1040,7 +1040,9 @@ func rangeFuncName(op string) (string, error) {
 //
 // row.labels is the row stage's labels column once the unwrap stage has
 // stamped its marks ([applyUnwrapRowSemantics]); a column, so the strip's
-// `mapFilter` reads a plain column reference ([rowLayers]).
+// `mapFilter` reads a plain column reference ([rowLayers]). A label a parser
+// extracts again after a stage deleted it is left out ([stagesParsedOver]).
 func unwrapSeriesIdentity(e *syntax.RangeAggregationExpr, row pipelineRow) chplan.Expr {
-	return &chplan.MapWithoutKeys{Map: row.stream.withoutMatched(row.labels), Keys: []string{e.Left.Unwrap.Identifier}}
+	labels := &chplan.MapWithoutKeys{Map: row.stream.withoutMatched(row.labels), Keys: []string{e.Left.Unwrap.Identifier}}
+	return narrowIdentityByStages(labels, stagesParsedOver(e.Left.Left))
 }

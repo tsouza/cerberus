@@ -421,7 +421,7 @@ const duplicateSuffix = "_extracted"
 // pair-delimiter / quote arguments mirror Loki's logfmt parser
 // defaults.
 func logfmtMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
-	return concatParsedLabels(prev, stream.unrecorded(stream.extracted(logfmtParsedLabels(stream, line), nil)))
+	return concatParsedLabels(prev, logfmtParsedLabels(stream, line))
 }
 
 // LogfmtParsedLabels returns the `Map(String, String)` of labels a bare
@@ -466,10 +466,10 @@ func JSONParsedLabels(s schema.Logs) chplan.Expr {
 // running labels map. Stream-selector labels win on collision because
 // the renamed map has had its colliding keys suffixed already.
 //
-// Together with [mergeNamedFields] this is one of the only two ways to
+// Together with [mergeParsedFields] this is one of the only two ways to
 // build a parser-stage labels merge, and its argument comes from
-// [LogfmtParsedLabels], [JSONParsedLabels], [UnpackParsedLabels] or
-// [parsedFieldsMap] — the constructors that apply the collision policy. No parser family can therefore merge
+// [LogfmtParsedLabels] or [JSONParsedLabels] — the two constructors that
+// apply the collision policy. No parser family can therefore merge
 // extracted keys without the rename: the divergence that let `| json` /
 // `| regexp` extracted keys silently overwrite stream labels is closed
 // by construction rather than by repeating the rename at each call site.
@@ -487,10 +487,10 @@ type parsedField struct {
 	value chplan.Expr
 }
 
-// parsedFieldsMap is the map of a parser stage's statically-known destination
-// identifiers and their values, with Loki's collision policy applied to each
-// name, for [concatParsedLabels] or [mergeNamedFields] to merge. Used by the
-// parser forms whose destination identifier set is fixed at SQL-emit time — typed `| logfmt foo="..."`,
+// mergeParsedFields folds a parser stage's statically-known destination
+// identifiers onto the running labels map, applying Loki's collision
+// policy to each name. Used by the parser forms whose destination
+// identifier set is fixed at SQL-emit time — typed `| logfmt foo="..."`,
 // typed `| json foo="..."`, and `| regexp` (named captures) — where the
 // rename is a per-key `if(mapContains(<stream>, '<id>'), '<id>_extracted',
 // '<id>')` evaluated once per row instead of via `mapApply`.
@@ -499,12 +499,18 @@ type parsedField struct {
 // the rename is this constructor's job, so a new parser family cannot
 // forget it. See [LogfmtParsedLabels] / [JSONParsedLabels] for the
 // dynamic-key counterparts.
-func parsedFieldsMap(stream streamLabels, fields []parsedField) chplan.Expr {
+func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedField) chplan.Expr {
 	args := make([]chplan.Expr, 0, len(fields)*2)
 	for _, f := range fields {
 		args = append(args, renameIdentifierOnCollision(stream, f.name), f.value)
 	}
-	return &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
+	return &chplan.FuncCall{
+		Fn: chplan.FnMapMerge,
+		Args: []chplan.Expr{
+			prev,
+			&chplan.FuncCall{Fn: chplan.FnMap, Args: args},
+		},
+	}
 }
 
 // logfmtExpressionMergeLabels wraps labelsExpr with a `mapConcat` that
@@ -517,7 +523,7 @@ func parsedFieldsMap(stream streamLabels, fields []parsedField) chplan.Expr {
 // '<id>')` — same conflict-resolution contract as [logfmtMergeLabels],
 // applied at SQL-emit time for each user-chosen identifier since the
 // identifier set is known statically.
-func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr, formatted []string) (chplan.Expr, error) {
+func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| logfmt` form. Treat it as such so we don't drop the
@@ -546,7 +552,7 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chp
 			},
 		})
 	}
-	return mergeNamedFields(prev, stream, fields, formatted, nil), nil
+	return mergeParsedFields(prev, stream, fields), nil
 }
 
 // renameExtractedOnCollision wraps a Map(String,String) expression with
@@ -596,7 +602,7 @@ func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chpl
 // renameIdentifierOnCollision returns a chplan.Expr that resolves at
 // query time to either `<id>` (when the stream's label set does not
 // contain `<id>`) or `<id>_extracted` (when it does). Applied by
-// [parsedFieldsMap] for the typed `| logfmt foo="..."` / typed
+// [mergeParsedFields] for the typed `| logfmt foo="..."` / typed
 // `| json foo="..."` / `| regexp` lowerings, where each destination
 // identifier is known statically — the rename is a per-key
 // `if(mapContains(<stream>, '<id>'), '<id>_extracted', '<id>')`
@@ -706,7 +712,7 @@ const (
 // `parent_child` keys — that's an approximation of Loki's bare `| json`
 // semantics; the common flat-object case is exact.
 func jsonBareMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
-	return concatParsedLabels(prev, stream.unrecorded(stream.extracted(jsonParsedLabels(stream, line), nil)))
+	return concatParsedLabels(prev, jsonParsedLabels(stream, line))
 }
 
 // jsonFlattenedMap renders the `Map(String, String)` of every scalar leaf
@@ -1132,7 +1138,7 @@ func unpackMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) 
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapMerge,
 		Args: []chplan.Expr{
-			concatParsedLabels(prev, stream.unrecorded(stream.extracted(unpackParsedLabels(stream, line), nil))),
+			concatParsedLabels(prev, unpackParsedLabels(stream, line)),
 			unpackErrorMarkers(line),
 		},
 	}
@@ -1350,10 +1356,10 @@ func emptyLabelMap() chplan.Expr {
 // renders `JSONExtractString(Body, <segment...>)` with one variadic
 // argument per path segment — CH treats string segments as object keys
 // and integer segments as array indexes, the same shape Loki's runtime
-// expects. Each destination identifier goes through [parsedFieldsMap],
+// expects. Each destination identifier goes through [mergeParsedFields],
 // so one that collides with a stream label lands under
 // `<id>_extracted` and the stream label wins.
-func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr, formatted []string) (chplan.Expr, error) {
+func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| json` form. Treat it as such so we don't drop the
@@ -1377,7 +1383,7 @@ func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chpla
 		}
 		fields = append(fields, parsedField{name: ext.Identifier, value: extract})
 	}
-	return mergeNamedFields(prev, stream, fields, formatted, fnCall(chplan.FnIsValidJSON, chplan.CloneExpr(line))), nil
+	return mergeParsedFields(prev, stream, fields), nil
 }
 
 // jsonExtractStringExpr renders `JSONExtractString(Body, segment1,
@@ -1415,7 +1421,7 @@ func jsonExtractStringExpr(line chplan.Expr, path string) (chplan.Expr, error) {
 // records only the first match per group on each line — so an every-match
 // function, which diverges from Go on a pattern that can match the empty
 // string, is never needed. Each capture name
-// goes through [parsedFieldsMap], so one that collides with a stream
+// goes through [mergeParsedFields], so one that collides with a stream
 // label lands under `<name>_extracted` and the stream label wins.
 func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, pattern string) (chplan.Expr, error) {
 	if pattern == "" {
@@ -1463,8 +1469,7 @@ func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, 
 			},
 		})
 	}
-	matched := fnCall(chplan.FnRegexMatch, chplan.CloneExpr(line), &chplan.LitString{V: pattern})
-	return concatParsedLabels(prev, stream.unrecorded(stream.extracted(parsedFieldsMap(stream, fields), matched))), nil
+	return mergeParsedFields(prev, stream, fields), nil
 }
 
 // labelFiltererLower handles `| label="val"` / `| label=~"regex"` and

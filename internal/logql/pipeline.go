@@ -57,8 +57,6 @@ type pipelineRow struct {
 	captures *patternCaptures
 	// grouped are the labels the samples of the row are grouped by.
 	grouped []groupedLabel
-	// formatted are the labels an earlier `| label_format` wrote.
-	formatted []string
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -249,21 +247,13 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 // contract is "parsed labels appended; on conflict the stream label wins
 // and parsed gets `_extracted` suffix". Cerberus enforces that for every
 // parser family: [LogfmtParsedLabels] wraps a query-time-unknown key set
-// in a `mapApply` rename, and [parsedFieldsMap] wraps each
+// in a `mapApply` rename, and [mergeParsedFields] wraps each
 // statically-known destination identifier in a per-key `if(...)`.
 func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	stages := reorderLineFilters(e.MultiStages)
 	for i, stage := range stages {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
-		}
-		var parsed chplan.Expr
-		row.stream.defineParsed = nil
-		if needRecord(stages[i+1:]) {
-			row.stream.defineParsed = func(expr chplan.Expr) chplan.Expr {
-				parsed = define(parsedLabelsPart, expr)
-				return parsed
-			}
 		}
 		out, err := lowerStage(stage, row, lc, define, rows.scope)
 		if err != nil {
@@ -276,18 +266,6 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 		if out.labels != nil {
 			row.labels = rows.defineWide(pipelineLabelsAlias(i), out.labels)
 			row.captures = out.captures
-		}
-		if parsed != nil {
-			row.stream.recorded = append(row.stream.recorded, recordOfParsed(parsed))
-		}
-		row.stream.settled = row.stream.settled.with(stage)
-		if st, ok := stage.(*syntax.LabelFmtExpr); ok {
-			if slices.ContainsFunc(stages[i+1:], skipsRecorded) {
-				row.stream.recorded = append(row.stream.recorded, recordOfFormatted(st.Formats, out.labels, define)...)
-			}
-			for _, f := range st.Formats {
-				row.formatted = append(row.formatted, f.Name)
-			}
 		}
 		if out.line != nil {
 			row.line = rows.defineWide(pipelineLineAliasPrefix+strconv.Itoa(i), out.line)
@@ -453,12 +431,12 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		// caller-chosen local names to specific JSON paths. Resulting
 		// labels expose only the named fields (no implicit merge of all
 		// top-level keys).
-		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, row.formatted)
+		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	case *syntax.LogfmtExpressionParserExpr:
 		// Typed `| logfmt foo="bar", baz="qux"` — maps caller-chosen
 		// local names to specific logfmt keys.
-		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, row.formatted)
+		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	}
 	return stageResult{}, fmt.Errorf("logql: parser stage %T is not yet supported", stage)
@@ -872,7 +850,7 @@ func patternNameCollides(row pipelineRow, n string) chplan.Expr {
 // presence checks read the table maps' keys subcolumns ([presenceFromKeys])
 // and the filter alone reads no map whole.
 func filterLabels(row pipelineRow, lf syntax.LabelFilterer) chplan.Expr {
-	if row.captures == nil || len(row.stream.recorded) > 0 {
+	if row.captures == nil {
 		return row.labels
 	}
 	names := labelFiltererNames(lf)
@@ -955,5 +933,5 @@ func patternLabels(row pipelineRow, names []string, values []chplan.Expr) chplan
 	// records every parsed label as extracted and skips it here. A stream
 	// label of the name cannot be in the way — the capture moved to
 	// `<name>_extracted` — so the labels map wins every collision.
-	return fnCall(chplan.FnMapUpdate, row.stream.unrecorded(row.stream.extracted(captured, nil)), chplan.CloneExpr(row.labels))
+	return fnCall(chplan.FnMapUpdate, captured, chplan.CloneExpr(row.labels))
 }
