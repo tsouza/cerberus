@@ -853,12 +853,11 @@ the size of the expressions beneath each level. Emitters keep nesting shallow:
   - the counter-reset mask's per-pair lambda takes the pair's reconciled scale
     as an argument;
   - the merge budget guard binds each ladder's clamped width before squaring it.
-- A native histogram's `rate` / `increase` window derives each per-series value
-  in one SELECT and every later one reads it as a column: the
-  boundary-extrapolation factor (`_hq_window_factor`), which Count, Sum,
-  ZeroCount and both bucket ladders are multiplied by, and the kept rows with
-  their coefficients (`_hq_win_kept_rows`), which every narrowed array comes
-  from.
+- A native histogram's `rate` / `increase` window publishes two per-series
+  values as columns the SELECTs above read: the boundary-extrapolation factor
+  (`_hq_window_factor`), which Count, Sum, ZeroCount and both bucket ladders
+  are multiplied by, and the kept rows with their coefficients
+  (`_hq_win_kept_rows`), which every narrowed array comes from.
 - A native-histogram trim (`</`, `>/`) computes the surviving zero count and
   bucket ladders in a SELECT below the recomputed Count and Sum, which read
   them as columns.
