@@ -147,7 +147,7 @@ func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 	sql := emitNodeSQL(t, hqNativeComputedPhiMutationPlan())
 
 	// The stop index is DEFINED once, by expansion: each walk direction's
-	// search renders once, in the first stage.
+	// search renders once, in the stage over the staged level.
 	for _, walk := range []string{"arrayFirstIndex(c -> (if(c >= (", "arrayLastIndex(c -> (if(c >= (("} {
 		if got := strings.Count(sql, walk); got != 1 {
 			t.Fatalf("the rank walk must render once, in the stop index's stage: expected %q once, got %d, in\n%s", walk, got, sql)
@@ -158,7 +158,7 @@ func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 	}
 	// … and READ BACK through its column: the walk position falls back to it.
 	walk := "arrayConcat(arrayReverse(" + hqNativeField(hqFieldNegative) + "), [" + hqNativeField(hqFieldZero) + "], " + hqNativeField(hqFieldPositive) + ")"
-	position := "multiIf(`PhiCol` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `PhiCol` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_idx`) AS `_cerb_hq_pos`"
+	position := "multiIf(`_cerb_hq_phi` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `_cerb_hq_phi` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_idx`) AS `_cerb_hq_pos`"
 	if !strings.Contains(sql, position) {
 		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", position, sql)
 	}
@@ -198,5 +198,33 @@ func TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestEmit_HistogramQuantileNative_StagesTheComputedLevelInScope pins where a
+// level the statement computes is written out: once, in a derived query that
+// has every input column the level reads under that column's own name. Over
+// the input boundary the row is one tuple, so the query publishes the column
+// beside the level; over the unpacked row the column is there already.
+func TestEmit_HistogramQuantileNative_StagesTheComputedLevelInScope(t *testing.T) {
+	t.Parallel()
+
+	level := &chplan.Binary{Op: chplan.OpMul, Left: &chplan.ColumnRef{Name: "Sum"}, Right: &chplan.ColumnRef{Name: "Count"}}
+	packed := hqNativeMutationPlan(0)
+	packed.PhiExpr = level
+	unpacked := hqNativeMutationPlan(0)
+	unpacked.PhiExpr = level
+	unpacked.GroupBy = []chplan.Expr{&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Scale"}}}}
+	for name, tc := range map[string]struct {
+		plan *chplan.HistogramQuantileNative
+		want string
+	}{
+		"packed":   {packed, "SELECT *, `_cerb_histogram_input`.1 AS `Count`, `_cerb_histogram_input`.2 AS `Sum`, (`Sum` * `Count`) AS `_cerb_hq_phi` FROM (SELECT arrayJoin("},
+		"unpacked": {unpacked, "SELECT *, (`Sum` * `Count`) AS `_cerb_hq_phi` FROM (SELECT `_cerb_histogram_input`.1 AS "},
+	} {
+		sql := emitNodeSQL(t, tc.plan)
+		if strings.Count(sql, "`Sum` * `Count`") != 1 || !strings.Contains(sql, tc.want) {
+			t.Errorf("%s: the level is not computed once, over the columns it reads: want %q\n--- sql ---\n%s", name, tc.want, sql)
+		}
 	}
 }
