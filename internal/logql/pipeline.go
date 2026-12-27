@@ -57,10 +57,6 @@ type pipelineRow struct {
 	captures *patternCaptures
 	// grouped are the labels the samples of the row are grouped by.
 	grouped []groupedLabel
-	// settled is an array column of the labels a `| drop`, `| keep` or
-	// `| label_format` decided on, which a later parser leaves as they are
-	// ([settledBy]); nil when no such stage is followed by such a parser.
-	settled chplan.Expr
 	// formatted are the labels an earlier `| label_format` wrote.
 	formatted []string
 }
@@ -253,13 +249,21 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 // contract is "parsed labels appended; on conflict the stream label wins
 // and parsed gets `_extracted` suffix". Cerberus enforces that for every
 // parser family: [LogfmtParsedLabels] wraps a query-time-unknown key set
-// in a `mapApply` rename, and [mergeParsedFields] wraps each
+// in a `mapApply` rename, and [parsedFieldsMap] wraps each
 // statically-known destination identifier in a per-key `if(...)`.
 func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	stages := reorderLineFilters(e.MultiStages)
 	for i, stage := range stages {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
+		}
+		var parsed chplan.Expr
+		row.stream.defineParsed = nil
+		if needRecord(stages[i+1:]) {
+			row.stream.defineParsed = func(expr chplan.Expr) chplan.Expr {
+				parsed = define(parsedLabelsPart, expr)
+				return parsed
+			}
 		}
 		out, err := lowerStage(stage, row, lc, define, rows.scope)
 		if err != nil {
@@ -270,22 +274,16 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 		// it lands below the layers that define the stage's own values.
 		rows.filter(out.pred)
 		if out.labels != nil {
-			before := row.labels
-			if found := extractsAny(stage, row.line); found != nil && settledForParser(stages[i+1:]) {
-				// The label a parser found no value for is not one a later
-				// stage decides on: the row does not have it.
-				out.labels = fnCall(chplan.FnIf, found, out.labels, chplan.CloneExpr(before))
-			}
-			if leavesSettledLabels(stage) && row.settled != nil {
-				out.labels, out.captures = row.withSettled(out.labels), nil
-			}
 			row.labels = rows.defineWide(pipelineLabelsAlias(i), out.labels)
 			row.captures = out.captures
-			if slices.ContainsFunc(stages[i+1:], leavesSettledLabels) {
-				row.settle(settledBy(stage, before, row.labels), define)
-			}
+		}
+		if parsed != nil {
+			row.stream.recorded = append(row.stream.recorded, recordOfParsed(parsed))
 		}
 		if st, ok := stage.(*syntax.LabelFmtExpr); ok {
+			if slices.ContainsFunc(stages[i+1:], skipsRecorded) {
+				row.stream.recorded = append(row.stream.recorded, recordOfFormatted(st.Formats, out.labels, define)...)
+			}
 			for _, f := range st.Formats {
 				row.formatted = append(row.formatted, f.Name)
 			}
@@ -873,7 +871,7 @@ func patternNameCollides(row pipelineRow, n string) chplan.Expr {
 // presence checks read the table maps' keys subcolumns ([presenceFromKeys])
 // and the filter alone reads no map whole.
 func filterLabels(row pipelineRow, lf syntax.LabelFilterer) chplan.Expr {
-	if row.captures == nil {
+	if row.captures == nil || len(row.stream.recorded) > 0 {
 		return row.labels
 	}
 	names := labelFiltererNames(lf)
@@ -956,5 +954,5 @@ func patternLabels(row pipelineRow, names []string, values []chplan.Expr) chplan
 	// records every parsed label as extracted and skips it here. A stream
 	// label of the name cannot be in the way — the capture moved to
 	// `<name>_extracted` — so the labels map wins every collision.
-	return fnCall(chplan.FnMapUpdate, captured, chplan.CloneExpr(row.labels))
+	return fnCall(chplan.FnMapUpdate, row.stream.unrecorded(row.stream.extracted(captured, nil)), chplan.CloneExpr(row.labels))
 }

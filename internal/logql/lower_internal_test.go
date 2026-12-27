@@ -112,7 +112,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	}
 
 	// First arg is the destination key. Each capture name goes through
-	// the stream-label collision rename (see mergeParsedFields), so the
+	// the stream-label collision rename (see parsedFieldsMap), so the
 	// key is an `if(mapContains(<stream>, '<name>'), '<name>_extracted',
 	// '<name>')` call rather than a bare literal. Args[2] is the
 	// no-collision branch — the capture name itself. Confirm it's the

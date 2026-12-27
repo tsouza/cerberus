@@ -11,9 +11,10 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// streamLabels is what a stage needs to know of a record's stream labels,
-// whatever has happened to them since: a parser stage renames an extracted
-// key that is the name of one.
+// streamLabels is what a parser stage needs to know of a record's labels
+// besides the labels map: its stream labels, whatever has happened to them
+// since, as the stage renames an extracted key that is the name of one, and
+// the record of what earlier stages extracted and wrote.
 type streamLabels struct {
 	// column is the ResourceAttributes map.
 	column string
@@ -21,6 +22,14 @@ type streamLabels struct {
 	// through a top-level column ([selectorMatchedLabels]), which the
 	// column need not hold.
 	matched []string
+	// recorded are the predicates, over a map lambda's key parameter, that
+	// the label of that name is one a stage extracted or wrote: a parser that
+	// does not name its labels leaves it as it is when one holds. It is empty
+	// for a pipeline whose answer does not depend on it ([needRecord]).
+	recorded []chplan.Expr
+	// defineParsed defines what the current stage extracts as a column, for
+	// the record; nil when no later stage needs it.
+	defineParsed func(chplan.Expr) chplan.Expr
 }
 
 // storedStreamLabels is the stream labels of a query without matched
