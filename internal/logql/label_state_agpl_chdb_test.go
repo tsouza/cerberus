@@ -309,6 +309,7 @@ func settledLabelPipelines() []string {
 		`{job="again"} |= "{" | json | drop msg | json`,
 		`{job="again"} |= "{" | json x="msg", y="none" | drop x, y | json`,
 		`{job="again"} |= "{" | label_format msg="k" | json msg`,
+		`{job="again"} |= "{" | label_format msg="k" | json msg, zz="absent"`,
 		`{job="again"} |= "{" | label_format zz="k" | json zz="absent"`,
 		`{job="meta"} | drop msg | logfmt`,
 	)
