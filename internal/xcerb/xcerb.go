@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/tsouza/cerberus/internal/chclient"
+	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 )
 
@@ -84,7 +85,7 @@ func (k Kernel) Canary(refused func(chclient.FleetNode, error)) chclient.FleetCa
 			{SQL: registration, Args: registrationArgs, Verify: func(readings []string) error {
 				return k.verifyRegistration(readings[0])
 			}},
-			{SQL: answers, Args: answersArgs, Verify: func(readings []string) error {
+			{SQL: answers, Args: answersArgs, Settings: callBounds(), Verify: func(readings []string) error {
 				if err := k.verifyRegistration(readings[0]); err != nil {
 					return err
 				}
@@ -93,6 +94,16 @@ func (k Kernel) Canary(refused func(chclient.FleetNode, error)) chclient.FleetCa
 		},
 		Refused: refused,
 	})
+}
+
+// callBounds are the settings a query calls a kernel with (internal/engine's
+// applyNativeKernelBounds). The self-check carries them too, so a server whose
+// settings profile refuses one gets no kernel.
+func callBounds() map[string]any {
+	return map[string]any{
+		chclient.SettingWebAssemblyMaxInputBlockSize: chplan.NativeKernelMaxBlockRows,
+		chclient.SettingWebAssemblyMaxFuel:           chplan.NativeKernelMaxFuel,
+	}
 }
 
 // serverIdentity selects the two columns that name the server that answers.

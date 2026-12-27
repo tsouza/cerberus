@@ -13,7 +13,8 @@
 // refusals against the 1 GiB query memory cap: its per-series window ceiling
 // and the cap's own refusal of a window stage or bucket merge too large for
 // it, and the native kernels' detection and self-check, on a server without the
-// module, with another one and with this build's. Every test boots pinned clickhouse/clickhouse-server builds — the
+// module, with another one and with this build's, and the answers they give
+// against the generated SQL's. Every test boots pinned clickhouse/clickhouse-server builds — the
 // boot floor (24.8, below the minimum supported version, which cerberus
 // still starts against), the minimum supported line, builds a known upstream
 // defect affects, and builds

@@ -3,15 +3,65 @@
 cerberus ships a WebAssembly module of native ClickHouse functions, the
 **xcerb** module. An operator can register its functions on a ClickHouse
 server as [WebAssembly UDFs](https://clickhouse.com/docs/sql-reference/functions/wasm_udf),
-and cerberus detects and checks them there.
+and cerberus detects them there, checks them, and calls them in place of the
+SQL it generates. Both give the same answers, bit for bit.
 
 | Function                 | Feature                      | Answers                                                        |
 | ------------------------ | ---------------------------- | -------------------------------------------------------------- |
 | `xCerbHistogramQuantile` | `xcerb_histogram_quantile`   | Prometheus's `BucketQuantile` over one classic histogram       |
 
-No statement cerberus emits calls a kernel. Enabling a feature runs the
-detection and the self-check, and reports the verdict; every query is answered
-by the generated SQL.
+## What the kernels answer
+
+`xCerbHistogramQuantile` answers `histogram_quantile` and
+`histogram_quantiles` over classic histograms, bare or aggregated, instant or
+range, when the level is a constant. A computed level (`scalar(...)`),
+`histogram_fraction`, and native histograms run the generated SQL.
+
+With the feature in force, `quantile_prom_histogram` has no effect: its
+aggregate differs from Prometheus in the last bits of some answers, so neither
+the kernel's queries nor the ones that fall back use it.
+
+A statement that calls the kernel is bounded:
+
+- ClickHouse hands it at most 1,024 histograms per call
+  (`webassembly_udf_max_input_block_size`), with 1,000,000 units of fuel per
+  call (`webassembly_udf_max_fuel`). cerberus sets both on the self-check and on
+  every such statement. For a user whose settings profile does not allow these
+  values, the self-check fails and the generated SQL answers.
+- It takes histograms of up to 2,000 buckets that hold one count more than
+  bounds, or no count. The statement stops at any other row.
+
+The memory of the WebAssembly sandbox is the server's, not the query's:
+`max_memory_usage` does not count it. The longest histograms take up to 48 MiB
+of it for each instance of the function, and ClickHouse runs up to
+`webassembly_udf_max_instances` of them in parallel, 32 by default: about
+1.5 GiB. Set it in the settings profile of the user cerberus queries as. A value
+of 8 bounds the sandboxes at 384 MiB.
+
+### When the kernel does not answer
+
+cerberus then runs the query again as the generated SQL, once, and answers with
+that. The client sees no error, and the log has a `WARN`, "a native kernel did
+not answer; the query runs the generated SQL", with the cause:
+
+| ClickHouse error                         | Cause                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------ |
+| `UNKNOWN_FUNCTION` (46)                  | the server has no function of this version                               |
+| 42, 43                                   | the function takes other arguments                                       |
+| `RESOURCE_NOT_FOUND` (674)               | the server restarted with WebAssembly UDFs turned off                    |
+| `SETTING_CONSTRAINT_VIOLATION` (452)     | the user's settings profile now refuses one of the two bounds            |
+| `WASM_ERROR` (770)                       | the kernel trapped, or ran out of fuel or of WebAssembly memory          |
+| `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO`    | a histogram is outside what the kernel takes                             |
+
+`UNKNOWN_FUNCTION` also starts a [re-probe](clickhouse-optimizations.md#re-probe)
+at once, after which queries stop calling the function. The other causes keep
+costing each query its first attempt until the periodic re-probe finds the
+kernel unavailable; a metric whose histograms the kernel does not take keeps
+costing its queries that attempt for as long as the feature is on. Any other
+error, the query memory limit included, is the query's own.
+
+ClickHouse does not store the result of a statement that calls a UDF in its
+query cache, so `result_cache` has no effect on these queries.
 
 ## Requirements
 
@@ -92,6 +142,10 @@ DELETE FROM system.webassembly_modules WHERE name = 'xcerb_<old hash>';
 
 ClickHouse refuses to delete a module a function still uses.
 
+Before downgrading a server to a build older than the ones above, drop the
+functions on it: a query that reaches the old build before cerberus re-probes
+can abort it.
+
 ## Detection and self-check
 
 When the selection lists a kernel's feature, the fleet probe checks the kernel
@@ -141,7 +195,7 @@ The module is code that runs inside the ClickHouse server process:
 - ClickHouse does not cancel a UDF called inside a lambda
   ([ClickHouse#143720](https://github.com/ClickHouse/ClickHouse/issues/143720)).
   The self-check, which is a dozen rows, is the only call cerberus makes that
-  way.
+  way; queries call the kernel on whole columns.
 
 [`toolchain.md`](toolchain.md#rust) describes how the module is built and
 tested.
