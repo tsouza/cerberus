@@ -367,9 +367,28 @@ func TestLower_ExpHistogram_RateDividesByRangeAndIncreaseDoesNot(t *testing.T) {
 	p := parser.NewParser(parser.Options{EnableExperimentalFunctions: true})
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	// countProjection returns the window-reduced Count expression, i.e. the
-	// projection the histogram row publishes as its total observation count.
-	countProjection := func(t *testing.T, query string) chplan.Expr {
+	// The column the window's extrapolation factor is published under.
+	const factorAlias = "_hq_window_factor"
+
+	projection := func(t *testing.T, node chplan.Node, alias string) chplan.Expr {
+		t.Helper()
+		project, ok := node.(*chplan.Project)
+		if !ok {
+			t.Fatalf("the layer publishing %q is %T, want *chplan.Project", alias, node)
+		}
+		for _, proj := range project.Projections {
+			if proj.Alias == alias {
+				return proj.Expr
+			}
+		}
+		t.Fatalf("no %q projection", alias)
+		return nil
+	}
+
+	// countAndFactor returns the window-reduced Count expression, i.e. the
+	// projection the histogram row publishes as its total observation count,
+	// and the factor column of the layer beneath it.
+	countAndFactor := func(t *testing.T, query string) (count, factor chplan.Expr) {
 		t.Helper()
 		expr, err := p.ParseExpr(query)
 		if err != nil {
@@ -387,13 +406,7 @@ func TestLower_ExpHistogram_RateDividesByRangeAndIncreaseDoesNot(t *testing.T) {
 		if !ok {
 			t.Fatalf("lower(%q): projection input is %T, want *chplan.Project", query, hp.Input)
 		}
-		for _, proj := range reshape.Projections {
-			if proj.Alias == s.CountColumn {
-				return proj.Expr
-			}
-		}
-		t.Fatalf("lower(%q): reshape publishes no %q projection", query, s.CountColumn)
-		return nil
+		return projection(t, reshape, s.CountColumn), projection(t, reshape.Input, factorAlias)
 	}
 
 	const fiveMinutesInSeconds = 300.0
@@ -408,35 +421,30 @@ func TestLower_ExpHistogram_RateDividesByRangeAndIncreaseDoesNot(t *testing.T) {
 		secs, ok := div.Right.(*chplan.LitFloat)
 		return ok && secs.V == fiveMinutesInSeconds
 	}
-	// countShapes walks a Count projection and reports the two shapes that
-	// tell the correct placement from the one that shipped. The walk is
-	// needed because the fold binds its arrays through hqLet, so the
-	// arithmetic sits inside an arrayMap lambda rather than at the root.
-	countShapes := func(e chplan.Expr) (factorDivided, productDivided bool) {
+	// inspect reports whether e multiplies by the factor column, and
+	// whether anything in e divides by the range. The walk is needed because
+	// the fold binds its arrays through hqLet, so the arithmetic sits inside
+	// an arrayMap lambda rather than at the root.
+	inspect := func(e chplan.Expr) (scales, divides bool) {
 		chplan.InspectExpr(e, func(sub chplan.Expr) bool {
-			b, ok := sub.(*chplan.Binary)
-			if !ok {
-				return true
-			}
-			// factor divided: Mul(increase, Div(factor, range)) — one
-			// multiplication by an already-divided scalar, as reference does.
-			if b.Op == chplan.OpMul && dividesByRange(b.Right) {
-				factorDivided = true
-			}
-			// product divided: Div(Mul(...), range) — the inverted order.
-			if dividesByRange(b) {
-				if _, isMul := b.Left.(*chplan.Binary); isMul && b.Left.(*chplan.Binary).Op == chplan.OpMul {
-					productDivided = true
+			if b, ok := sub.(*chplan.Binary); ok && b.Op == chplan.OpMul {
+				if col, ok := b.Right.(*chplan.ColumnRef); ok && col.Name == factorAlias {
+					scales = true
 				}
 			}
+			divides = divides || dividesByRange(sub)
 			return true
 		})
-		return factorDivided, productDivided
+		return scales, divides
 	}
 
-	rateFactorDivided, rateProductDivided := countShapes(countProjection(t, `rate(latency_exp_hist[5m])`))
-	if !rateFactorDivided {
-		t.Fatalf("rate's Count projection never divides the extrapolation FACTOR by %v — "+
+	rateCount, rateFactor := countAndFactor(t, `rate(latency_exp_hist[5m])`)
+	rateScales, rateCountDivides := inspect(rateCount)
+	if !rateScales {
+		t.Fatalf("rate's Count projection does not multiply by %s", factorAlias)
+	}
+	if !dividesByRange(rateFactor) {
+		t.Fatalf("rate's extrapolation FACTOR is not divided by %v — "+
 			"reference computes `factor /= ms.Range.Seconds()` and then scales the histogram once",
 			fiveMinutesInSeconds)
 	}
@@ -446,15 +454,19 @@ func TestLower_ExpHistogram_RateDividesByRangeAndIncreaseDoesNot(t *testing.T) {
 	// reference bucket by bucket with NO epsilon, and this exact inversion
 	// shipped a divergence the compat corpus caught on
 	// rate(demo_shifting_latency_exp_hist[1m]).
-	if rateProductDivided {
-		t.Fatal("rate's Count projection divides the PRODUCT of the increase and the factor — " +
+	if rateCountDivides {
+		t.Fatal("rate's Count projection divides by the range itself — " +
 			"the per-second division belongs on the factor, or the answer drifts an ulp off reference")
 	}
 
-	increaseFactorDivided, increaseProductDivided := countShapes(countProjection(t, `increase(latency_exp_hist[5m])`))
-	if increaseFactorDivided || increaseProductDivided {
-		t.Fatalf("increase's Count projection divides by the range (factor=%v product=%v) — "+
+	increaseCount, increaseFactor := countAndFactor(t, `increase(latency_exp_hist[5m])`)
+	increaseScales, increaseCountDivides := inspect(increaseCount)
+	if !increaseScales {
+		t.Fatalf("increase's Count projection does not multiply by %s", factorAlias)
+	}
+	if _, factorDivides := inspect(increaseFactor); factorDivides || increaseCountDivides {
+		t.Fatalf("increase divides by the range (factor=%v count=%v) — "+
 			"increase is the window total, NOT a per-second figure",
-			increaseFactorDivided, increaseProductDivided)
+			factorDivides, increaseCountDivides)
 	}
 }

@@ -83,7 +83,7 @@ import (
 // then answers with v_n alone), and the delta shape gives c_i = [i != 1].
 //
 // So the whole coefficient vector is a per-SERIES quantity —
-// [expHistogramWindowCoefficientStage] computes it once per group, in a
+// [expHistogramWindowKeptRowsStage] computes it once per group, in a
 // layer of its own, exactly as the reset mask and the extrapolation
 // factor already are. Every row whose coefficient is zero contributes
 // nothing to any bucket and is dropped there too, which takes the row
@@ -121,6 +121,11 @@ const (
 	// they are a per-series quantity.
 	hqWindowCoeffsAlias = "_hq_win_coeffs"
 
+	// hqWindowKeptRowsAlias holds the pair [expHistogramWindowKeptRowsStage]
+	// derives per series: the row numbers the coefficients keep, in
+	// timestamp order, and those rows' coefficients.
+	hqWindowKeptRowsAlias = "_hq_win_kept_rows"
+
 	// hqWindowNarrowedPrefix prefixes the narrowed copy of each per-row
 	// groupArray column the bucket ladders read.
 	//
@@ -136,7 +141,7 @@ const (
 
 // expHistogramWindowNarrowedAliases names the per-row groupArray columns
 // the bucket ladders read, and therefore the ones
-// [expHistogramWindowCoefficientStage] projects a narrowed copy of.
+// [expHistogramWindowNarrowedProjections] projects a narrowed copy of.
 func expHistogramWindowNarrowedAliases() []string {
 	return []string{
 		hqAggScalesArrayAlias,
@@ -246,35 +251,21 @@ func expHistogramWindowCoefficientExpr(orderedRows, resets, temporality chplan.E
 	}}
 }
 
-// expHistogramWindowCoefficientAliases names the columns
-// [expHistogramWindowCoefficientStage] adds on top of the ones it
-// forwards, so a caller can extend its own forwarding list without
-// running the stage to find out. The stage returns the identical list —
-// keeping the two in one function is what stops them drifting.
-func expHistogramWindowCoefficientAliases(forwarded []string) []string {
-	added := append([]string{}, forwarded...)
-	for _, alias := range expHistogramWindowNarrowedAliases() {
-		added = append(added, expHistogramWindowNarrowedAlias(alias))
-	}
-	return append(added, hqWindowCoeffsAlias)
-}
-
-// expHistogramWindowCoefficientStage projects [hqWindowCoeffsAlias] and
-// one [expHistogramWindowNarrowedAlias] per column the bucket ladders
-// read, beside everything the layers above it read, forwarding the
-// grouping's own key columns and every aggregate by name —
-// the same shape [expHistogramResetMaskStage] uses, and it composes above
-// that stage because the coefficients read its mask.
+// expHistogramWindowKeptRowsStage projects [hqWindowKeptRowsAlias] beside
+// the grouping's own key columns, every aggregate and the reset mask, all
+// forwarded by name — the shape [expHistogramResetMaskStage] uses, and it
+// composes above that stage because the coefficients read its mask.
 //
-// It returns the aliases it added so the caller can carry them through
-// [expHistogramWindowFactorStage]'s own forwarding list.
-func expHistogramWindowCoefficientStage(
+// The kept row numbers and their coefficients come from one pass over the
+// window's rows, so they are one column: each of
+// [expHistogramWindowNarrowedProjections] reads it back instead of
+// deriving the row order and the coefficient vector again.
+func expHistogramWindowKeptRowsStage(
 	input chplan.Node,
 	aggs []chplan.AggFunc,
 	keyAliases []string,
-	extraAliases []string,
 	resets, temporality chplan.Expr,
-) (chplan.Node, []string) {
+) chplan.Node {
 	tsList := chplan.Expr(&chplan.ColumnRef{Name: hqWindowTsListAlias})
 	orderedRows := &chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{
 		&chplan.Lambda{
@@ -284,74 +275,87 @@ func expHistogramWindowCoefficientStage(
 		&chplan.FuncCall{Fn: chplan.FnArrayEnumerate, Args: []chplan.Expr{tsList}},
 		tsList,
 	}}
-
-	// Capacity is not part of the plan contract, and a guessed arithmetic hint
-	// only creates behaviourally equivalent mutation sites.
-	var projs []chplan.Projection
-	for _, name := range keyAliases {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}, Alias: name})
+	nonZero := &chplan.Binary{
+		Op:    chplan.OpNe,
+		Left:  &chplan.BareIdent{Name: paramWinCoeff},
+		Right: &chplan.LitInt{V: 0},
 	}
-	for _, agg := range aggs {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: agg.Alias}, Alias: agg.Alias})
-	}
-	for _, name := range extraAliases {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}, Alias: name})
-	}
-
-	// The ordered permutation and the coefficients are each read by every
-	// projection below, so both are bound once per group rather than
-	// re-rendered per reader.
-	withKeepAndCoeffs := func(body func(keep, coeffs chplan.Expr) chplan.Expr) chplan.Expr {
-		return hqLet(paramWinOrderPos, orderedRows, func(ordered chplan.Expr) chplan.Expr {
-			return hqLet(paramWinCoeffs, expHistogramWindowCoefficientExpr(ordered, resets, temporality), func(cs chplan.Expr) chplan.Expr {
-				nonZero := func(param string) chplan.Expr {
-					return &chplan.Binary{
-						Op:    chplan.OpNe,
-						Left:  &chplan.BareIdent{Name: param},
-						Right: &chplan.LitInt{V: 0},
-					}
-				}
-				keep := &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
-					&chplan.Lambda{
-						Params: []string{paramWinKeepPos, paramWinCoeff},
-						Body:   nonZero(paramWinCoeff),
-					},
+	keptRows := hqLet(paramWinOrderPos, orderedRows, func(ordered chplan.Expr) chplan.Expr {
+		return hqLet(paramWinCoeffs, expHistogramWindowCoefficientExpr(ordered, resets, temporality), func(coeffs chplan.Expr) chplan.Expr {
+			return &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{
+				&chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
+					&chplan.Lambda{Params: []string{paramWinKeepPos, paramWinCoeff}, Body: nonZero},
 					ordered,
-					cs,
-				}}
-				kept := &chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
-					&chplan.Lambda{Params: []string{paramWinCoeff}, Body: nonZero(paramWinCoeff)},
-					cs,
-				}}
-				return body(keep, kept)
-			})
+					coeffs,
+				}},
+				&chplan.FuncCall{Fn: chplan.FnArrayFilter, Args: []chplan.Expr{
+					&chplan.Lambda{Params: []string{paramWinCoeff}, Body: nonZero},
+					coeffs,
+				}},
+			}}
 		})
-	}
-
-	for _, alias := range expHistogramWindowNarrowedAliases() {
-		narrowedAlias := expHistogramWindowNarrowedAlias(alias)
-		projs = append(projs, chplan.Projection{
-			Alias: narrowedAlias,
-			Expr: withKeepAndCoeffs(func(keep, _ chplan.Expr) chplan.Expr {
-				return &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
-					&chplan.Lambda{
-						Params: []string{paramWinKeepPos},
-						Body: &chplan.Subscript{
-							Container: &chplan.ColumnRef{Name: alias},
-							Key:       &chplan.BareIdent{Name: paramWinKeepPos},
-						},
-					},
-					keep,
-				}}
-			}),
-		})
-	}
-	projs = append(projs, chplan.Projection{
-		Alias: hqWindowCoeffsAlias,
-		Expr:  withKeepAndCoeffs(func(_, coeffs chplan.Expr) chplan.Expr { return coeffs }),
 	})
-	return &chplan.Project{Input: input, Projections: projs},
-		expHistogramWindowCoefficientAliases(extraAliases)
+
+	projs := forwardedGrouping(keyAliases, aggs)
+	projs = append(projs, forwardedColumns(hqWindowResetsAlias)...)
+	projs = append(projs, chplan.Projection{Expr: keptRows, Alias: hqWindowKeptRowsAlias})
+	return &chplan.Project{Input: input, Projections: projs}
+}
+
+// The positions of the kept row numbers and of their coefficients in
+// [hqWindowKeptRowsAlias].
+const (
+	keptRowsTuplePositions = 1
+	keptRowsTupleCoeffs    = 2
+)
+
+// expHistogramWindowNarrowedProjections are the columns the bucket ladders
+// read, derived from [hqWindowKeptRowsAlias]: one
+// [expHistogramWindowNarrowedAlias] per per-row column, holding that
+// column's kept rows, and [hqWindowCoeffsAlias].
+func expHistogramWindowNarrowedProjections() []chplan.Projection {
+	keptRows := func(pos int64) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
+			&chplan.ColumnRef{Name: hqWindowKeptRowsAlias},
+			&chplan.LitInt{V: pos},
+		}}
+	}
+	var projs []chplan.Projection
+	for _, alias := range expHistogramWindowNarrowedAliases() {
+		projs = append(projs, chplan.Projection{
+			Expr: &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+				&chplan.Lambda{
+					Params: []string{paramWinKeepPos},
+					Body: &chplan.Subscript{
+						Container: &chplan.ColumnRef{Name: alias},
+						Key:       &chplan.BareIdent{Name: paramWinKeepPos},
+					},
+				},
+				keptRows(keptRowsTuplePositions),
+			}},
+			Alias: expHistogramWindowNarrowedAlias(alias),
+		})
+	}
+	return append(projs, chplan.Projection{Expr: keptRows(keptRowsTupleCoeffs), Alias: hqWindowCoeffsAlias})
+}
+
+// forwardedColumns projects each named column under its own name.
+func forwardedColumns(names ...string) []chplan.Projection {
+	var projs []chplan.Projection
+	for _, name := range names {
+		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}, Alias: name})
+	}
+	return projs
+}
+
+// forwardedGrouping projects a per-series grouping's key columns and
+// aggregates under their own names.
+func forwardedGrouping(keyAliases []string, aggs []chplan.AggFunc) []chplan.Projection {
+	projs := forwardedColumns(keyAliases...)
+	for _, agg := range aggs {
+		projs = append(projs, forwardedColumns(agg.Alias)...)
+	}
+	return projs
 }
 
 // expHistogramWindowClosedFormBucketsExpr renders ONE series'
