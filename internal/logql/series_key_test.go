@@ -209,3 +209,52 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 	}
 	return true, held
 }
+
+// TestErrorSampleHoldsGroupedLabelsByName pins that the labels a hashed series
+// key takes of an error sample hold each grouped label under its own name, as
+// those of every other sample do: the key looks a label up by that name alone,
+// and the sample's stream can have stored it under a dotted one.
+func TestErrorSampleHoldsGroupedLabelsByName(t *testing.T) {
+	plan := logPlan(t, `max by (k8s_pod_name) (max_over_time({TraceId=~"a.+"} | logfmt | unwrap duration(d) [5m]))`, LowerOpts{})
+	names := func(e chplan.Expr) (found bool) {
+		chplan.InspectExpr(e, func(e chplan.Expr) bool {
+			if m, ok := e.(*chplan.FuncCall); ok && m.Fn == chplan.FnMap {
+				for i := 0; i < len(m.Args); i += 2 {
+					name, ok := m.Args[i].(*chplan.LitString)
+					found = found || ok && name.V == "k8s_pod_name"
+				}
+			}
+			return true
+		})
+		return found
+	}
+	branches := 0
+	chplan.Walk(plan, func(n chplan.Node) bool {
+		p, ok := n.(*chplan.Project)
+		if !ok {
+			return true
+		}
+		for _, column := range p.Projections {
+			if column.Alias != seriesLabelsAlias {
+				continue
+			}
+			chplan.InspectExpr(column.Expr, func(e chplan.Expr) bool {
+				bypass, ok := e.(*chplan.FuncCall)
+				if !ok || bypass.Fn != chplan.FnIf || !strings.Contains(emittedSQL(t, bypass.Args[0]), "__error__") {
+					return true
+				}
+				for i, labels := range bypass.Args[1:] {
+					branches++
+					if !names(labels) {
+						t.Errorf("branch %d of the labels does not hold k8s_pod_name", i)
+					}
+				}
+				return false
+			})
+		}
+		return true
+	})
+	if branches != 2 {
+		t.Fatalf("found %d branches, want an error sample's labels and any other's", branches)
+	}
+}
