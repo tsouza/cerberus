@@ -161,6 +161,19 @@ func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 		return emptyVectorFold(s, ctx)
 	}
 
+	// Range mode: fan the per-series newest-sample selection across the
+	// request's step grid so the matrix pivot sees one row per (series,
+	// step) instead of N now64(9) rows, through the same
+	// [rangeGridShapeFor] decision the native quantile path takes.
+	gridShape := rangeGridShapeFor(vs, ctx)
+	if !ctx.inRangeVector && gridShape == gridFanout {
+		value, stage, err := histogramRangeValueExpr(c, s, ctx)
+		if err != nil {
+			return nil, err
+		}
+		return lowerHistogramValueFnRange(vs, value, stage, s, ctx), nil
+	}
+
 	value, err := histogramValueExpr(c, s, ctx)
 	if err != nil {
 		return nil, err
@@ -173,16 +186,9 @@ func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 		return lowerHistogramValueFnPerSample(vs, value, s, ctx), nil
 	}
 
-	// Range mode: fan the per-series newest-sample selection across the
-	// request's step grid so the matrix pivot sees one row per (series,
-	// step) instead of N now64(9) rows. An absolute `@` pins one window
-	// for the whole query, so it is evaluated once and broadcast over the
-	// grid — mirrors the native quantile path, through the same
-	// [rangeGridShapeFor] decision.
-	switch rangeGridShapeFor(vs, ctx) {
-	case gridFanout:
-		return lowerHistogramValueFnRange(vs, value, s, ctx), nil
-	case gridBroadcast:
+	// An absolute `@` pins one window for the whole query, so it is
+	// evaluated once and broadcast over the grid.
+	if gridShape == gridBroadcast {
 		inner, err := lowerHistogramValueFnInstant(vs, value, s, ctx)
 		if err != nil {
 			return nil, err
@@ -418,9 +424,12 @@ func histogramValueLatestAggs(s schema.Metrics) []chplan.AggFunc {
 //	Project [MetricName='', Attributes, anchor_ts AS TimeUnix, Value]
 //	  RangeBucketFanout groupBy=[Attributes] funcs=[argMax(<col>, TimeUnix)…]
 //	    Filter(Scan, <matchers>)
+//
+// A non-nil stage reduces the fan-out's rows to the columns value reads.
 func lowerHistogramValueFnRange(
 	vs *parser.VectorSelector,
 	value chplan.Expr,
+	stage histogramValueStage,
 	s schema.Metrics,
 	ctx lowerCtx,
 ) chplan.Node {
@@ -437,6 +446,9 @@ func lowerHistogramValueFnRange(
 	)
 	if guardNameDrop {
 		agg = subqueryNameCollisionFilter(agg, s, ctx)
+	}
+	if stage != nil {
+		agg = stage(agg)
 	}
 
 	return &chplan.Project{
@@ -485,17 +497,34 @@ func histogramValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 	case "histogram_stdvar":
 		return histogramVarianceExpr(s, mean, countF), nil
 	case "histogram_fraction":
-		lowerE, err := histogramFractionBound(c.Args[0], s, ctx)
+		lowerE, upperE, err := histogramFractionBounds(c, s, ctx)
 		if err != nil {
 			return nil, err
 		}
-		upperE, err := histogramFractionBound(c.Args[1], s, ctx)
-		if err != nil {
-			return nil, err
-		}
-		return histogramFractionExpr(s, lowerE, upperE, countF), nil
+		return histogramFractionExpr(s, lowerE, upperE, countF, fractionArrayReads(s)), nil
 	}
 	return nil, fmt.Errorf("promql: %s is not a native-histogram value function", c.Func.Name)
+}
+
+// histogramRangeValueExpr is [histogramValueExpr] over the step grid's rows,
+// with the stage those rows go through before it, if any.
+func histogramRangeValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Expr, histogramValueStage, error) {
+	if c.Func.Name == histogramFractionFn {
+		return histogramFractionRangeExpr(c, s, ctx)
+	}
+	value, err := histogramValueExpr(c, s, ctx)
+	return value, nil, err
+}
+
+// histogramFractionBounds lowers histogram_fraction's two scalar bounds.
+func histogramFractionBounds(c *parser.Call, s schema.Metrics, ctx lowerCtx) (lowerE, upperE chplan.Expr, err error) {
+	if lowerE, err = histogramFractionBound(c.Args[0], s, ctx); err != nil {
+		return nil, nil, err
+	}
+	if upperE, err = histogramFractionBound(c.Args[1], s, ctx); err != nil {
+		return nil, nil, err
+	}
+	return lowerE, upperE, nil
 }
 
 // histogramFractionBound lowers one of histogram_fraction's scalar
@@ -578,9 +607,12 @@ const (
 // ClickHouse copies every array column a lambda body reads once per
 // element of the array it maps over, so a bucket array read inside the
 // locating chain's nested bindings would be copied at every level.
-func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr) chplan.Expr {
-	pLen := hvCall(chplan.FnToInt64, hvCall(chplan.FnLength, hvCol(s.PositiveBucketCountsColumn)))
-	nLen := hvCall(chplan.FnToInt64, hvCall(chplan.FnLength, hvCol(s.NegativeBucketCountsColumn)))
+//
+// Everything the expression takes from the bucket arrays it takes through
+// reads.
+func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr, reads fractionReads) chplan.Expr {
+	pLen := hvCall(chplan.FnToInt64, reads.positiveLen())
+	nLen := hvCall(chplan.FnToInt64, reads.negativeLen())
 	located := hvCall(chplan.FnArrayMap,
 		&chplan.Lambda{
 			Params: []string{fractionValueParam, fractionPosLenParam, fractionNegLenParam},
@@ -593,7 +625,7 @@ func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr)
 		field := func(i int64) chplan.Expr {
 			return hvCall(chplan.FnTupleElement, hvSubscript(hvBare(fractionLocatedParam), hvInt(at)), hvInt(i))
 		}
-		return hvCall(chplan.FnLeast, countF, histogramRankExpr(s, v, countF, field))
+		return hvCall(chplan.FnLeast, countF, histogramRankExpr(s, v, countF, field, reads, at))
 	}
 	frac := hvDiv(hvSub(rank(upperE, fractionUpperRankIndex), rank(lowerE, fractionLowerRankIndex)), countF)
 	return chplan.BindExpr(fractionLocatedParam, located, &chplan.FuncCall{
@@ -606,6 +638,220 @@ func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr)
 			frac,
 		},
 	})
+}
+
+// fractionReads is what a histogram_fraction takes from the bucket arrays.
+type fractionReads struct {
+	// positiveLen and negativeLen are the number of buckets of each side.
+	positiveLen, negativeLen func() chplan.Expr
+	// negativeTotal is the count of every negative bucket, as Float64.
+	negativeTotal func() chplan.Expr
+	// passed reads, for the value v, the bound at position at of
+	// [lower, upper], the running count at the 1-based position j of v's
+	// ladder: before bucket j on the positive side, through bucket j on the
+	// negative one. count reads bucket j's own count.
+	passed, count func(v chplan.Expr, at int64, j chplan.Expr) chplan.Expr
+}
+
+// fractionArrayReads reads a histogram row's bucket array columns.
+func fractionArrayReads(s schema.Metrics) fractionReads {
+	length := func(col string) func() chplan.Expr {
+		return func() chplan.Expr { return hvCall(chplan.FnLength, hvCol(col)) }
+	}
+	return fractionReads{
+		positiveLen: length(s.PositiveBucketCountsColumn),
+		negativeLen: length(s.NegativeBucketCountsColumn),
+		// arraySum over Array(UInt64) is UInt64; every consumer sits in a
+		// multiIf whose other branches are Float64, and CH refuses a
+		// UInt64/Float64 supertype — pin Float64 at the source.
+		negativeTotal: func() chplan.Expr {
+			return hvFloat(hvCall(chplan.FnArraySum, hvCol(s.NegativeBucketCountsColumn)))
+		},
+		passed: func(v chplan.Expr, _ int64, j chplan.Expr) chplan.Expr {
+			return hvSubscript(fractionPassedArray(s, v), j)
+		},
+		count: func(v chplan.Expr, _ int64, j chplan.Expr) chplan.Expr {
+			return hvSubscript(fractionCountsArray(s, v), j)
+		},
+	}
+}
+
+// fractionPassedArray is the running count [fractionReads.passed] indexes on
+// v's side of the ladder. The positive one is prefixed with a 0 of the
+// counts' own element type, so the prefix holds whether the counts arrive as
+// Array(UInt64) or, out of a mixed-type operand, as Array(Float64).
+func fractionPassedArray(s schema.Metrics, v chplan.Expr) chplan.Expr {
+	return fractionBySide(v,
+		hvCall(chplan.FnArrayPushFront, hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn)), hvInt(0)),
+		hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn)))
+}
+
+// fractionCountsArray is the bucket counts of v's side of the ladder.
+func fractionCountsArray(s schema.Metrics, v chplan.Expr) chplan.Expr {
+	return fractionBySide(v, hvCol(s.PositiveBucketCountsColumn), hvCol(s.NegativeBucketCountsColumn))
+}
+
+// Columns [histogramFractionRangeExpr]'s stage publishes in place of the
+// bucket arrays. The window columns hold one element per bound of
+// [lower, upper].
+const (
+	fractionRowAlias           = "_cerb_hf_row"
+	fractionPositiveLenAlias   = "_cerb_hf_positive_len"
+	fractionNegativeLenAlias   = "_cerb_hf_negative_len"
+	fractionNegativeTotalAlias = "_cerb_hf_negative_total"
+	fractionWindowStartsAlias  = "_cerb_hf_starts"
+	fractionPassedAlias        = "_cerb_hf_passed"
+	fractionCountsAlias        = "_cerb_hf_counts"
+)
+
+// fractionReadWindow is how many buckets of a ladder a bound's read can land
+// in: its estimated bucket and the ones either side ([fractionEstimateExpr]).
+const fractionReadWindow = 3
+
+// histogramValueStage reduces a histogram relation to the columns a value
+// expression reads.
+type histogramValueStage func(chplan.Node) chplan.Node
+
+// histogramFractionRangeExpr is histogram_fraction over the step grid: the
+// value expression, and the stage the grid's rows go through before it.
+//
+// A range answer is sorted by label set and step, and ClickHouse computes a
+// projected expression the sort does not read after that sort, carrying the
+// columns the expression reads through it. Read there, the bucket arrays of
+// every series at every step are held together. The stage takes from the
+// arrays what the fraction can read of them (the ladder lengths, the
+// negative total, and around each bound's estimated bucket a
+// [fractionReadWindow] of the running counts and of the counts) and sends
+// the row on as one tuple out of an arrayJoin, one output row per input
+// row. The sort reads its keys out of that tuple, so the arrays end before
+// it. The exact location of each bound and the interpolation stay after the
+// sort, where they run over whole blocks and not once per block of the
+// aggregation below.
+func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Expr, histogramValueStage, error) {
+	lowerE, upperE, err := histogramFractionBounds(c, s, ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	arrays := fractionArrayReads(s)
+	// start is the 1-based position in v's ladder of the window's first
+	// bucket, one below the estimate and never before the first.
+	start := func(v chplan.Expr) chplan.Expr {
+		estimate := fractionEstimateExpr(s, v,
+			hvCall(chplan.FnToInt64, arrays.positiveLen()), hvCall(chplan.FnToInt64, arrays.negativeLen()))
+		return hvCall(chplan.FnGreatest, hvInt(1), hvSub(estimate, fractionOffsetExpr(s, v)))
+	}
+	startAt := func(at int64) chplan.Expr { return hvSubscript(hvCol(fractionWindowStartsAlias), hvInt(at)) }
+	window := func(array func(schema.Metrics, chplan.Expr) chplan.Expr) chplan.Expr {
+		slice := func(v chplan.Expr, at int64) chplan.Expr {
+			return hvCall(chplan.FnArraySlice, array(s, v), startAt(at), hvInt(fractionReadWindow))
+		}
+		return hvCall(chplan.FnArray, slice(lowerE, fractionLowerRankIndex), slice(upperE, fractionUpperRankIndex))
+	}
+	forwarded := func(names ...string) []chplan.Projection {
+		out := make([]chplan.Projection, len(names))
+		for i, name := range names {
+			out[i] = chplan.Projection{Expr: hvCol(name), Alias: name}
+		}
+		return out
+	}
+	scalars := forwarded(s.AttributesColumn, s.CountColumn, s.ScaleColumn, s.ZeroCountColumn,
+		s.PositiveOffsetColumn, s.NegativeOffsetColumn)
+	// A bound computed per step reads its step from the timestamp column.
+	starts := slices.Concat(scalars, forwarded(s.PositiveBucketCountsColumn, s.NegativeBucketCountsColumn),
+		[]chplan.Projection{{Expr: hvCol(stepGridAnchorColumn), Alias: s.TimestampColumn}, {Expr: hvCall(chplan.FnArray, start(lowerE), start(upperE)), Alias: fractionWindowStartsAlias}})
+	columns := slices.Concat(scalars, []chplan.Projection{
+		{Expr: hvCol(s.TimestampColumn), Alias: stepGridAnchorColumn},
+		{Expr: arrays.positiveLen(), Alias: fractionPositiveLenAlias},
+		{Expr: arrays.negativeLen(), Alias: fractionNegativeLenAlias},
+		{Expr: arrays.negativeTotal(), Alias: fractionNegativeTotalAlias},
+		{Expr: hvCol(fractionWindowStartsAlias), Alias: fractionWindowStartsAlias},
+		{Expr: window(fractionPassedArray), Alias: fractionPassedAlias},
+		{Expr: window(fractionCountsArray), Alias: fractionCountsAlias},
+	})
+	stage := func(input chplan.Node) chplan.Node {
+		values := make([]chplan.Expr, len(columns))
+		fields := make([]chplan.Projection, len(columns))
+		for i, column := range columns {
+			values[i] = column.Expr
+			fields[i] = chplan.Projection{
+				Expr:  hvCall(chplan.FnTupleElement, hvCol(fractionRowAlias), hvInt(int64(i+1))),
+				Alias: column.Alias,
+			}
+		}
+		row := hvCall(chplan.FnArrayJoin, hvCall(chplan.FnArray, hvCall(chplan.FnTuple, values...)))
+		return &chplan.Project{
+			Input: &chplan.Project{
+				Input:       &chplan.Project{Input: input, Projections: starts},
+				Projections: []chplan.Projection{{Expr: row, Alias: fractionRowAlias}},
+			},
+			Projections: fields,
+		}
+	}
+
+	column := func(name string) func() chplan.Expr {
+		return func() chplan.Expr { return hvCol(name) }
+	}
+	windowed := func(name string) func(chplan.Expr, int64, chplan.Expr) chplan.Expr {
+		return func(_ chplan.Expr, at int64, j chplan.Expr) chplan.Expr {
+			return hvSubscript(hvSubscript(hvCol(name), hvInt(at)),
+				hvAdd(hvSub(j, startAt(at)), hvInt(1)))
+		}
+	}
+	return histogramFractionExpr(s, lowerE, upperE, hvFloat(hvCol(s.CountColumn)), fractionReads{
+		positiveLen:   column(fractionPositiveLenAlias),
+		negativeLen:   column(fractionNegativeLenAlias),
+		negativeTotal: column(fractionNegativeTotalAlias),
+		passed:        windowed(fractionPassedAlias),
+		count:         windowed(fractionCountsAlias),
+	}), stage, nil
+}
+
+// fractionBySide picks what the value v reads on its side of the ladder: the
+// positive side for v > 0, the negative one otherwise. A literal v picks here
+// rather than in the statement.
+func fractionBySide(v, positive, negative chplan.Expr) chplan.Expr {
+	if lit, ok := v.(*chplan.LitFloat); ok {
+		if lit.V > 0 {
+			return positive
+		}
+		return negative
+	}
+	return hvCall(chplan.FnIf, hvBin(chplan.OpGt, chplan.CloneExpr(v), hvLit(0)), positive, negative)
+}
+
+// fractionOffsetExpr is the bucket offset of the side of the ladder the value
+// v lies on: the positive side for v > 0, the negative one otherwise.
+func fractionOffsetExpr(s schema.Metrics, v chplan.Expr) chplan.Expr {
+	return fractionBySide(v,
+		hvCall(chplan.FnToInt64, hvCol(s.PositiveOffsetColumn)),
+		hvCall(chplan.FnToInt64, hvCol(s.NegativeOffsetColumn)))
+}
+
+// fractionUsableMagnitude is |v| where it is positive and finite, 1 elsewhere.
+func fractionUsableMagnitude(v chplan.Expr) chplan.Expr {
+	if lit, ok := v.(*chplan.LitFloat); ok {
+		if mag := math.Abs(lit.V); mag > 0 && mag < math.Inf(1) {
+			return hvLit(mag)
+		}
+		return hvLit(1)
+	}
+	mag := func() chplan.Expr { return hvCall(chplan.FnAbs, chplan.CloneExpr(v)) }
+	usable := hvAnd(hvBin(chplan.OpGt, mag(), hvLit(0)), hvBin(chplan.OpLt, mag(), hvLit(math.Inf(1))))
+	return hvCall(chplan.FnIf, usable, mag(), hvLit(1))
+}
+
+// fractionEstimateExpr estimates the absolute index of the bucket holding |v|
+// with ClickHouse's own log2, clamped into the indices one past each end of
+// its side's ladder, of pLen or nLen buckets. The estimate lies within one
+// index of the bucket. A |v| that is zero or not finite reads 1 in its place.
+func fractionEstimateExpr(s schema.Metrics, v, pLen, nLen chplan.Expr) chplan.Expr {
+	length := fractionBySide(v, chplan.CloneExpr(pLen), chplan.CloneExpr(nLen))
+	estimate := hvCall(chplan.FnToInt64, hvCall(chplan.FnFloor, hvMul(
+		hvCall(chplan.FnLog2, fractionUsableMagnitude(v)),
+		hvPow(hvLit(2), hvFloat(hvCol(s.ScaleColumn))),
+	)))
+	return hvCall(chplan.FnGreatest, hvSub(fractionOffsetExpr(s, v), hvInt(1)),
+		hvCall(chplan.FnLeast, hvAdd(fractionOffsetExpr(s, v), length), estimate))
 }
 
 // fractionLocateExpr locates the value v on its side's bucket ladder: the
@@ -631,25 +877,11 @@ func fractionLocateExpr(s schema.Metrics, v, pLen, nLen chplan.Expr) chplan.Expr
 	val := func() chplan.Expr { return chplan.CloneExpr(v) }
 	positive := func() chplan.Expr { return hvBin(chplan.OpGt, val(), hvLit(0)) }
 	mag := func() chplan.Expr { return hvCall(chplan.FnAbs, val()) }
-	offset := func() chplan.Expr {
-		return hvCall(chplan.FnIf, positive(),
-			hvCall(chplan.FnToInt64, hvCol(s.PositiveOffsetColumn)),
-			hvCall(chplan.FnToInt64, hvCol(s.NegativeOffsetColumn)))
-	}
+	offset := func() chplan.Expr { return fractionOffsetExpr(s, v) }
 	length := func() chplan.Expr {
 		return hvCall(chplan.FnIf, positive(), chplan.CloneExpr(pLen), chplan.CloneExpr(nLen))
 	}
-
-	// e estimates k with ClickHouse's own log2, clamped into the indices
-	// one past each end of the ladder. A |v| that is zero or not finite
-	// reads 1 in its place.
-	usable := hvAnd(hvBin(chplan.OpGt, mag(), hvLit(0)), hvBin(chplan.OpLt, mag(), hvLit(math.Inf(1))))
-	estimate := hvCall(chplan.FnToInt64, hvCall(chplan.FnFloor, hvMul(
-		hvCall(chplan.FnLog2, hvCall(chplan.FnIf, usable, mag(), hvLit(1))),
-		hvPow(hvLit(2), hvFloat(hvCol(s.ScaleColumn))),
-	)))
 	e := func() chplan.Expr { return hvBare(fractionEstimateParam) }
-	clampedEstimate := hvCall(chplan.FnGreatest, hvSub(offset(), hvInt(1)), hvCall(chplan.FnLeast, hvAdd(offset(), length()), estimate))
 
 	// bounds = [bound(e-1), bound(e), bound(e+1), bound(e+2), bound(offset), bound(offset+length)].
 	indices := make([]chplan.Expr, 0, fractionBoundWindow+2)
@@ -688,7 +920,7 @@ func fractionLocateExpr(s schema.Metrics, v, pLen, nLen chplan.Expr) chplan.Expr
 	const logLower, logUpper, logV = 1, 2, 3
 	below := hvDiv(hvSub(logAt(logV), logAt(logLower)), hvSub(logAt(logUpper), logAt(logLower)))
 	share := hvCall(chplan.FnIf, positive(), below, hvSub(hvLit(1), chplan.CloneExpr(below)))
-	return chplan.BindExpr(fractionEstimateParam, clampedEstimate,
+	return chplan.BindExpr(fractionEstimateParam, fractionEstimateExpr(s, v, pLen, nLen),
 		chplan.BindExpr(fractionBoundsParam, boundsExpr,
 			chplan.BindExpr(fractionShiftParam, shift,
 				chplan.BindExpr(logsParam, logs,
@@ -706,44 +938,25 @@ func fractionLocateExpr(s schema.Metrics, v, pLen, nLen chplan.Expr) chplan.Expr
 // negative buckets most negative first, then the zero bucket when it holds
 // observations, then the positive buckets, and stops at the first bucket
 // whose lower bound is at or above v or that holds v strictly inside.
-// located reads field i of v's [fractionLocateExpr] tuple. The zero
+// located reads field i of v's [fractionLocateExpr] tuple, and reads the
+// bucket arrays for v, the bound at position at of [lower, upper]. The zero
 // bucket's share is linear over its one-sided-clamped band.
-func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr, located func(int64) chplan.Expr) chplan.Expr {
-	// arraySum over Array(UInt64) is UInt64; every consumer below sits
-	// in a multiIf whose other branches are Float64, and CH refuses a
-	// UInt64/Float64 supertype — pin Float64 at the source.
-	tn := func() chplan.Expr { return hvFloat(hvCall(chplan.FnArraySum, hvCol(s.NegativeBucketCountsColumn))) }
+func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr, located func(int64) chplan.Expr, reads fractionReads, at int64) chplan.Expr {
+	tn := reads.negativeTotal
 	z := func() chplan.Expr { return hvFloat(hvCol(s.ZeroCountColumn)) }
-	nLen := func() chplan.Expr { return hvCall(chplan.FnLength, hvCol(s.NegativeBucketCountsColumn)) }
-	pLen := func() chplan.Expr { return hvCall(chplan.FnLength, hvCol(s.PositiveBucketCountsColumn)) }
+	nLen, pLen := reads.negativeLen, reads.positiveLen
 	val := func() chplan.Expr { return chplan.CloneExpr(v) }
-	positive := func() chplan.Expr { return hvBin(chplan.OpGt, val(), hvLit(0)) }
 	mag := func() chplan.Expr { return hvCall(chplan.FnAbs, val()) }
-	zt := func() chplan.Expr {
-		if s.ZeroThresholdColumn == "" {
-			return hvLit(0)
-		}
-		return hvFloat(hvCol(s.ZeroThresholdColumn))
-	}
-
 	// j is the located bucket's 1-based position in its ladder's counts.
-	offset := hvCall(chplan.FnIf, positive(),
-		hvCall(chplan.FnToInt64, hvCol(s.PositiveOffsetColumn)),
-		hvCall(chplan.FnToInt64, hvCol(s.NegativeOffsetColumn)))
-	j := func() chplan.Expr { return hvAdd(hvSub(located(locatedIndex), chplan.CloneExpr(offset)), hvInt(1)) }
+	j := func() chplan.Expr {
+		return hvAdd(hvSub(located(locatedIndex), fractionOffsetExpr(s, v)), hvInt(1))
+	}
 	// Before the located positive bucket the walk has passed every
 	// negative bucket, the zero bucket and the positive buckets below it;
-	// before a negative one, the negative buckets of higher index. The
-	// running count is prefixed with a 0 of the counts' own element type,
-	// so the prefix holds whether the counts arrive as Array(UInt64) or,
-	// out of a mixed-type operand, as Array(Float64).
-	cumBefore := hvCall(chplan.FnIf, positive(),
-		hvAdd(hvAdd(tn(), z()), hvFloat(hvSubscript(
-			hvCall(chplan.FnArrayPushFront, hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn)), hvInt(0)),
-			j(),
-		))),
-		hvSub(tn(), hvFloat(hvSubscript(hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn)), j()))))
-	count := hvFloat(hvSubscript(hvCall(chplan.FnIf, positive(), hvCol(s.PositiveBucketCountsColumn), hvCol(s.NegativeBucketCountsColumn)), j()))
+	// before a negative one, the negative buckets of higher index.
+	passed := func() chplan.Expr { return hvFloat(reads.passed(v, at, j())) }
+	cumBefore := fractionBySide(v, hvAdd(hvAdd(tn(), z()), passed()), hvSub(tn(), passed()))
+	count := hvFloat(reads.count(v, at, j()))
 	interpolated := hvAdd(cumBefore, hvMul(count, located(locatedShare)))
 
 	// Negative side: v below the upper bound of the least negative bucket;
@@ -756,20 +969,25 @@ func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr, located func(int
 	}
 	beyondNegative := func() chplan.Expr { return hvBin(chplan.OpGe, mag(), located(locatedLadderPastLast)) }
 	inPositive := func() chplan.Expr {
-		return hvAnd(hvBin(chplan.OpGt, pLen(), hvInt(0)), hvBin(chplan.OpLt, val(), hvCall(chplan.FnIf, positive(), located(locatedLadderPastLast), hvLit(math.Inf(1)))))
+		return hvAnd(hvBin(chplan.OpGt, pLen(), hvInt(0)), hvBin(chplan.OpLt, val(), fractionBySide(v, located(locatedLadderPastLast), hvLit(math.Inf(1)))))
 	}
 	belowPositive := func() chplan.Expr {
-		return hvBin(chplan.OpLe, val(), hvCall(chplan.FnIf, positive(), located(locatedLadderFirst), hvLit(math.Inf(1))))
+		return hvBin(chplan.OpLe, val(), fractionBySide(v, located(locatedLadderFirst), hvLit(math.Inf(1))))
 	}
 
 	// Zero bucket, walked only when it holds observations: the band
 	// [-ZeroThreshold, ZeroThreshold], narrowed to its observed half when
-	// only one side has buckets.
-	zl := func() chplan.Expr {
-		return hvCall(chplan.FnIf, hvAnd(hvBin(chplan.OpEq, nLen(), hvInt(0)), hvBin(chplan.OpGt, pLen(), hvInt(0))), hvLit(0), hvSub(hvLit(0), zt()))
-	}
-	zu := func() chplan.Expr {
-		return hvCall(chplan.FnIf, hvAnd(hvBin(chplan.OpEq, pLen(), hvInt(0)), hvBin(chplan.OpGt, nLen(), hvInt(0))), hvLit(0), zt())
+	// only one side has buckets. A schema with no threshold column has a band
+	// of no width.
+	zl, zu := func() chplan.Expr { return hvLit(0) }, func() chplan.Expr { return hvLit(0) }
+	if s.ZeroThresholdColumn != "" {
+		zt := func() chplan.Expr { return hvFloat(hvCol(s.ZeroThresholdColumn)) }
+		zl = func() chplan.Expr {
+			return hvCall(chplan.FnIf, hvAnd(hvBin(chplan.OpEq, nLen(), hvInt(0)), hvBin(chplan.OpGt, pLen(), hvInt(0))), hvLit(0), hvSub(hvLit(0), zt()))
+		}
+		zu = func() chplan.Expr {
+			return hvCall(chplan.FnIf, hvAnd(hvBin(chplan.OpEq, pLen(), hvInt(0)), hvBin(chplan.OpGt, nLen(), hvInt(0))), hvLit(0), zt())
+		}
 	}
 	inZero := func() chplan.Expr {
 		return hvAnd(hvBin(chplan.OpGt, z(), hvLit(0)), hvOr(hvBin(chplan.OpGt, zu(), val()), hvBin(chplan.OpGe, zl(), val())))
@@ -777,13 +995,17 @@ func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr, located func(int
 	zeroRank := hvCall(chplan.FnIf, hvBin(chplan.OpGe, zl(), val()), tn(),
 		hvAdd(tn(), hvMul(z(), hvDiv(hvSub(val(), zl()), hvSub(zu(), zl())))))
 
-	return &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: []chplan.Expr{
-		hvAnd(inNegative(), hvCall(chplan.FnNot, beyondNegative())), interpolated,
-		inNegative(), hvLit(0),
+	var arms []chplan.Expr
+	if lit, ok := v.(*chplan.LitFloat); !ok || lit.V < 0 {
+		arms = append(arms,
+			hvAnd(inNegative(), hvCall(chplan.FnNot, beyondNegative())), interpolated,
+			inNegative(), hvLit(0))
+	}
+	arms = append(arms,
 		inZero(), zeroRank,
 		inPositive(), hvCall(chplan.FnIf, belowPositive(), hvAdd(tn(), z()), chplan.CloneExpr(interpolated)),
-		countF,
-	}}
+		countF)
+	return hvCall(chplan.FnMultiIf, arms...)
 }
 
 // hv* are terse constructors for the deeply-nested chplan.Expr trees

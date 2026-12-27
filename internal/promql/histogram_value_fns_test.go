@@ -109,9 +109,13 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 			if got := timeUnixAlias(t, s, pj); got != "anchor_ts" {
 				t.Errorf("range TimeUnix projection = %q, want column ref anchor_ts", got)
 			}
-			fanout, ok := pj.Input.(*chplan.RangeBucketFanout)
+			input := pj.Input
+			if strings.HasPrefix(q, "histogram_fraction(") {
+				input = assertFractionStage(t, s, input)
+			}
+			fanout, ok := input.(*chplan.RangeBucketFanout)
 			if !ok {
-				t.Fatalf("Project.Input = %T, want *chplan.RangeBucketFanout", pj.Input)
+				t.Fatalf("fan-out input = %T, want *chplan.RangeBucketFanout", input)
 			}
 			// The anchor key is implicit (AnchorAlias); the user group key
 			// is the full series identity.
@@ -143,6 +147,39 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertFractionStage checks the stage a range histogram_fraction puts between
+// the fan-out and its value: the rows it hands the value come out of one
+// arrayJoin'd tuple and carry no bucket array. It returns the stage's input.
+func assertFractionStage(t *testing.T, s schema.Metrics, node chplan.Node) chplan.Node {
+	t.Helper()
+	fields, ok := node.(*chplan.Project)
+	if !ok {
+		t.Fatalf("fraction stage = %T, want *chplan.Project", node)
+	}
+	row, ok := fields.Input.(*chplan.Project)
+	if !ok || len(row.Projections) != 1 {
+		t.Fatalf("fraction row = %T, want a *chplan.Project of one tuple", fields.Input)
+	}
+	join, ok := row.Projections[0].Expr.(*chplan.FuncCall)
+	if !ok || join.Fn != chplan.FnArrayJoin {
+		t.Fatalf("fraction row expression = %#v, want an arrayJoin", row.Projections[0].Expr)
+	}
+	for _, field := range fields.Projections {
+		if field.Alias == s.PositiveBucketCountsColumn || field.Alias == s.NegativeBucketCountsColumn {
+			t.Errorf("the value's input carries the bucket array %s", field.Alias)
+		}
+		elem, ok := field.Expr.(*chplan.FuncCall)
+		if !ok || elem.Fn != chplan.FnTupleElement || !elem.Args[0].Equal(&chplan.ColumnRef{Name: row.Projections[0].Alias}) {
+			t.Errorf("%s = %#v, want a field of the arrayJoin'd tuple", field.Alias, field.Expr)
+		}
+	}
+	starts, ok := row.Input.(*chplan.Project)
+	if !ok {
+		t.Fatalf("fraction window starts = %T, want *chplan.Project", row.Input)
+	}
+	return starts.Input
 }
 
 // assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly

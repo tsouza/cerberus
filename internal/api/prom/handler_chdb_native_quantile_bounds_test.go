@@ -19,7 +19,7 @@ import (
 // buckets, a zero bucket and negative buckets, none of whose bounds but
 // every eighth is a power of two — for quantiles landing in each of those
 // regions, at phi 0 and 1, and for fractions whose bounds fall inside
-// positive, zero and negative buckets, as instant and as range queries.
+// positive, zero and negative buckets, on their bounds and past the ladders, as instant and as range queries.
 // The answers are exact only when every bucket bound is read as the
 // reference reads it and every log2 and exp2 of the interpolation is Go's
 // own.
@@ -31,7 +31,28 @@ func TestNativeQuantileFractionPositiveScale_ExactReference_ChDB(t *testing.T) {
 		queries = append(queries, fmt.Sprintf(`histogram_quantile(%s, %s)`, phi, series))
 	}
 	for _, bounds := range [][2]string{
-		{"2", "3"}, {"1.7", "2.9"}, {"-1.9", "-1.7"}, {"-1.8", "2.2"}, {"-0.5", "2.5"}, {"-inf", "2.1"}, {"2.4", "inf"},
+		{"2", "3"},
+		{"1.7", "2.9"},
+		{"-1.9", "-1.7"},
+		{"-1.8", "2.2"},
+		{"-0.5", "2.5"},
+		{"-inf", "2.1"},
+		{"2.4", "inf"},
+		// On a bucket's bound, off either end of the ladders, across the
+		// zero bucket, and reversed.
+		{"0", "2"},
+		{"2", "2.1810154653305154"},
+		{"-2", "2"},
+		{"1e-300", "1e300"},
+		{"-1e300", "-1e-300"},
+		{"100", "200"},
+		{"-200", "-100"},
+		{"-inf", "inf"},
+		{"-0.001", "0.001"},
+		{"3", "2"},
+		// Bounds the statement computes.
+		{"scalar(vector(-1.8))", "scalar(vector(2.2))"},
+		{"-1.8", "scalar(vector(2.9))"},
 	} {
 		queries = append(queries, fmt.Sprintf(`histogram_fraction(%s, %s, %s)`, bounds[0], bounds[1], series))
 	}
