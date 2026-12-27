@@ -78,6 +78,15 @@ updates:
       # oracle, never improve the product (the in-house parser is what
       # ships; compatibility/loki is the real parity source-of-truth).
       - dependency-name: "github.com/grafana/loki/*"
+      # k8s.io/apimachinery v0.38 declares `go 1.27.0`
+      # (https://github.com/kubernetes/apimachinery/blob/v0.38.0/go.mod),
+      # and a require on it raises go.mod's own go directive to match. The
+      # tree builds with Go 1.26: the golangci-lint binary and the
+      # `golang:1.26` build images refuse a 1.27 module. The v0.37 patch
+      # releases stay in range. This entry goes when go.mod's go directive
+      # reaches 1.27.
+      - dependency-name: "k8s.io/apimachinery"
+        versions: [">=0.38.0"]
 
   # cargo — the xcerb WebAssembly module's workspace. A bump that changes the
   # built module needs `just rust-build`; the `rust` job says so.
