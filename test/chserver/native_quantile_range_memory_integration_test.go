@@ -53,11 +53,12 @@ const nativeQuantileRangePoints = int(nativeQuantileRangeSpan / nativeQuantileRa
 // nativeQuantileRangeMaxRatio bounds the served statement's peak against the
 // same statement with every expression run before the series-order sort. A
 // quantile whose bucket arrays cross that sort fails it: the sort then holds
-// every series and step at once. Over this shape such a quantile peaked at
-// 1757 MiB against 530 MiB before the sort on 26.8 (3.3x), past the 1 GiB a
-// query is given; one that reduces its rows first peaks at the same 530 MiB.
-// One copy of the bucket arrays alone, a fraction's, can stay within it, which
-// is why the plan is read as well.
+// every series and step at once. Over this shape such a one-level quantile
+// peaked at 1.6 times its peak before the sort on 26.3, 2.4 times on 26.6 and
+// 1.4 times on 26.8, and three levels passed the 1 GiB a query is given; one
+// that reduces its rows first peaks at the same size either way. A fraction
+// holds one copy of the bucket arrays, which can stay within the ratio, so the
+// plan is read as well.
 const nativeQuantileRangeMaxRatio = 1.25
 
 // nativeQuantileRangeLow and nativeQuantileRangeHigh are the ends of the
