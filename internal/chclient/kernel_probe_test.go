@@ -3,6 +3,7 @@ package chclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -181,5 +182,28 @@ func TestIsKernelRefusal(t *testing.T) {
 	}
 	if isKernelRefusal(&clickhouse.Exception{Code: chCodeUnknownTable}) {
 		t.Errorf("code %d is a refusal; want an unknown error", chCodeUnknownTable)
+	}
+}
+
+// TestIsNativeKernelFailure_RefusedBounds: a refusal of either setting that
+// bounds a kernel's call is the kernel's failure, whether a profile constrains
+// the setting or the server does not know it; a refusal of any other setting is
+// the query's.
+func TestIsNativeKernelFailure_RefusedBounds(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		SettingWebAssemblyMaxInputBlockSize: true,
+		SettingWebAssemblyMaxFuel:           true,
+		"max_threads":                       false,
+	} {
+		for _, ex := range []*clickhouse.Exception{
+			{Code: chCodeSettingConstraintViolation, Message: "Setting " + name + " should not be changed."},
+			{Code: chCodeSettingConstraintViolation, Message: "Setting " + name + " shouldn't be greater than 8."},
+			{Code: chCodeUnknownSetting, Message: "Unknown setting '" + name + "'"},
+		} {
+			if got := IsNativeKernelFailure(fmt.Errorf("chclient: query: %w", ex)); got != want {
+				t.Errorf("%s: kernel failure = %v; want %v", ex.Message, got, want)
+			}
+		}
 	}
 }

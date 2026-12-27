@@ -338,6 +338,7 @@ deps:
     mayDependOn:
       - chsql
       - chclient
+      - chplan
 
   # routememo needs chplan to build the routing Key from a plan tree.
   # Nothing else — it must never import chclient/solver/engine (the memo

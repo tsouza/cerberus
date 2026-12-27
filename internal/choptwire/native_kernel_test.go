@@ -53,7 +53,9 @@ func TestRangeLowerers_HistogramKernelFollowsTheSelfCheck(t *testing.T) {
 				t.Fatal("a refused kernel is wired")
 			}
 			if tc.kernel {
-				want = promql.KernelQuantileRankWalkLowerer{Function: xcerb.HistogramQuantile.Function(), Fallback: want}
+				want = promql.KernelQuantileRankWalkLowerer{
+					Function: xcerb.HistogramQuantile.Function(), Fallback: promql.FanoutQuantileRankWalkLowerer{},
+				}
 			}
 			if got := resolve(tc.verdict); got != want {
 				t.Errorf("strategy = %#v; want %#v", got, want)

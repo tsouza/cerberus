@@ -270,13 +270,11 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 	case *chplan.StructuralJoin:
 		f.hasStructuralJoin = true
 	case *chplan.HistogramQuantile:
-		f.classicHistogramQuantile = true
-		f.nativeKernel = f.nativeKernel || v.NativeKernel != ""
+		f.recordClassicQuantile(v)
 	case *chplan.HistogramQuantiles:
 		// HistogramQuantiles' Children() skip the HistogramQuantile it
 		// wraps, so the plural node is matched itself.
-		f.classicHistogramQuantile = true
-		f.nativeKernel = f.nativeKernel || v.Histogram != nil && v.Histogram.NativeKernel != ""
+		f.recordClassicQuantile(v.Histogram)
 	case *chplan.RangeBucketFanout:
 		f.windowedFanout = true
 	case *chplan.RangeWindow:
@@ -324,6 +322,15 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 		if filterReadsAboveRowScope(v) {
 			f.filterAboveRowScope = true
 		}
+	}
+}
+
+// recordClassicQuantile records the facts for the classic-histogram quantile h,
+// nil for a plural node that wraps none.
+func (f *planShapeFacts) recordClassicQuantile(h *chplan.HistogramQuantile) {
+	f.classicHistogramQuantile = true
+	if h != nil && h.NativeKernel != "" {
+		f.nativeKernel = true
 	}
 }
 

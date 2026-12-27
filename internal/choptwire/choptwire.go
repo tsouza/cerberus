@@ -319,12 +319,14 @@ func histogramLowerers(l *promql.RangeLowerers, optSet chopt.EnabledSet) {
 	} else {
 		l.QuantileRankWalk = promql.FanoutQuantileRankWalkLowerer{}
 	}
-	// The native kernel wraps whichever of the two resolved: that one's SQL
-	// answers what the kernel does not, and any query the kernel fails.
+	// The native kernel takes the place of either: the kernel answers every
+	// node the aggregate would. Its fallback is the rank walk, because the
+	// aggregate's answers differ from both in their last bits, and an answer
+	// must not depend on whether the kernel gave it.
 	if optSet.Has(chopt.FeatureXCerbHistogramQuantile) {
 		l.QuantileRankWalk = promql.KernelQuantileRankWalkLowerer{
 			Function: xcerb.HistogramQuantile.Function(),
-			Fallback: l.QuantileRankWalk,
+			Fallback: promql.FanoutQuantileRankWalkLowerer{},
 		}
 	}
 	// ts_grid_last_over_time rides the SAME native strategy shape as every

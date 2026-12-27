@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/tsouza/cerberus/internal/chclient"
-	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
 )
@@ -15,19 +14,19 @@ import (
 // (f.nativeKernel), how many rows ClickHouse hands the kernel per call and how
 // much fuel one call may burn: the bounds that keep the kernel inside its
 // sandbox (chplan.NativeKernelMaxBlockRows, chplan.NativeKernelMaxFuel). A
-// server that refuses either setting runs the statement without it, and a call
-// that then fails is answered by nativeKernelFailed's caller.
+// server that refuses either setting does not run the statement, and the
+// generated SQL answers it (nativeKernelFailed).
 func applyNativeKernelBounds(ctx context.Context, f planShapeFacts) context.Context {
 	if !f.nativeKernel {
 		return ctx
 	}
-	ctx = chclient.WithQuerySetting(ctx, chopt.SettingWebAssemblyMaxInputBlockSize, chplan.NativeKernelMaxBlockRows)
-	return chclient.WithQuerySetting(ctx, chopt.SettingWebAssemblyMaxFuel, chplan.NativeKernelMaxFuel)
+	ctx = chclient.WithQuerySetting(ctx, chclient.SettingWebAssemblyMaxInputBlockSize, chplan.NativeKernelMaxBlockRows)
+	return chclient.WithQuerySetting(ctx, chclient.SettingWebAssemblyMaxFuel, chplan.NativeKernelMaxFuel)
 }
 
 // nativeKernelFailed reports whether err is a native kernel plan calls not
-// answering: the server does not have the function or the function failed in
-// its sandbox (chclient.IsNativeKernelFailure), or a row is outside the
+// answering: the server does not have the function, refuses its bounds, or
+// failed it in its sandbox (chclient.IsNativeKernelFailure), or a row is outside the
 // kernel's domain (chplan.NativeKernelInputMessage). The generated SQL answers
 // such a query (chplan.WithoutNativeKernels). The plan is read only once such
 // an error is in hand.

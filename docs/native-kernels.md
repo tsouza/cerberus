@@ -4,7 +4,7 @@ cerberus ships a WebAssembly module of native ClickHouse functions, the
 **xcerb** module. An operator can register its functions on a ClickHouse
 server as [WebAssembly UDFs](https://clickhouse.com/docs/sql-reference/functions/wasm_udf),
 and cerberus detects them there, checks them, and calls them in place of the
-SQL it generates. Both give the same answers.
+SQL it generates. Both give the same answers, bit for bit.
 
 | Function                 | Feature                      | Answers                                                        |
 | ------------------------ | ---------------------------- | -------------------------------------------------------------- |
@@ -17,17 +17,26 @@ SQL it generates. Both give the same answers.
 range, when the level is a constant. A computed level (`scalar(...)`),
 `histogram_fraction`, and native histograms run the generated SQL.
 
+With the feature in force, `quantile_prom_histogram` has no effect: its
+aggregate differs from Prometheus in the last bits of some answers, so neither
+the kernel's queries nor the ones that fall back use it.
+
 A statement that calls the kernel is bounded:
 
 - ClickHouse hands it at most 1,024 histograms per call
   (`webassembly_udf_max_input_block_size`), with 1,000,000 units of fuel per
-  call (`webassembly_udf_max_fuel`).
+  call (`webassembly_udf_max_fuel`). cerberus sets both on the self-check and on
+  every such statement. For a user whose settings profile does not allow these
+  values, the self-check fails and the generated SQL answers.
 - It takes histograms of up to 2,000 buckets that hold one count more than
   bounds, or no count. The statement stops at any other row.
 
 The memory of the WebAssembly sandbox is the server's, not the query's:
 `max_memory_usage` does not count it. The longest histograms take up to 48 MiB
-of it for each thread that runs the kernel.
+of it for each instance of the function, and ClickHouse runs up to
+`webassembly_udf_max_instances` of them in parallel, 32 by default: about
+1.5 GiB. Set it in the settings profile of the user cerberus queries as. A value
+of 8 bounds the sandboxes at 384 MiB.
 
 ### When the kernel does not answer
 
@@ -40,6 +49,7 @@ not answer; the query runs the generated SQL", with the cause:
 | `UNKNOWN_FUNCTION` (46)                  | the server has no function of this version                               |
 | 42, 43                                   | the function takes other arguments                                       |
 | `RESOURCE_NOT_FOUND` (674)               | the server restarted with WebAssembly UDFs turned off                    |
+| `SETTING_CONSTRAINT_VIOLATION` (452)     | the user's settings profile now refuses one of the two bounds            |
 | `WASM_ERROR` (770)                       | the kernel trapped, or ran out of fuel or of WebAssembly memory          |
 | `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO`    | a histogram is outside what the kernel takes                             |
 

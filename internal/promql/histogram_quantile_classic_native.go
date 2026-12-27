@@ -386,8 +386,9 @@ func (NativeQuantileRankWalkLowerer) LowerQuantileRankWalk(hq *chplan.HistogramQ
 // phi are left to Fallback alone: the kernel answers quantiles, and a computed
 // phi is a scalar subquery whose type is not the kernel's.
 //
-// Fallback decides every node's generated SQL first, so the statement the
-// engine falls back to is the one the server would get without the kernel.
+// Fallback decides every node's generated SQL, which answers what the kernel
+// does not. choptwire wires FanoutQuantileRankWalkLowerer, whose answers are the
+// kernel's bit for bit; NativeQuantileRankWalkLowerer's are not.
 type KernelQuantileRankWalkLowerer struct {
 	Function string
 	Fallback QuantileRankWalkLowerer

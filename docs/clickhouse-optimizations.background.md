@@ -1491,6 +1491,16 @@ kernel's input refuses both, because a per-row choice between the two inside one
 statement would make ClickHouse evaluate the generated SQL's arrays beside the
 kernel's.
 
+The fallback is the generated rank walk even where `quantile_prom_histogram` is
+also selected. ClickHouse's aggregate rounds differently: on 26.8, 1,670 of 50,000
+answers over random ladders of 12 buckets were not the rank walk's (2.2e-16
+relative at worst), and a query's answer would then change with whether the
+kernel gave it.
+
+The two bounds are not droppable settings. Without them a call can take 65,536
+rows and trap, so a server that refuses one is a server without the kernel: the
+self-check carries both settings and fails there.
+
 Fuel is charged per call, about 0.16 units a rung plus 0.6 to 0.8 a row and 0.25
 to 0.5 a level and row. At ClickHouse's default of 100,000 a block of 65,536
 histograms of 12 buckets runs out. Calls of 1,024 rows bound both the fuel and

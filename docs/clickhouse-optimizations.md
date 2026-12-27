@@ -478,7 +478,9 @@ Notes:
   **Operator-facing ceiling: keep any single `histogram_quantile()` call
   under roughly 22,500 series when opting into this feature**. The feature is
   opt-in only (`CERBERUS_CH_OPTIMIZATIONS=quantile_prom_histogram`); this
-  cardinality ceiling is the operator guidance for that opt-in.
+  cardinality ceiling is the operator guidance for that opt-in. It has no effect
+  while `xcerb_histogram_quantile` is in force
+  ([`native-kernels.md`](native-kernels.md#what-the-kernels-answer)).
 - **`map_bucketed_serialization`** ([#2774](https://github.com/tsouza/cerberus/issues/2774))
   is a SCHEMA feature, not a query-lowering one — it is the only registry
   entry that changes `internal/schema/ddl`'s `CREATE TABLE` output rather

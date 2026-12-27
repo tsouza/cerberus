@@ -8,15 +8,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 
 	"github.com/tsouza/cerberus/internal/chclient"
-	"github.com/tsouza/cerberus/internal/chopt"
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/promql"
+	"github.com/tsouza/cerberus/internal/routememo"
 	"github.com/tsouza/cerberus/internal/solver"
 )
 
@@ -25,6 +27,9 @@ const kernelFunction = "xCerbHistogramQuantile_test"
 
 // kernelQuery is a query the kernel answers.
 const kernelQuery = `histogram_quantile(0.9, sum by (le) (rate(` + adaptiveClassicMetric + `[5m])))`
+
+// pluralKernelQuery is kernelQuery at two levels.
+const pluralKernelQuery = `histogram_quantiles(sum by (le) (rate(` + adaptiveClassicMetric + `[5m])), "q", 0.5, 0.9)`
 
 // kernelLowerers lower classic quantiles to the kernel.
 func kernelLowerers() promql.RangeLowerers {
@@ -36,7 +41,13 @@ func kernelLowerers() promql.RangeLowerers {
 // kernelLang lowers kernelQuery to the kernel, with meta.
 func kernelLang(t *testing.T, rangeQuery bool, meta engine.Meta) *fakeLang {
 	t.Helper()
-	plan := lowerPromQLWith(t, kernelLowerers(), kernelQuery, rangeQuery)
+	return langOf(t, kernelQuery, rangeQuery, meta)
+}
+
+// langOf lowers query to the kernel, with meta.
+func langOf(t *testing.T, query string, rangeQuery bool, meta engine.Meta) *fakeLang {
+	t.Helper()
+	plan := lowerPromQLWith(t, kernelLowerers(), query, rangeQuery)
 	if !chplan.HasNativeKernel(plan) {
 		t.Fatal("the plan calls no kernel")
 	}
@@ -56,6 +67,8 @@ type kernelClient struct {
 	kernel   []map[string]any
 	settings []map[string]any
 	charged  []*chclient.DrainByteBudget
+	// generated are the statements that call no kernel.
+	generated []string
 }
 
 // kernelClientValue is the value of the one row a statement answers.
@@ -70,6 +83,7 @@ func (c *kernelClient) dispatch(ctx context.Context, sql string) error {
 		return c.kernelErr
 	}
 	c.settings = append(c.settings, settings)
+	c.generated = append(c.generated, sql)
 	c.charged = append(c.charged, chclient.DrainByteBudgetFromContext(ctx))
 	return c.sqlErr
 }
@@ -112,7 +126,10 @@ var kernelFailures = map[string]error{
 	"unknown function": &chclient.UnknownNameError{Kind: "function", Name: kernelFunction, Cause: &clickhouse.Exception{Code: 46}},
 	"another signature": fmt.Errorf("chclient: query: %w",
 		&clickhouse.Exception{Code: 43, Message: "Illegal type Array(UInt8) of argument"}),
-	"module gone":       &clickhouse.Exception{Code: 674, Message: "WebAssembly function 'x' not found in []"},
+	"module gone": &clickhouse.Exception{Code: 674, Message: "WebAssembly function 'x' not found in []"},
+	"refused bound": &clickhouse.Exception{
+		Code: 452, Message: "Setting " + chclient.SettingWebAssemblyMaxFuel + " should not be changed.",
+	},
 	"trap or no fuel":   &clickhouse.Exception{Code: 770, Message: "wasm trap: all fuel consumed by WebAssembly"},
 	"ladder not in use": &chclient.ThrowIfError{Message: chplan.NativeKernelInputMessage + ": while executing 'FUNCTION throwIf'", Cause: &clickhouse.Exception{Code: 395}},
 }
@@ -148,7 +165,12 @@ func runEager(rangeQuery bool) func(context.Context, *testing.T, *engine.Engine)
 // drops its rows and asks the result's Retry, and so on for the one it hands
 // back.
 func runCursor(ctx context.Context, t *testing.T, e *engine.Engine) ([]float64, error) {
-	result, err := e.QueryCursor(ctx, kernelLang(t, true, engine.Meta{IsMetric: true}), kernelQuery)
+	return drainCursor(ctx, e, kernelLang(t, true, engine.Meta{IsMetric: true}))
+}
+
+// drainCursor is runCursor over kernelQuery as lang lowers it.
+func drainCursor(ctx context.Context, e *engine.Engine, lang engine.Lang) ([]float64, error) {
+	result, err := e.QueryCursor(ctx, lang, kernelQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +258,7 @@ func TestNativeKernel_FailureIsAnsweredByTheGeneratedSQL(t *testing.T) {
 					t.Errorf("answer = %v; want one row of each of the %d generated statement(s)", values, len(client.settings))
 				}
 				for i, settings := range client.settings {
-					for _, name := range []string{chopt.SettingWebAssemblyMaxInputBlockSize, chopt.SettingWebAssemblyMaxFuel} {
+					for _, name := range []string{chclient.SettingWebAssemblyMaxInputBlockSize, chclient.SettingWebAssemblyMaxFuel} {
 						if _, stamped := settings[name]; stamped {
 							t.Errorf("a statement that calls no kernel carries %s", name)
 						}
@@ -265,14 +287,139 @@ func TestNativeKernel_AnswersWithinItsBounds(t *testing.T) {
 				t.Fatalf("%d statement(s) called the kernel and %d did not", len(client.kernel), len(client.settings))
 			}
 			for _, settings := range client.kernel {
-				if got := settings[chopt.SettingWebAssemblyMaxInputBlockSize]; got != chplan.NativeKernelMaxBlockRows {
-					t.Errorf("%s = %v; want %d", chopt.SettingWebAssemblyMaxInputBlockSize, got, chplan.NativeKernelMaxBlockRows)
+				if got := settings[chclient.SettingWebAssemblyMaxInputBlockSize]; got != chplan.NativeKernelMaxBlockRows {
+					t.Errorf("%s = %v; want %d", chclient.SettingWebAssemblyMaxInputBlockSize, got, chplan.NativeKernelMaxBlockRows)
 				}
-				if got := settings[chopt.SettingWebAssemblyMaxFuel]; got != chplan.NativeKernelMaxFuel {
-					t.Errorf("%s = %v; want %d", chopt.SettingWebAssemblyMaxFuel, got, chplan.NativeKernelMaxFuel)
+				if got := settings[chclient.SettingWebAssemblyMaxFuel]; got != chplan.NativeKernelMaxFuel {
+					t.Errorf("%s = %v; want %d", chclient.SettingWebAssemblyMaxFuel, got, chplan.NativeKernelMaxFuel)
 				}
 			}
 		})
+	}
+}
+
+// TestNativeKernel_PluralIsBounded: a histogram_quantiles statement calls the
+// kernel within the same bounds.
+func TestNativeKernel_PluralIsBounded(t *testing.T) {
+	t.Parallel()
+	client := &kernelClient{}
+	e := &engine.Engine{Optimizer: optimizer.Default(), Client: client}
+	if _, err := e.Query(context.Background(), langOf(t, pluralKernelQuery, false, engine.Meta{IsMetric: true}), pluralKernelQuery); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.kernel) != 1 {
+		t.Fatalf("%d statement(s) called the kernel; want 1", len(client.kernel))
+	}
+	settings := client.kernel[0]
+	if settings[chclient.SettingWebAssemblyMaxInputBlockSize] != chplan.NativeKernelMaxBlockRows ||
+		settings[chclient.SettingWebAssemblyMaxFuel] != chplan.NativeKernelMaxFuel {
+		t.Errorf("settings = %v; want the kernel's bounds", settings)
+	}
+}
+
+// TestNativeKernel_AnsweredFailureIsLoggedOnce: a query its generated SQL
+// answered logs one warning that says why the kernel did not, and is never
+// logged as a failed query. It reads the process's logger, so it is not
+// parallel.
+func TestNativeKernel_AnsweredFailureIsLoggedOnce(t *testing.T) {
+	for _, route := range kernelRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			logged := withCapturedDefaultLog(t)
+			client := &kernelClient{kernelErr: kernelFailures["trap or no fuel"]}
+			if _, err := route.run(context.Background(), t, route.engine(t, client)); err != nil {
+				t.Fatal(err)
+			}
+			records := decodeLogRecords(t, logged)
+			if failed := findQueryFailureRecords(records); len(failed) != 0 {
+				t.Errorf("an answered query is logged as failed: %v", failed)
+			}
+			warnings := 0
+			for _, r := range records {
+				if r["level"] == "WARN" && strings.HasPrefix(fmt.Sprint(r["msg"]), "engine: a native kernel did not answer") {
+					warnings++
+					if !strings.Contains(fmt.Sprint(r["err"]), "all fuel consumed") {
+						t.Errorf("the warning does not carry the cause: %v", r)
+					}
+				}
+			}
+			if warnings != 1 {
+				t.Errorf("%d warning(s) about the kernel; want 1", warnings)
+			}
+		})
+	}
+}
+
+// mapCastLang is a Lang whose statements cast a sorted map back to its type.
+type mapCastLang struct{ *fakeLang }
+
+func (mapCastLang) EmitSchemaStrategies(context.Context) chsql.SchemaStrategies {
+	return chsql.SchemaStrategies{CanonicalMapTypeCast: true}
+}
+
+// TestNativeKernel_FallbackRendersUnderTheLangsStrategies: the generated SQL is
+// the same statement whether the kernel fails at open, under the request's
+// context, or mid-drain, under the drain's.
+func TestNativeKernel_FallbackRendersUnderTheLangsStrategies(t *testing.T) {
+	t.Parallel()
+	generated := func(midDrain bool, wrap func(*fakeLang) engine.Lang) string {
+		client := &kernelClient{kernelErr: kernelFailures["trap or no fuel"], midDrain: midDrain}
+		e := &engine.Engine{Optimizer: optimizer.Default(), Client: client}
+		if _, err := drainCursor(context.Background(), e, wrap(kernelLang(t, true, engine.Meta{IsMetric: true}))); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.generated) != 1 {
+			t.Fatalf("%d generated statement(s) ran; want 1", len(client.generated))
+		}
+		return client.generated[0]
+	}
+	mapCast := func(l *fakeLang) engine.Lang { return mapCastLang{l} }
+	atOpen, midDrain := generated(false, mapCast), generated(true, mapCast)
+	if atOpen == generated(false, func(l *fakeLang) engine.Lang { return l }) {
+		t.Fatal("the statement does not depend on the strategies")
+	}
+	if atOpen != midDrain {
+		t.Errorf("mid-drain fallback:\n%s\nwant the one at open:\n%s", midDrain, atOpen)
+	}
+}
+
+// TestNativeKernel_MemoRetryFallsBackToo: route A runs out of memory while the
+// kernel answers it, the route memo sends the plan again in shards, and the
+// kernel fails there. The generated SQL answers the query.
+func TestNativeKernel_MemoRetryFallsBackToo(t *testing.T) {
+	t.Parallel()
+	outOfMemory := &chclient.MemoryLimitError{Limit: 1, Cause: &clickhouse.Exception{Code: 241}}
+	cfg := solver.DefaultConfig()
+	cfg.Mode = solver.ModeAuto
+	cfg.MinFanout = 1_000_000 // only the memo routes
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("solver config: %v", err)
+	}
+	routeA := &kernelClient{kernelErr: outOfMemory, midDrain: true}
+	shards := &kernelClient{kernelErr: kernelFailures["trap or no fuel"], midDrain: true}
+	e := &engine.Engine{
+		Optimizer: optimizer.Default(), Client: routeA, RouteMemo: routememo.New(time.Minute),
+		Solver: solver.New(cfg, engine.ChsqlEmitter{}, solver.ExecDeps{Client: shards}),
+	}
+	// The memo retries once enough failures agree; the ones before are the
+	// query's own.
+	for attempt := 1; ; attempt++ {
+		values, err := runCursor(context.Background(), t, e)
+		if attempt < routememo.MinCorroboratingFailures {
+			if !errors.Is(err, outOfMemory) || len(shards.kernel) != 0 {
+				t.Fatalf("attempt %d: err = %v after %d shard(s); want route A's own", attempt, err, len(shards.kernel))
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(values, []float64{kernelClientValue}) {
+			t.Fatalf("answer = %v, err = %v; want the generated SQL's row", values, err)
+		}
+		break
+	}
+	if len(shards.kernel) == 0 {
+		t.Error("the memo's retry did not run the kernel in shards")
+	}
+	if n := len(routeA.settings) + len(shards.settings); n != 1 {
+		t.Errorf("%d generated statement(s) ran; want 1", n)
 	}
 }
 

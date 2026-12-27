@@ -113,9 +113,8 @@ type HistogramQuantile struct {
 	// answers the quantile: xCerbHistogramQuantile, the native kernel of
 	// Prometheus's BucketQuantile (internal/xcerb), called once per row over
 	// the ladder as the producer hands it over. It takes precedence over
-	// UseNativeQuantileAggregate, which stays what it would be without the
-	// kernel, so clearing NativeKernel ([WithoutNativeKernels]) leaves the
-	// statement a server without the kernel gets. Set at lowering time by
+	// UseNativeQuantileAggregate. Clearing NativeKernel
+	// ([WithoutNativeKernels]) leaves the generated SQL. Set at lowering time by
 	// [promql.KernelQuantileRankWalkLowerer], and empty on a node with a
 	// computed phi or with Fraction set.
 	NativeKernel string

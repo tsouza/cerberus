@@ -4,7 +4,8 @@ package chplan
 // NativeKernel). The kernel runs inside ClickHouse's WebAssembly sandbox, which
 // aborts the whole statement when a call exceeds its fuel or its memory, so
 // what one call receives is bounded on every axis: its rows by
-// NativeKernelMaxBlockRows, the rungs of a ladder by the emitter's guard
+// NativeKernelMaxBlockRows (where a server refuses that setting, the generated
+// SQL answers instead), the rungs of a ladder by the emitter's guard
 // ([NativeKernelInputMessage]), and the levels by PromQL's grammar, which
 // admits ten in a histogram_quantiles.
 //

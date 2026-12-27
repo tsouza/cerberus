@@ -63,10 +63,10 @@ func startKernelServer(ctx context.Context, t *testing.T, image string) *server 
 }
 
 // kernelSet resolves selection on s as cmd/cerberus does: against the server's
-// build and the verdicts its own canaries gave.
-func (s *server) kernelSet(ctx context.Context, t *testing.T, selection string) chopt.EnabledSet {
+// build and the verdicts its own canaries gave user.
+func (s *server) kernelSet(ctx context.Context, t *testing.T, user, selection string) chopt.EnabledSet {
 	t.Helper()
-	pass := chclient.ProbeFleet(ctx, chclient.Config{Addr: s.addr, Database: serverDB, Username: adminUser, Password: adminPassword},
+	pass := chclient.ProbeFleet(ctx, chclient.Config{Addr: s.addr, Database: serverDB, Username: user, Password: adminPassword},
 		"", nil, xcerb.HistogramQuantile.Canary(nil))
 	set, _, err := chopt.Resolve(chopt.Config{
 		Optimizations: selection,
@@ -131,18 +131,30 @@ GROUP BY exception_code`, from.UnixMicro(), xcerb.HistogramQuantile.Function()+"
 // fixtureDB is the database each fixture seeds afresh.
 const fixtureDB = "fixture"
 
-// kernelSelections pair each selection the fixtures run under with the kernel's
-// feature beside it: no other optimization, and what auto picks on the build.
-var kernelSelections = map[string]string{
-	"off":               chopt.FeatureXCerbHistogramQuantile,
-	chopt.SelectionAuto: chopt.SelectionAuto + "," + chopt.FeatureXCerbHistogramQuantile,
+// kernelSelections pair each selection the fixtures run under with one that
+// adds the kernel's feature: to no other optimization, to what auto picks on
+// the build, and to the native quantile aggregate, which the kernel replaces.
+var kernelSelections = []struct{ generated, kernel string }{
+	{"off", chopt.FeatureXCerbHistogramQuantile},
+	{chopt.SelectionAuto, chopt.SelectionAuto + "," + chopt.FeatureXCerbHistogramQuantile},
+	{chopt.SelectionAuto, chopt.SelectionAuto + "," + chopt.FeatureQuantilePromHistogram + "," + chopt.FeatureXCerbHistogramQuantile},
+}
+
+// constrainedUser creates the user name with settings, its settings profile's
+// values and constraints, and returns name.
+func (s *server) constrainedUser(ctx context.Context, t *testing.T, name, settings string) string {
+	t.Helper()
+	s.exec(ctx, t, "CREATE USER "+name+" IDENTIFIED BY '"+adminPassword+"' SETTINGS "+settings)
+	s.exec(ctx, t, "GRANT SELECT ON *.* TO "+name)
+	return name
 }
 
 // TestNativeKernelQuantile_EveryFixture runs every PromQL fixture whose plan
 // holds a classic quantile the kernel answers through the production handler
-// twice, with the generated SQL and with the kernel, and requires one answer
-// byte for byte. The kernel answers most of the statements itself; the rest
-// are the fixtures whose ladders the guard refuses.
+// with the generated SQL, with the kernel, and with the kernel for a user the
+// server refuses it to, whose statements the engine answers with the fallback.
+// All three must give one answer byte for byte. The kernel answers most of the
+// statements it is not refused; the rest hold ladders the guard refuses.
 func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 	ctx := context.Background()
 	for _, image := range kernelQuantileBuilds {
@@ -150,13 +162,15 @@ func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 			s := startKernelServer(ctx, t, image)
 			s.exec(ctx, t, "CREATE DATABASE "+fixtureDB)
 			client := s.client(t, adminUser, adminPassword, chclient.Config{Database: fixtureDB})
+			refused := s.client(t, s.constrainedUser(ctx, t, "refused", chclient.SettingWebAssemblyMaxFuel+" = 1 CONST"),
+				adminPassword, chclient.Config{Database: fixtureDB})
 			type pair struct {
 				name              string
 				generated, kernel chopt.EnabledSet
 			}
 			var pairs []pair
-			for selection, withKernel := range kernelSelections {
-				p := pair{selection, s.kernelSet(ctx, t, selection), s.kernelSet(ctx, t, withKernel)}
+			for _, selection := range kernelSelections {
+				p := pair{selection.kernel, s.kernelSet(ctx, t, adminUser, selection.generated), s.kernelSet(ctx, t, adminUser, selection.kernel)}
 				if !p.kernel.Has(chopt.FeatureXCerbHistogramQuantile) {
 					t.Fatalf("%s: the kernel did not pass its self-check", image)
 				}
@@ -185,17 +199,22 @@ func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 					if wantCode != http.StatusOK {
 						t.Fatalf("%s: generated SQL: HTTP %d: %s", p.name, wantCode, want)
 					}
-					if code, body := get(ctx, kernelMux(client, metrics, p.kernel), path); code != wantCode || body != want {
-						t.Errorf("%s: with the kernel HTTP %d\n%s\nwithout it\n%s", p.name, code, body, want)
+					for answeredBy, c := range map[string]*chclient.Client{"kernel": client, "fallback": refused} {
+						if code, body := get(ctx, kernelMux(c, metrics, p.kernel), path); code != wantCode || body != want {
+							t.Errorf("%s: %s HTTP %d\n%s\nwant\n%s", p.name, answeredBy, code, body, want)
+						}
 					}
 				}
 			})
 			counts := s.kernelStatements(ctx, t, start)
 			t.Logf("%s: %d fixtures; statements with the kernel by exception code: %v", image, fixtures, counts)
 			for code := range counts {
-				if code != 0 && code != codeThrowIf {
+				if code != 0 && code != codeThrowIf && code != codeSettingConstraint {
 					t.Errorf("%s: %d statement(s) with the kernel failed with code %d", image, counts[code], code)
 				}
+			}
+			if fallbacks := uint64(fixtures * len(pairs)); counts[codeSettingConstraint] < fallbacks {
+				t.Errorf("%s: the server refused the kernel to %d statement(s); want at least %d", image, counts[codeSettingConstraint], fallbacks)
 			}
 			if counts[0] <= counts[codeThrowIf] {
 				t.Errorf("%s: the kernel answered %d statement(s) and the guard refused %d", image, counts[0], counts[codeThrowIf])
@@ -207,6 +226,9 @@ func TestNativeKernelQuantile_EveryFixture(t *testing.T) {
 // codeThrowIf is ClickHouse's FUNCTION_THROW_IF_VALUE_IS_NON_ZERO, what the
 // kernel's input guard fails a statement with.
 const codeThrowIf = 395
+
+// codeSettingConstraint is ClickHouse's SETTING_CONSTRAINT_VIOLATION.
+const codeSettingConstraint = 452
 
 // kernelFixture returns the API path that evaluates c's query as the fixture
 // does and the schema it lowers over, and whether the kernel answers a
@@ -405,8 +427,8 @@ func (s *server) seedLadders(ctx context.Context, t *testing.T, table string, la
 
 // kernelBounds are the settings a statement that calls the kernel runs under.
 var kernelBounds = clickhouse.Settings{
-	chopt.SettingWebAssemblyMaxInputBlockSize: chplan.NativeKernelMaxBlockRows,
-	chopt.SettingWebAssemblyMaxFuel:           chplan.NativeKernelMaxFuel,
+	chclient.SettingWebAssemblyMaxInputBlockSize: chplan.NativeKernelMaxBlockRows,
+	chclient.SettingWebAssemblyMaxFuel:           chplan.NativeKernelMaxFuel,
 }
 
 // ladderAnswers runs plan and returns each (ladder, level)'s answer.
@@ -521,7 +543,7 @@ FROM numbers(%d)`, kernelRungCap, kernelRungCap-1, rows))
 			if err := run("", nil); err != nil {
 				t.Errorf("within the bounds: %v", err)
 			}
-			if err := run("", clickhouse.Settings{chopt.SettingWebAssemblyMaxFuel: chplan.NativeKernelMaxFuel / 2}); err != nil {
+			if err := run("", clickhouse.Settings{chclient.SettingWebAssemblyMaxFuel: chplan.NativeKernelMaxFuel / 2}); err != nil {
 				t.Errorf("at half the fuel: %v; want the bound to leave twice what the largest call takes", err)
 			}
 			for _, name := range slices.Sorted(maps.Keys(kernelBounds)) {
@@ -535,10 +557,10 @@ FROM numbers(%d)`, kernelRungCap, kernelRungCap-1, rows))
 
 // TestNativeKernelQuantile_ServerStates takes a server through what can happen
 // under a running cerberus whose set still selects the kernel. The answer is
-// the generated SQL's in every state: the kernel installed, a profile that
-// pins its fuel below what a call takes, a function of the same name with
-// another signature, and the function gone, which also asks for a new probe,
-// after which the set selects no kernel.
+// the generated SQL's in every state: the kernel installed, a profile that pins
+// either bound of its calls, a function of the same name with another
+// signature, and the function gone, which also asks for a new probe. A probe in
+// any state but the first selects no kernel.
 func TestNativeKernelQuantile_ServerStates(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 1, 1, 0, 10, 0, 0, time.UTC)
@@ -559,18 +581,23 @@ func TestNativeKernelQuantile_ServerStates(t *testing.T) {
 SELECT 'latency', map('pod', toString(number % 50)), toDateTime64('2026-01-01 00:00:00', 9) + toIntervalSecond(15 * intDiv(number, 50)),
   arrayMap(i -> toUInt64(intDiv(number, 50) * (i + number % 3)), range(1, 13)), arrayMap(i -> i / 10, range(1, 12))
 FROM numbers(50 * 41)`)
-			const pinned = "pinned"
-			s.exec(ctx, t, "CREATE USER "+pinned+" IDENTIFIED BY '"+adminPassword+"' SETTINGS webassembly_udf_max_fuel = 1 CONST")
-			s.exec(ctx, t, "GRANT SELECT ON *.* TO "+pinned)
 
 			const selection = chopt.SelectionAuto + "," + chopt.FeatureXCerbHistogramQuantile
-			set := s.kernelSet(ctx, t, selection)
+			set := s.kernelSet(ctx, t, adminUser, selection)
+			if !set.Has(chopt.FeatureXCerbHistogramQuantile) {
+				t.Fatal("the kernel did not pass its self-check")
+			}
+			requireNoKernel := func(state, user string) {
+				t.Helper()
+				if s.kernelSet(ctx, t, user, selection).Has(chopt.FeatureXCerbHistogramQuantile) {
+					t.Errorf("%s: a probe still selects the kernel", state)
+				}
+			}
 			client := s.client(t, adminUser, adminPassword, chclient.Config{})
 			var probes atomic.Int64
 			client.SetUnknownNameHook(func(chclient.UnknownNameRejection) { probes.Add(1) })
 			with := kernelMux(client, schema.DefaultOTelMetrics(), set)
-			starved := kernelMux(s.client(t, pinned, adminPassword, chclient.Config{}), schema.DefaultOTelMetrics(), set)
-			without := kernelMux(client, schema.DefaultOTelMetrics(), s.kernelSet(ctx, t, chopt.SelectionAuto))
+			without := kernelMux(client, schema.DefaultOTelMetrics(), s.kernelSet(ctx, t, adminUser, chopt.SelectionAuto))
 
 			want := make([]string, len(paths))
 			for i, path := range paths {
@@ -595,12 +622,20 @@ FROM numbers(50 * 41)`)
 
 			function := xcerb.HistogramQuantile.Function()
 			require("installed", with, 0)
-			require("starved of fuel", starved, codeWasmError)
+			for user, pinned := range map[string]string{
+				"pinned_fuel": chclient.SettingWebAssemblyMaxFuel + " = 100000 CONST",
+				"pinned_rows": chclient.SettingWebAssemblyMaxInputBlockSize + " = 65536 CONST",
+			} {
+				s.constrainedUser(ctx, t, user, pinned)
+				require(user, kernelMux(s.client(t, user, adminPassword, chclient.Config{}), schema.DefaultOTelMetrics(), set), codeSettingConstraint)
+				requireNoKernel(user, user)
+			}
 			s.exec(ctx, t, "DROP FUNCTION "+function)
 			s.exec(ctx, t, "CREATE FUNCTION "+function+" LANGUAGE WASM FROM 'xcerb' :: '"+xcerb.HistogramQuantile.Export()+"' "+
 				"ARGUMENTS (phis Array(Float64), counts Array(Float64)) RETURNS Array(Float64) "+
 				"ABI BUFFERED_V1 DETERMINISTIC SETTINGS serialization_format = 'RowBinary'")
 			require("another signature", with, codeArgumentsDoNotMatch)
+			requireNoKernel("another signature", adminUser)
 			s.exec(ctx, t, "DROP FUNCTION "+function)
 			if probes.Load() != 0 {
 				t.Errorf("%d probe(s) asked for before a name was unknown", probes.Load())
@@ -609,9 +644,7 @@ FROM numbers(50 * 41)`)
 			if got := probes.Load(); got != int64(len(paths)) {
 				t.Errorf("%d probe(s) asked for by %d statement(s) over an unknown function", got, len(paths))
 			}
-			if s.kernelSet(ctx, t, selection).Has(chopt.FeatureXCerbHistogramQuantile) {
-				t.Error("a probe of the server without the function still selects the kernel")
-			}
+			requireNoKernel("dropped", adminUser)
 		})
 	}
 }
