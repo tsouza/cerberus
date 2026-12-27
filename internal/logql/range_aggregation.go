@@ -141,7 +141,15 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
-	identityExpr := series.withDetectedLevelAndColumns(identityBase, lc.OuterByLabels)
+	hashed := lc.readsOnlyGroups() && series.matchesManyValues()
+	var identityExpr chplan.Expr
+	if hashed {
+		// The labels the enclosing aggregation groups by have columns of
+		// their own ([hashedSeriesKey]).
+		identityExpr = series.withSeriesLabels(identityBase)
+	} else {
+		identityExpr = series.withDetectedLevelAndColumns(identityBase, lc.OuterByLabels)
+	}
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
 		// the per-stream identity with the group-key map so the
@@ -154,19 +162,14 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		// RangeWindow expects.
 		identityExpr = groupBy
 	}
-	hashed := lc.readsOnlyGroups() && series.matchesManyValues()
 	if unwrapHasErrorMarks {
-		var grouping []chplan.Expr
-		if hashed {
-			grouping = prow.groupingEntries(lc.OuterByLabels, func(_ string, value chplan.Expr) chplan.Expr { return value })
-		}
-		identityExpr = errorBypassIdentityExpr(prow, identityExpr, grouping)
+		identityExpr = errorBypassIdentityExpr(prow, identityExpr)
 	}
 	identityExpr = canonicalIdentityExpr(identityExpr)
 	const columnsBesideKey = 2
 	projections := make([]chplan.Projection, 0, 1+columnsBesideKey)
 	if hashed {
-		projections = append(projections, hashedSeriesKey(rows, identityExpr, lc.enclosing.Grouping)...)
+		projections = append(projections, hashedSeriesKey(e, series, rows, identityExpr, lc.enclosing.Grouping)...)
 	} else {
 		projections = append(projections, chplan.Projection{Expr: identityExpr, Alias: s.ResourceAttributesColumn})
 	}
@@ -263,24 +266,18 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 // and why the wrap is always safe (order-only, idempotent, so it can
 // never merge two genuinely different label sets).
 //
-// The LogQL metric path has exactly one binding family, mirroring how
-// the PromQL head canonicalises at its single selector projection:
-// [lowerRangeAggregation] projects the per-row stream identity under the
-// ResourceAttributes alias, and the RangeWindow's GROUP BY — plus every key derived from
-// it: the enclosing vector aggregation's `by (...)` subscripts and
-// `without (...)` MapWithoutKeys, topk's PARTITION BY, the vector-join
-// and set-op match keys — reads that alias out of the enclosing
-// subquery. Canonicalising the projection fixes all of them at once, and
-// the identity keys stay ALIAS references rather than re-rendered
-// expressions, so they never trip ClickHouse's "a SELECT alias shadows
-// the FROM column it reads" resolution order (see chsql.groupKeyFrags).
-//
-// It is applied once, at the projection, after the three mutually
-// exclusive identity shapes have settled — the default per-stream
-// identity, the `by (...)` / `without (...)` group-key override, and the
-// unwrap conversion-error bypass. Wrapping there rather than per-shape
-// keeps the bypass, whose Map-valued `if(...)` embeds one of the other
-// two, down to a single sort covering both of its arms.
+// [lowerRangeAggregation] projects the per-row stream identity once, after
+// its shape has settled — the default per-stream identity, the `by (...)` /
+// `without (...)` group-key override, the unwrap conversion-error bypass over
+// either — so one sort covers both arms of the bypass. What reads the map
+// reads the projection: the hash of a [hashedSeriesKey], or, where the key is
+// the map itself under the ResourceAttributes alias, the RangeWindow's GROUP
+// BY and every key derived from it — the enclosing vector aggregation's
+// `by (...)` subscripts and `without (...)` MapWithoutKeys, topk's PARTITION
+// BY, the vector-join and set-op match keys. Those keys stay ALIAS references
+// rather than re-rendered expressions, so they never trip ClickHouse's "a
+// SELECT alias shadows the FROM column it reads" resolution order (see
+// chsql.groupKeyFrags).
 //
 // Per-label subscripts (`ResourceAttributes['job']`, what `by (...)`
 // lowers to) are scalar Strings and compare identically under any key
@@ -616,17 +613,12 @@ const (
 // removes it from the error series too. Reference's bypass is scoped to
 // the by/without grouping; the pipeline's own drop/keep stages have
 // already mutated the LabelsBuilder by then, error or not.
-//
-// grouping is the [pipelineRow.groupingEntries] a [hashedSeriesKey] reads.
-func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr, grouping []chplan.Expr) chplan.Expr {
+func errorBypassIdentityExpr(row pipelineRow, identity chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
-			&chplan.FuncCall{
-				Fn:   chplan.FnMapContainsKey,
-				Args: []chplan.Expr{row.labels, &chplan.LitString{V: syntax.ErrorLabel}},
-			},
-			row.withSynthesized(row.stream.withoutMatched(row.labels), append(row.entries(row.seriesValue), grouping...), row.synthesizesEmpty() || len(grouping) > 0, false),
+			row.hasError(),
+			row.withSeriesLabels(row.stream.withoutMatched(row.labels)),
 			identity,
 		},
 	}

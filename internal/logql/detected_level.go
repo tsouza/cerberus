@@ -633,22 +633,15 @@ func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLa
 	// empty, whatever a later stage wrote ([groupedLabel]).
 	identity = r.withoutRewritten(identity)
 	args := r.entries(func(l syntheticLabel) chplan.Expr { return r.groupedValue(l.name, r.seriesValue(l)) })
-	grouping := r.groupingEntries(outerByLabels, r.groupedValue)
-	return r.withSynthesized(identity, append(args, grouping...), r.synthesizesEmpty() || len(grouping) > 0, false)
-}
-
-// groupingEntries is the labels outerByLabels names, but for the matched
-// labels, as entries of an identity map: value is given each label's name and
-// what the pipeline left of it.
-func (r pipelineRow) groupingEntries(outerByLabels []string, value func(string, chplan.Expr) chplan.Expr) []chplan.Expr {
 	s := r.s
-	var args []chplan.Expr
+	mayBeEmpty := r.synthesizesEmpty()
 	for _, col := range topLevelColumnsReferencedBy(outerByLabels, s) {
 		if r.stream.has(col) {
 			// Among the matched labels already.
 			continue
 		}
-		args = append(args, &chplan.LitString{V: col}, value(col, r.columnValue(col, columnString(col))))
+		mayBeEmpty = true
+		args = append(args, &chplan.LitString{V: col}, r.groupedValue(col, r.columnValue(col, columnString(col))))
 	}
 	// Non-top-level outer-by keys (e.g. an OTel structured-metadata
 	// attribute like `query_kind`) are inflated into the synthesized
@@ -674,9 +667,10 @@ func (r pipelineRow) groupingEntries(outerByLabels []string, value func(string, 
 			// Among the matched labels already.
 			continue
 		}
-		args = append(args, &chplan.LitString{V: key}, value(key, r.labelValue(key)))
+		mayBeEmpty = true
+		args = append(args, &chplan.LitString{V: key}, r.groupedValue(key, r.labelValue(key)))
 	}
-	return args
+	return r.withSynthesized(identity, args, mayBeEmpty, false)
 }
 
 // withSynthesized adds entries, the arguments of a `map(…)`, to labels,

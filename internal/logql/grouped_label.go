@@ -111,8 +111,13 @@ func (r pipelineRow) groupedValue(name string, value chplan.Expr) chplan.Expr {
 	if deleted == nil || value == nil {
 		return value
 	}
-	hasErr := fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(r.labels), &chplan.LitString{V: syntax.ErrorLabel})
-	return foldConditions(fnCall(chplan.FnIf, andExpr(notExpr(hasErr), chplan.CloneExpr(deleted)), &chplan.LitString{V: ""}, value))
+	return foldConditions(fnCall(chplan.FnIf, andExpr(notExpr(r.hasError()), chplan.CloneExpr(deleted)), &chplan.LitString{V: ""}, value))
+}
+
+// hasError is the predicate that the row carries an error, whose labels the
+// reference returns ungrouped (LabelsBuilder.GroupedLabels).
+func (r pipelineRow) hasError() chplan.Expr {
+	return fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(r.labels), &chplan.LitString{V: syntax.ErrorLabel})
 }
 
 // deletedRewritten is the predicate that a stage deleted the grouped label

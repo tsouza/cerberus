@@ -19,8 +19,8 @@ import (
 //     a matched label it does not group by stays out of the key
 //     ([lowerCtx.readsSeriesLabel]);
 //   - one that answers its groups, not its series, needs to tell series apart
-//     but not their labels, so the key is a hash of them beside the labels it
-//     groups by ([lowerCtx.readsOnlyGroups], [hashedSeriesKey]);
+//     but not their labels, so the key is a hash of them beside the value of
+//     each label it groups by ([lowerCtx.readsOnlyGroups], [hashedSeriesKey]);
 //   - any other answers the series, with every label.
 
 // mergesSeries reports whether e aggregates a range aggregation and answers
@@ -99,28 +99,61 @@ const (
 // label its reader groups by.
 func groupedLabelColumn(i int) string { return "_logql_grouped_" + strconv.Itoa(i) }
 
-// hashedSeriesKey is the key columns of a window whose reader needs of a series
-// only the labels by groups by, where identity is its canonical labels map: the
-// [seriesHash] of the map, which is far shorter than the map, and the value of
-// each grouped label. The reader takes the values from their columns
-// ([hashedGroupBy]) rather than resolving a label among its spellings again:
-// ClickHouse substitutes the inner reads for each outer one when it pushes a
-// filter down, so a second resolution multiplies what the statement costs to
-// plan.
+// hashedSeriesKey is the key columns of a window over the samples of e whose
+// reader needs of a series only the labels by groups by: the [seriesHash] of
+// identity, the series' canonical labels map, which is far shorter than the
+// map, and each grouped label's value ([seriesLabel]).
 //
-// The identity holds each grouped label under its own name
-// ([pipelineRow.groupingEntries]), so a value is one lookup.
-func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping) []chplan.Projection {
-	labels := rows.define(seriesLabelsAlias, identity)
-	key := []chplan.Projection{{Expr: seriesHash(labels), Alias: seriesHashAlias}}
+// A grouped label is resolved here, from row, and nowhere else: identity need
+// not hold it, and the reader takes it from its column ([hashedGroupBy]).
+// ClickHouse substitutes the inner reads for each outer one when it pushes a
+// filter down, so a label that passed through the map, or was looked up again
+// outside, would multiply what the statement costs to plan.
+func hashedSeriesKey(e *syntax.RangeAggregationExpr, row pipelineRow, rows *rowLayers, identity chplan.Expr, by *syntax.Grouping) []chplan.Projection {
+	key := []chplan.Projection{{Expr: seriesHash(rows.define(seriesLabelsAlias, identity)), Alias: seriesHashAlias}}
 	if by == nil {
 		return key
 	}
 	for i, label := range by.Groups {
-		value := &chplan.MapAccess{Map: &chplan.ColumnRef{Name: seriesLabelsAlias}, Key: &chplan.LitString{V: groupedName(label)}}
-		key = append(key, chplan.Projection{Expr: value, Alias: groupedLabelColumn(i)})
+		key = append(key, chplan.Projection{Expr: seriesLabel(e, row, label), Alias: groupedLabelColumn(i)})
 	}
 	return key
+}
+
+// seriesLabel is the value of label in the series e keeps the sample of row
+// in, the empty string where that has none: what the pipeline left of the
+// label, unless e's own grouping leaves it out of the series. The labels of a
+// sample that carries an error are not grouped.
+func seriesLabel(e *syntax.RangeAggregationExpr, row pipelineRow, label string) chplan.Expr {
+	value := levelAwareRangeGroupKey(label, row)
+	if _, column := topLevelLogColumnFor(label, row.s); column {
+		// Not every column is a string.
+		value = fnCall(chplan.FnToString, value)
+	}
+	if seriesHoldsLabel(e, label) {
+		return value
+	}
+	empty := &chplan.LitString{V: ""}
+	if e.Left.Unwrap == nil {
+		return empty
+	}
+	return fnCall(chplan.FnIf, row.hasError(), value, empty)
+}
+
+// seriesHoldsLabel reports whether the series of e can have label: its
+// `by (...)` names it, or its `without (...)` does not and it is not the
+// label e unwraps, which the reference adds to every `without` and to an
+// aggregation with no grouping (LabelExtractorWithStages).
+func seriesHoldsLabel(e *syntax.RangeAggregationExpr, label string) bool {
+	named := func(names []string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return groupedName(name) == groupedName(label) })
+	}
+	if g := e.Grouping; g != nil && !g.Without {
+		return named(g.Groups)
+	} else if g != nil && named(g.Groups) {
+		return false
+	}
+	return e.Left.Unwrap == nil || e.Left.Unwrap.Identifier != label
 }
 
 // hashedGroupBy is the i-th grouping key of an aggregation over input, and
