@@ -133,13 +133,7 @@ const maxScanScopeExpansion = 3
 // computes: every layer is a pure per-row value, and an AND of predicates
 // over the same row keeps the same rows wherever each of them runs.
 func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...chplan.Projection) {
-	var items []chplan.Node
-	base := r.node
-	for r.stackNode(base) {
-		items = append(items, base)
-		base = inputOf(base)
-	}
-	slices.Reverse(items)
+	base, items := r.stack()
 	items = r.dropUnread(items, consumer)
 	if r.keyPresence {
 		valuesPresenceFromKeys(base, items, maps, consumer, nil)

@@ -129,6 +129,7 @@ func (r *rowLayers) defineWide(alias string, expr chplan.Expr) chplan.Expr {
 // reads. Once the layers are sealed, the Project that reads the part
 // [rowLayers.gatherAtScan] moved into the stream scan's scope is marked.
 func (r *rowLayers) seal(consumer *chplan.Project, carry ...string) {
+	r.nestStages(consumer, carry)
 	r.sealLayers(consumer, carry)
 	r.markAtScan(consumer)
 }
@@ -143,6 +144,7 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 	for _, p := range consumer.Projections {
 		addColumnsRead(needed, p.Expr)
 	}
+	defs := r.values(nil).defs
 	var carried []string
 	var parent chplan.Node = consumer
 	for {
@@ -153,6 +155,7 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 		switch n := child.(type) {
 		case *chplan.Filter:
 			addColumnsRead(needed, n.Predicate)
+			n.Predicate = opaqueToIndexes(n.Predicate, defs)
 		case *chplan.OrderBy:
 			for _, key := range n.Keys {
 				addColumnsRead(needed, key.Expr)
@@ -182,6 +185,24 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 		}
 		parent = child
 	}
+}
+
+// opaqueToIndexes wraps in identity() each conjunct of pred that reads a
+// value of defs, the values the stack's layers define. ClickHouse merges the
+// layers into the scan's filter and, to choose the granules to read, writes
+// out the text of each operand it compares with a constant, with every read
+// of a value replaced by that value's own text. A stage that reads the
+// labels before it more than once multiplies that text, so its length is
+// exponential in the number of stages. No index covers a value a stage
+// computes, and ClickHouse does not look inside identity().
+func opaqueToIndexes(pred chplan.Expr, defs map[string]chplan.Expr) chplan.Expr {
+	parts := conjuncts(pred)
+	for i, conjunct := range parts {
+		if chplan.ReadsAnyColumn(conjunct, defs) {
+			parts[i] = fnCall(chplan.FnIdentity, conjunct)
+		}
+	}
+	return conjunction(parts)
 }
 
 // sortedNames appends the names in set to dst in sorted order.
@@ -223,13 +244,7 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // same row runs does not change which rows survive, only which columns
 // ClickHouse reads for them.
 func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Limit) {
-	var items []chplan.Node
-	base := r.node
-	for r.stackNode(base) {
-		items = append(items, base)
-		base = inputOf(base)
-	}
-	slices.Reverse(items)
+	base, items := r.stack()
 	resolved := r.resolveFilterKeys(items, r.values(maps).defs)
 
 	needed := map[string]bool{}
@@ -468,6 +483,18 @@ func (r *rowLayers) stackNode(n chplan.Node) bool {
 		return slices.Contains(r.passes, n)
 	}
 	return false
+}
+
+// stack returns the node the stack sits on, the stream scan or its filter,
+// and the stack's nodes from there up.
+func (r *rowLayers) stack() (base chplan.Node, items []chplan.Node) {
+	base = r.node
+	for r.stackNode(base) {
+		items = append(items, base)
+		base = inputOf(base)
+	}
+	slices.Reverse(items)
+	return base, items
 }
 
 // inputOf returns the input of a node seal walks through: a Project, a
