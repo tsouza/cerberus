@@ -1982,11 +1982,11 @@ pool for as long as it asks one server.
 
 **Why an identity read after every refusal, over the native protocol.** The
 probe closes its connection when a statement fails, as the driver's pool does,
-so the statement after a canary the server refused dials a new
-connection, and behind a load balancer that connection can reach a different
-server. Reading the identity again before the next canary ties the next
-refusal to the server the new connection reached, at the cost of one trivial
-statement per canary that was not accepted, per address. An accepted canary keeps the connection,
+so the statement after a canary the server refused dials a new connection, and
+behind a load balancer that connection can reach a different server. Reading
+the identity again before the next canary ties the next refusal to the server
+the new connection reached, at the cost of one trivial statement per canary
+that was not accepted, per address. An accepted canary keeps the connection,
 and its own row is the latest identity.
 
 **Why a verdict over HTTP is held unattributed rather than attributed.**
