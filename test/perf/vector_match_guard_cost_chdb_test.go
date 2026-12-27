@@ -27,6 +27,7 @@ import (
 	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // The vector-match fixture: guardCostSeries series of each of two gauges,
@@ -221,7 +222,7 @@ func guardCostCountSQL(t *testing.T, q string, rangeMode bool, rules engine.Sett
 	if err != nil {
 		t.Fatalf("emit %s: %v", q, err)
 	}
-	probe := engine.ProbeQuerySettings(plan, rules, guardCostMemCap, chsql.SchemaStrategies{})
+	probe := engine.ProbeQuerySettings(plan, telemetry.QLPromQL, rules, guardCostMemCap, chsql.SchemaStrategies{})
 	return countUnderSettings(text, probe.Settings), args
 }
 

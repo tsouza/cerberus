@@ -7,15 +7,16 @@ import (
 
 // Settings that version-gated features stamp and that only select an
 // execution strategy or a memory bound. The engine stamps the
-// result-equivalent ones through these constants. It declares the three
-// memory bounds (the adaptive-aggregator switch and the two spill thresholds)
-// as its own literals, which the perf-sentinel gate classifies;
+// result-equivalent ones through these constants. It declares the four
+// memory bounds (the two adaptive-aggregator settings and the two spill
+// thresholds) as its own literals, which the perf-sentinel gate classifies;
 // internal/engine's TestStampedSettings_AreEachClassifiedOnce reads every
 // setting the engine stamps and fails unless each one, these literals among
 // them, is in exactly one class: this table, GateSettings, or the engine's
 // function-required or floor-known sets.
 const (
 	SettingEnableAdaptiveAggregator                = "enable_adaptive_aggregator"
+	SettingAdaptiveAggregatorFreezeThresholdBytes  = "adaptive_aggregator_freeze_threshold_bytes"
 	SettingMaxBytesBeforeExternalJoin              = "max_bytes_before_external_join"
 	SettingMaxBytesBeforeExternalDistinct          = "max_bytes_before_external_distinct"
 	SettingMinTableRowsToUseProjectionIndex        = "min_table_rows_to_use_projection_index"
@@ -67,8 +68,10 @@ func (d DroppableSetting) DroppableAt(value any) bool {
 // is verified against real servers by test/chserver's droppable-setting
 // probe.
 var droppableSettings = []DroppableSetting{
-	// A memory bound for exponential-histogram counter windows.
+	// Two memory bounds for per-series sample windows: the switch, and for
+	// LogQL the aggregator's byte limit.
 	{Name: SettingEnableAdaptiveAggregator, Feature: FeatureHistogramAdaptiveAggregatorOff, Since: Version{Major: 26, Minor: 8}},
+	{Name: SettingAdaptiveAggregatorFreezeThresholdBytes, Feature: FeatureHistogramAdaptiveAggregatorOff, Since: Version{Major: 26, Minor: 8}},
 	// A spill threshold: a join that crosses it spills instead of aborting.
 	{Name: SettingMaxBytesBeforeExternalJoin, Feature: FeatureJoinSpill, Since: Version{Major: 26, Minor: 4}},
 	// A spill threshold: a DISTINCT that crosses it spills instead of aborting.

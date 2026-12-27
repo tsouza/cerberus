@@ -9,6 +9,7 @@ import (
 	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // TestSettingsRules_HistogramAdaptiveAggregatorOffFollowsTheResolvedSet pins
@@ -135,7 +136,7 @@ func TestSettingsRules_NativeHistogramAnalyzerStampFollowsTheResolvedSet(t *test
 				t.Fatalf("chopt.Resolve(%q) on %v: %v", selection, tc.server, err)
 			}
 			rules := choptwire.SettingsRules(set, schema.DefaultOTelMetrics(), schema.DefaultOTelTraces(), schema.DefaultOTelLogs())
-			settings := engine.ProbeQuerySettings(plan, rules, nativeHistogramProbeMemCap, chsql.SchemaStrategies{}).Settings
+			settings := engine.ProbeQuerySettings(plan, telemetry.QLPromQL, rules, nativeHistogramProbeMemCap, chsql.SchemaStrategies{}).Settings
 			got, ok := settings[enableAnalyzerSetting]
 			if tc.stamped && (!ok || got != 0) {
 				t.Errorf("selection %q on %v: enable_analyzer = %v (present %v); want 0", selection, tc.server, got, ok)

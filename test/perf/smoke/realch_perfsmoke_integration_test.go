@@ -228,6 +228,11 @@ const joinSpillSeriesCount = 4_000
 // percent, so the tier gates on the settings the statements carry.
 const mergePlanFiltersLogLines = 3_000_000
 
+// requestLogLines is the request-log seed's line count, one series each:
+// several times the 16384 keys at which the adaptive aggregator freezes a
+// thread's table.
+const requestLogLines = 200_000
+
 // --- harness --------------------------------------------------------------
 
 // sentinelLane is one floor's fully-wired substrate: the connection its
@@ -496,8 +501,8 @@ func startSentinelLane(ctx context.Context, t *testing.T, floor ServerFloor, sta
 	}
 	if floor == FloorDistinctSpill {
 		image = perfSmokeDistinctSpillCHImage
-		// Traces only: the tier's one sentinel reads the seeded traces.
-		signals = []ddl.Signal{ddl.Traces}
+		// Traces for the spill sentinels, logs for the LogQL window one.
+		signals = []ddl.Signal{ddl.Traces, ddl.Logs}
 	}
 	if floor == FloorMergePlanFilters {
 		image = perfSmokeMergePlanFiltersCHImage
@@ -561,7 +566,13 @@ func startSentinelLane(ctx context.Context, t *testing.T, floor ServerFloor, sta
 		}
 		t.Logf("seeded wide-attribute traces: %d rows, %d traces", traceRows, wideTraceCount)
 
-		tables = []string{"otel_traces"}
+		logRows, err := SeedRequestLogs(ctx, conn, requestLogLines, end)
+		if err != nil {
+			t.Fatalf("seed request logs: %v", err)
+		}
+		t.Logf("seeded request logs: %d rows", logRows)
+
+		tables = []string{"otel_traces", "otel_logs"}
 	case FloorMergePlanFilters:
 		logRows, err := SeedDetectedLevelLogs(ctx, conn, mergePlanFiltersLogLines, start, end)
 		if err != nil {
@@ -634,7 +645,12 @@ func startSentinelLane(ctx context.Context, t *testing.T, floor ServerFloor, sta
 	}
 	metricsHandler.Engine.SetSettings(rules)
 	tracesHandler.Engine.SetSettings(rules)
-	if floor == FloorMergePlanFilters {
+	if floor == FloorDistinctSpill && !rules.HistogramAdaptiveAggregatorOff {
+		t.Fatalf("%s: chopt.FeatureHistogramAdaptiveAggregatorOff did NOT resolve enabled against %s — the LogQL "+
+			"window sentinel would pass vacuously against a server the engine never stamps %s on",
+			floor, image, settingAdaptiveAggregatorFreezeThresholdBytes)
+	}
+	if floor == FloorMergePlanFilters || floor == FloorDistinctSpill {
 		mountLogs(ctx, t, client, mux, set, rules)
 	}
 	t.Logf("%s (%s): settings rules wired: %+v", floor, image, rules)
