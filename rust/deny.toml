@@ -1,0 +1,21 @@
+# cargo-deny policy of the module's workspace, checked by `just rust-deny`. The
+# module ships inside the Apache-2.0 cerberus binary.
+[advisories]
+yanked = "deny"
+
+[licenses]
+unused-allowed-license = "allow"
+allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC"]
+# libfuzzer-sys carries LLVM's libFuzzer sources, which are NCSA. Only the fuzz
+# targets link it, and they are never shipped; the ban below keeps it so.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [{ crate = "libfuzzer-sys", wrappers = ["xcerb-fuzz"], reason = "NCSA code must not reach the module" }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -79,6 +79,23 @@ updates:
       # ships; compatibility/loki is the real parity source-of-truth).
       - dependency-name: "github.com/grafana/loki/*"
 
+  # cargo — the xcerb WebAssembly module's workspace. A bump that changes the
+  # built module needs `just rust-build`; the `rust` job says so.
+  - package-ecosystem: cargo
+    directory: /rust
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    labels:
+      - dependencies
+      - rust
+    groups:
+      rust-deps:
+        patterns:
+          - "*"
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

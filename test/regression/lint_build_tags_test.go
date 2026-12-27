@@ -51,13 +51,14 @@ var lintInvocation = regexp.MustCompile(`\bjust\s+lint(?:[^-\w]|$)|\bgolangci-li
 var singleTermConstraint = regexp.MustCompile(`^(!?)([a-z0-9_]+)$`)
 
 // skippedDirs are directories with no Go the lint gate is responsible for.
-// `test/oracle` is a nested module with its own go.mod, exercised by its own
-// CI step; the rest hold no compilable input.
+// `test/oracle` and `test/xcerb` are nested modules with their own go.mod, each
+// exercised by its own CI step; the rest hold no compilable input.
 var skippedDirs = map[string]bool{
 	".git":          true,
 	".claude":       true,
 	"node_modules":  true,
 	"test/oracle":   true,
+	"test/xcerb":    true,
 	"build":         true,
 	"dist":          true,
 	"bin":           true,

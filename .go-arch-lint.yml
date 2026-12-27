@@ -135,6 +135,10 @@ components:
   # only chplan (to build the Key) and the standard library. Importable by
   # engine (which classifies dispatch outcomes through it) and cmd only.
   routememo: { in: routememo }
+  # The embedded WebAssembly module of native ClickHouse kernels: each
+  # kernel's versioned name, signature and self-check statements. cmd wires it
+  # into the fleet probe.
+  xcerb:     { in: xcerb }
   # Bounded predicted-vs-actual drift tracker for query resource usage
   # (issue #2789): records EXPLAIN ESTIMATE's advisory row prediction per
   # plan-shape id and the REAL read_rows/read_bytes/peak-memory a dispatch
@@ -327,6 +331,13 @@ deps:
   # are omitted for leaf components since go-arch-lint requires every
   # listed `mayDependOn` to be non-empty. Omitting the entry implicitly
   # forbids all internal imports, which is what we want.
+
+  # xcerb composes each kernel's self-check with the typed SQL builder and
+  # hands it to the fleet probe as a canary.
+  xcerb:
+    mayDependOn:
+      - chsql
+      - chclient
 
   # routememo needs chplan to build the routing Key from a plan tree.
   # Nothing else — it must never import chclient/solver/engine (the memo

@@ -2368,6 +2368,20 @@ const (
 	// local log is a complete fallback for every row it can see.
 	FeatureQueryLogUnion = "query_log_union"
 
+	// FeatureXCerbHistogramQuantile lets cerberus call
+	// xCerbHistogramQuantile, Prometheus's BucketQuantile compiled to a
+	// ClickHouse WebAssembly UDF (rust/, internal/xcerb). No emitted
+	// statement reads it: selecting it runs the detection and logs the
+	// verdict.
+	//
+	// Gated on a probe (chclient.KernelCanary) that finds the function by its
+	// versioned name, checks the hash of the module it runs, and compares its
+	// answers to known inputs bit for bit. Opt-in only: the operator turns on
+	// an experimental server setting and installs the module on every
+	// replica. Never fatal when blocked, on the version floor included,
+	// because the generated SQL answers everything the kernel does.
+	FeatureXCerbHistogramQuantile = "xcerb_histogram_quantile"
+
 	// FeatureMoveToPrewhere leaves the PREWHERE/WHERE split of a filtered
 	// table scan to ClickHouse's own optimize_move_to_prewhere: the emitter
 	// writes every conjunct into WHERE and no PREWHERE clause
@@ -2601,6 +2615,13 @@ type Feature struct {
 	// server may drop and re-create at any time makes a definitive
 	// "forbidden" verdict meaningless at boot.
 	RequiresQueryLogUnionCapability bool
+	// RequiresNativeKernel marks a feature that calls a native kernel, a
+	// WebAssembly UDF of internal/xcerb. It is gated on the kernel's own
+	// verdict (Config.NativeKernels, keyed by the feature's ID), so a server
+	// that registers one kernel and not another runs the one it has. A block
+	// is never fatal, whatever caused it: the generated SQL is a complete
+	// fallback, and a server without the kernel answers through it.
+	RequiresNativeKernel bool
 	// SettingOnly marks a feature whose whole effect is a per-query ClickHouse
 	// setting stamped at dispatch through engine.SettingsRules: it changes no
 	// emitted SQL. A lane that executes emitted SQL text without the dispatch
@@ -2611,8 +2632,8 @@ type Feature struct {
 	// its Feature* constant to be read nowhere but choptwire.SettingsRules.
 	SettingOnly bool
 	// UnsafeBuilds lists the ClickHouse builds on which the feature is known to
-	// return WRONG RESULTS even though the version floor is met — an upstream
-	// defect whose fix landed on each maintained release line at its own patch
+	// return WRONG RESULTS, or to crash the server, even though the version
+	// floor is met — an upstream defect whose fix landed on each maintained release line at its own patch
 	// release. A server inside any range has the feature withheld from the
 	// resolved set (auto skips it with a WARN; an explicit request is refused
 	// under enforcing) and reported by KnownUnsafe, so a consumer whose
@@ -2808,6 +2829,21 @@ var conditionCacheUnsafeBuilds = []BuildRange{
 	{From: Version{Major: 26, Minor: 5}, Until: Version{Major: 26, Minor: 5, Patch: 6, Build: 64}, Defect: conditionCacheRowPolicyDefect},
 	{From: Version{Major: 26, Minor: 6}, Until: Version{Major: 26, Minor: 6, Patch: 1, Build: 1193}, Defect: conditionCacheRowPolicyDefect},
 }
+
+// NativeKernelMinVersion is the first release line whose maintained builds
+// carry the fix for ClickHouse#112182 (nativeKernelUnsafeBuilds).
+var NativeKernelMinVersion = Version{Major: 26, Minor: 6}
+
+// nativeKernelUnsafeBuilds are the builds from NativeKernelMinVersion on that
+// abort the whole server when a BUFFERED_V1 WebAssembly UDF answers an empty
+// block. The fix was backported to 26.6.4 and 26.7.4 and to no older line.
+var nativeKernelUnsafeBuilds = []BuildRange{
+	{From: NativeKernelMinVersion, Until: Version{Major: 26, Minor: 6, Patch: 4}, Defect: nativeKernelEmptyBlockDefect},
+	{From: Version{Major: 26, Minor: 7}, Until: Version{Major: 26, Minor: 7, Patch: 4}, Defect: nativeKernelEmptyBlockDefect},
+}
+
+// nativeKernelEmptyBlockDefect names ClickHouse#112182.
+const nativeKernelEmptyBlockDefect = "ClickHouse#112182: an empty WebAssembly UDF result aborts the server"
 
 const (
 	// conditionCacheSkipIndexDefect names ClickHouse#105686.
@@ -3204,6 +3240,17 @@ var registry = []Feature{
 			"(opt-in, probe-gated on the server's create_union_system_log_tables section and SELECT grant, falls back to the local log when blocked)",
 	},
 	{
+		ID:                   FeatureXCerbHistogramQuantile,
+		MinVersion:           NativeKernelMinVersion,
+		Stability:            Experimental,
+		AutoSelect:           false,
+		RequiresNativeKernel: true,
+		UnsafeBuilds:         nativeKernelUnsafeBuilds,
+		Doc: "detect the xCerbHistogramQuantile WebAssembly UDF and check its answers on every server " +
+			"(opt-in, needs the experimental WebAssembly server setting and the module installed on every replica, server >= 26.6.4 or >= 26.7.4; " +
+			"no emitted statement calls it)",
+	},
+	{
 		ID:         FeatureMoveToPrewhere,
 		MinVersion: AlwaysAvailable,
 		Stability:  Stable,
@@ -3278,7 +3325,7 @@ var registry = []Feature{
 // lazy_materialization, explain_estimate, cardinality_probe,
 // full_text_index, text_index_line_filter, trace_id_external_table,
 // ts_tag_groups, ts_throw_duplicate_series_if, exp_histogram_two_level,
-// query_log_union, move_to_prewhere, canonical_map_type_cast,
+// query_log_union, xcerb_histogram_quantile, move_to_prewhere, canonical_map_type_cast,
 // merge_plan_filters).
 // The copy
 // keeps the canonical entries immutable from the caller's side. Exposed so
