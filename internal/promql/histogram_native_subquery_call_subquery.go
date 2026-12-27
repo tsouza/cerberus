@@ -388,7 +388,7 @@ func lowerExpHistogramFoldOverCallSubqueryInput(wideInner chplan.Node, grid hist
 	perSeries := expHistogramWindowReshape(
 		selected, aggs, []string{chplan.RangeWindowAnchorColumn, s.AttributesColumn},
 		expHistogramResetMaskFor(windowFn), fold, windowFn, winIn,
-		expHistogramValuedWindowScalars(fold, histSchema), histSchema,
+		histSchema,
 	)
 	return aggregatedHistogramProjection(perSeries, anchorRef, histSchema), nil
 }
