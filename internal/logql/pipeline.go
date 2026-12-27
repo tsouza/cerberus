@@ -430,9 +430,10 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		case syntax.OpParserTypeUnpack:
 			// The labels are read from the packed payload, before the
 			// stage replaces the line with its `_entry` member.
+			before := row.before()
 			return stageResult{
-				labels: unpackMergeLabels(row.before(), row.line),
-				line:   unpackLineExpr(row.line),
+				labels: before.unlessComplete(before.labels, unpackMergeLabels(before, row.line)),
+				line:   before.unlessComplete(row.line, unpackLineExpr(row.line)),
 			}, nil
 		case syntax.OpParserTypeJSON:
 			return stageResult{labels: jsonBareMergeLabels(row.before(), row.line)}, nil

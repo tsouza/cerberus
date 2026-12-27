@@ -73,7 +73,7 @@ func (b labelsBefore) setFound(parsed chplan.Expr) chplan.Expr {
 	if !b.written {
 		return fnCall(chplan.FnMapMerge, b.labels, parsed)
 	}
-	return b.unlessComplete(fnCall(chplan.FnMapUpdate, b.labels, mapFilterExpr(parsed, &chplan.Binary{
+	return b.unlessComplete(b.labels, fnCall(chplan.FnMapUpdate, b.labels, mapFilterExpr(parsed, &chplan.Binary{
 		Op:    chplan.OpOr,
 		Left:  &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: projectionValueParam}, Right: &chplan.LitString{V: ""}},
 		Right: notExpr(fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(b.labels), &chplan.BareIdent{Name: projectionKeyParam})),
@@ -92,20 +92,20 @@ func (b labelsBefore) setNamed(parsed chplan.Expr, exprs []syntax.LabelExtractio
 	for i, e := range exprs {
 		moved[i] = &chplan.LitString{V: e.Identifier + duplicateSuffix}
 	}
-	return b.unlessComplete(fnCall(chplan.FnMapUpdate, b.labels, mapFilterExpr(parsed, notExpr(andExpr(
+	return b.unlessComplete(b.labels, fnCall(chplan.FnMapUpdate, b.labels, mapFilterExpr(parsed, notExpr(andExpr(
 		&chplan.InList{Left: key, List: moved}, b.extracted(key),
 	)))))
 }
 
-// unlessComplete is parsed, the labels after a parser stage, but the labels
-// before it on a row every required label was extracted from: there the
-// reference parses no more (Hints.NoLabels).
-func (b labelsBefore) unlessComplete(parsed chplan.Expr) chplan.Expr {
+// unlessComplete is after, what a parser stage makes of a row, but before, what
+// it found, on a row every required label was extracted from: there the
+// reference runs no parser (Hints.NoLabels), and none fails.
+func (b labelsBefore) unlessComplete(before, after chplan.Expr) chplan.Expr {
 	complete := b.extractedAll(func(string) bool { return false })
 	if complete == nil {
-		return parsed
+		return after
 	}
-	return fnCall(chplan.FnIf, complete, b.labels, parsed)
+	return fnCall(chplan.FnIf, complete, chplan.CloneExpr(before), after)
 }
 
 // extractedAll is the predicate that every required label is extracted, by a

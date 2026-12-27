@@ -115,6 +115,8 @@ var parserHintQueries = []string{
 	`sum by (pod) (rate({job="clean"} | logfmt pod, n | n > 1 [5m]))`,
 	`sum by (pod_extracted) (count_over_time({job="clean"} | logfmt pod="msg" [5m]))`,
 	`sum by (msg) (count_over_time({job="clean"} | logfmt msg | logfmt | json [5m]))`,
+	`sum by (msg) (bytes_over_time({job="mixed"} | logfmt | unpack [5m]))`,
+	`sum by (msg) (bytes_over_time({job="mixed"} | unpack | logfmt [5m]))`,
 	`sum by (x) (count_over_time({job="clean"} | logfmt msg, x="d" | json msg="n" [5m]))`,
 	`max_over_time({job="clean"} | logfmt | unwrap n | msg="m0" [5m]) by (d)`,
 }
@@ -258,6 +260,7 @@ func aggregated(op string, samples []oracle.Result) []oracle.Result {
 			"avg":    mean,
 			"max":    slices.Max(v),
 			"first":  v[0],
+			"bytes":  sum,
 			"stddev": math.Sqrt(squares / float64(len(v))),
 		}[op]})
 	}
