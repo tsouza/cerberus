@@ -2370,9 +2370,10 @@ const (
 
 	// FeatureXCerbHistogramQuantile lets cerberus call
 	// xCerbHistogramQuantile, Prometheus's BucketQuantile compiled to a
-	// ClickHouse WebAssembly UDF (rust/, internal/xcerb). No emitted
-	// statement reads it: selecting it runs the detection and logs the
-	// verdict.
+	// ClickHouse WebAssembly UDF (rust/, internal/xcerb), for the classic
+	// histogram quantiles whose level is a constant
+	// (promql.KernelQuantileRankWalkLowerer). A statement the kernel does not
+	// answer runs again as the generated SQL.
 	//
 	// Gated on a probe (chclient.KernelCanary) that finds the function by its
 	// versioned name, checks the hash of the module it runs, and compares its
@@ -3246,9 +3247,9 @@ var registry = []Feature{
 		AutoSelect:           false,
 		RequiresNativeKernel: true,
 		UnsafeBuilds:         nativeKernelUnsafeBuilds,
-		Doc: "detect the xCerbHistogramQuantile WebAssembly UDF and check its answers on every server " +
+		Doc: "answer a classic histogram_quantile with the xCerbHistogramQuantile WebAssembly UDF once its answers check out on every server " +
 			"(opt-in, needs the experimental WebAssembly server setting and the module installed on every replica, server >= 26.6.4 or >= 26.7.4; " +
-			"no emitted statement calls it)",
+			"result-equivalent, the generated SQL answers whatever the function does not)",
 	},
 	{
 		ID:         FeatureMoveToPrewhere,

@@ -1476,6 +1476,30 @@ A block degrades instead of failing an explicit request under `enforcing`
 because the generated SQL is a complete fallback, and because a replica added
 before its module was installed must not stop cerberus from starting.
 
+## Why a kernel's failure re-runs the query, and where its bounds come from
+
+The verdict is as old as the last probe, and no probe can vouch for every row a
+query will read. So the generated SQL is the answer to every failure that is
+the kernel's, and to nothing else: a memory-limit or timeout error is raised
+for the query's own size and repeating it would double the damage.
+
+The kernel and the generated SQL differ on two kinds of ladder. Past 2,000
+rungs the generated SQL repairs a ladder without Prometheus's 1e-12 tolerance
+and the kernel keeps it. On a ladder whose counts and bounds do not pair up, the
+generated SQL interpolates and the kernel answers NaN. A `throwIf` over the
+kernel's input refuses both, because a per-row choice between the two inside one
+statement would make ClickHouse evaluate the generated SQL's arrays beside the
+kernel's.
+
+Fuel is charged per call, about 0.16 units a rung plus 0.6 to 0.8 a row and 0.25
+to 0.5 a level and row. At ClickHouse's default of 100,000 a block of 65,536
+histograms of 12 buckets runs out. Calls of 1,024 rows bound both the fuel and
+the memory: the largest admitted, 1,024 histograms of 2,000 buckets at the ten
+levels `histogram_quantiles` takes, runs on half of the 1,000,000 stamped, and
+needs between 32 and 48 MiB of the 128 MiB of WebAssembly memory ClickHouse
+allows by default. Larger blocks cost less CPU per row and leave those bounds at
+the longest ladders.
+
 ## Why `classic_bucket_layout_two_level` exists, and why auto picks it only from 26.3 up to 26.8
 
 A classic `_bucket` selection read through the stale-marker layout groups the
