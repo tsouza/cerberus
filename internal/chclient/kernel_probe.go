@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	chproto "github.com/ClickHouse/ch-go/proto"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
 	"github.com/tsouza/cerberus/internal/chopt"
@@ -15,6 +16,7 @@ import (
 const (
 	chCodeNumberOfArgumentsDoesntMatch = 42
 	chCodeIllegalTypeOfArgument        = 43
+	chCodeResourceNotFound             = 674
 	chCodeWasmError                    = 770
 )
 
@@ -117,9 +119,28 @@ func (c *Client) kernelReadings(ctx context.Context, step KernelStep) (FleetNode
 }
 
 // isKernelRefusal reports whether err is the server saying it cannot run the
-// kernel: the function is unknown, takes other arguments, or fails inside
-// WebAssembly; or the statement carries a setting the server refuses.
+// kernel: the call fails (IsNativeKernelFailure), or the statement carries a
+// setting the server refuses.
 func isKernelRefusal(err error) bool {
-	return isSettingsRefusal(err) ||
-		exceptionCodeIn(err, chCodeUnknownFunction, chCodeNumberOfArgumentsDoesntMatch, chCodeIllegalTypeOfArgument, chCodeWasmError)
+	return isSettingsRefusal(err) || IsNativeKernelFailure(err)
+}
+
+// IsNativeKernelFailure reports whether err is ClickHouse failing a statement
+// over the native kernel it calls, which says nothing about the query itself:
+// the server does not have the function (UNKNOWN_FUNCTION), has it with another
+// signature, or holds it without its module, as a server restarted with
+// WebAssembly functions switched off does (RESOURCE_NOT_FOUND); or the function
+// trapped, or ran out of fuel or of its sandbox's memory (WASM_ERROR).
+//
+// No code names the kernel, so a caller asks this only of a statement that
+// calls one.
+func IsNativeKernelFailure(err error) bool {
+	return exceptionCodeIn(err, nativeKernelFailureCodes...)
+}
+
+// nativeKernelFailureCodes are the codes ClickHouse fails a call of a native
+// kernel with.
+var nativeKernelFailureCodes = []chproto.Error{
+	chCodeUnknownFunction, chCodeNumberOfArgumentsDoesntMatch, chCodeIllegalTypeOfArgument,
+	chCodeResourceNotFound, chCodeWasmError,
 }

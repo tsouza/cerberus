@@ -640,12 +640,14 @@ deps:
       - choptwire
   # choptwire composes the boot-resolved capability set onto the query stack:
   # the promql lowering table, the engine settings rules and the server facts
-  # of the chsql schema strategies. Those three are its whole dependency set.
+  # of the chsql schema strategies. xcerb names the native kernels the lowering
+  # table hands the plan. Those four are its whole dependency set.
   choptwire:
     mayDependOn:
       - promql
       - engine
       - chsql
+      - xcerb
   # api-reqctx resolves the per-request query budget and threads it onto
   # the context, so it needs chclient for the WithQueryTimeout carrier
   # (the `?timeout=` parse itself comes from the api-format

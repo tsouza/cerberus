@@ -174,7 +174,7 @@ func TestKernelCanary(t *testing.T) {
 // differently typed or trapping WebAssembly UDF with are held as refusals.
 func TestIsKernelRefusal(t *testing.T) {
 	t.Parallel()
-	for _, code := range []int32{chCodeUnknownFunction, chCodeNumberOfArgumentsDoesntMatch, chCodeIllegalTypeOfArgument, chCodeWasmError, chCodeSettingConstraintViolation} {
+	for _, code := range []int32{chCodeUnknownFunction, chCodeNumberOfArgumentsDoesntMatch, chCodeIllegalTypeOfArgument, chCodeResourceNotFound, chCodeWasmError, chCodeSettingConstraintViolation} {
 		if !isKernelRefusal(&clickhouse.Exception{Code: code}) {
 			t.Errorf("code %d is not a refusal; want one", code)
 		}

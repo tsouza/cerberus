@@ -28,6 +28,7 @@ import (
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/xcerb"
 )
 
 // RangeLowerers builds the BOOT-WIRED polymorphic lowering dispatch table
@@ -317,6 +318,14 @@ func histogramLowerers(l *promql.RangeLowerers, optSet chopt.EnabledSet) {
 		l.QuantileRankWalk = promql.NativeQuantileRankWalkLowerer{}
 	} else {
 		l.QuantileRankWalk = promql.FanoutQuantileRankWalkLowerer{}
+	}
+	// The native kernel wraps whichever of the two resolved: that one's SQL
+	// answers what the kernel does not, and any query the kernel fails.
+	if optSet.Has(chopt.FeatureXCerbHistogramQuantile) {
+		l.QuantileRankWalk = promql.KernelQuantileRankWalkLowerer{
+			Function: xcerb.HistogramQuantile.Function(),
+			Fallback: l.QuantileRankWalk,
+		}
 	}
 	// ts_grid_last_over_time rides the SAME native strategy shape as every
 	// other independent family member (Native{Fallback: Fanout{}}) — it has

@@ -815,6 +815,9 @@ func lowerSharedHistogramQuantileKernels(
 	}
 	switch h := n.(type) {
 	case *chplan.HistogramQuantile:
+		if len(levels) > chplan.NativeKernelMaxLevels {
+			h.NativeKernel = ""
+		}
 		return &chplan.HistogramQuantiles{
 			Histogram: h,
 			LabelName: labelName,
