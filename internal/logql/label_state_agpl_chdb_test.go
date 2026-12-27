@@ -37,9 +37,9 @@ type labelStateRow struct {
 // under the label's own name alone. The records of the job net carry an
 // address in each place a label filter looks: a dotted resource attribute, the
 // line, the structured metadata, and none. Those of the job again hold what two
-// parsers extract alike and what only the second does, those of the job hollow
-// a stream attribute without a value, and that of the job meta a label its line
-// repeats.
+// parsers extract alike and what only the second does, that of the job packed
+// is one `| unpack` takes labels from, those of the job hollow a stream
+// attribute without a value, and that of the job meta a label its line repeats.
 var labelStateRows = []labelStateRow{
 	{line: `status=500 n=3 msg=a`, traceID: "abc", serviceName: "svc", severity: "INFO", level: "info", resource: map[string]string{"job": "api", "service.name": "svc", "k8s.pod.name": "p1"}},
 	{line: `status=200 n=4 TraceId=q service_name=inner`, traceID: "abc", serviceName: "svc", severity: "ERROR", level: "error", resource: map[string]string{"job": "api"}},
@@ -56,6 +56,7 @@ var labelStateRows = []labelStateRow{
 	{line: `n=1 msg=a d=x y=k`, severity: "INFO", level: "info", resource: map[string]string{"job": "again", "pod": "p1"}},
 	{line: `msg=b n=2 d=z pod=own`, severity: "WARN", level: "warn", resource: map[string]string{"job": "again", "pod": "p2"}},
 	{line: `{"n":"3","msg":"c","y":"7"}`, severity: "INFO", level: "info", resource: map[string]string{"job": "again", "pod": "p1"}},
+	{line: `{"msg":"c","n":"4","_entry":"msg=z d=5"}`, severity: "INFO", level: "info", resource: map[string]string{"job": "packed", "pod": "p1"}},
 	{line: `n=4 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow", "zone": "", "region": "r1"}},
 	{line: `n=5 msg=b`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow", "zone": "z1"}},
 	{line: `n=6 msg=c`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow"}},
@@ -311,8 +312,8 @@ func settledLabelPipelines() []string {
 		pipelines,
 		`{job="again"} |= "{" | json | drop msg | json`,
 		`{job="again"} |= "{" | json x="msg", y="none" | drop x, y | json`,
-		`{job="again"} |= "{" | unpack | drop msg | json`,
-		`{job="again"} |= "{" | json | drop msg | unpack`,
+		`{job="packed"} | unpack | drop msg | logfmt`,
+		`{job="packed"} | json | drop msg | unpack`,
 		`{job="again"} | pattern "<_> msg=<msg> <_>" | drop msg | logfmt`,
 		`{job="again"} |= "{" | label_format msg="k" | json msg`,
 		`{job="again"} |= "{" | label_format msg="k" | json msg, zz="absent"`,
