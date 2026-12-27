@@ -183,6 +183,15 @@ type VectorJoin struct {
 	// V-V fixtures stay byte-stable.
 	StepAligned bool
 
+	// RefuseUnpairedDuplicates asks the emitter to refuse a "one" operand
+	// holding two series of one match group at a step where the other
+	// operand has no row, as Loki does: its vectorBinop checks the "one"
+	// operand at every step. Prometheus's VectorBinop returns before that
+	// check when either operand is empty, so the PromQL lowering leaves it
+	// false and such a step answers nothing. The LogQL lowering sets it on
+	// every join whose "one" operand can hold a duplicate.
+	RefuseUnpairedDuplicates bool
+
 	// ArgAndMaxFusion asks the emitter to collapse each per-side
 	// aggregation's `argMax(ValueColumn, TimestampColumn)` +
 	// `max(TimestampColumn)` pair into a single
@@ -229,7 +238,8 @@ func (v *VectorJoin) Equal(other Node) bool {
 	if v.ReturnBool != o.ReturnBool {
 		return false
 	}
-	if v.StepAligned != o.StepAligned || v.ArgAndMaxFusion != o.ArgAndMaxFusion {
+	if v.StepAligned != o.StepAligned || v.ArgAndMaxFusion != o.ArgAndMaxFusion ||
+		v.RefuseUnpairedDuplicates != o.RefuseUnpairedDuplicates {
 		return false
 	}
 	if v.MetricNameColumn != o.MetricNameColumn ||
