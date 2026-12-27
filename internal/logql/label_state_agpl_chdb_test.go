@@ -241,6 +241,8 @@ func labelStateMetricQueries() []string {
 		queries = append(queries, `sum_over_time(`+pipeline+` | unwrap n [5m])`, `sum by (msg, y) (count_over_time(`+pipeline+` [5m]))`)
 	}
 	queries = append(queries, hollowLabelQueries()...)
+	// A label a parser wrote with an empty value is one a stage deletes.
+	queries = append(queries, `sum by (zz) (count_over_time({job="again"} | logfmt zz="absent" | drop zz | label_format zz="k" [5m]))`)
 	for _, stage := range []string{
 		`| drop detected_level`,
 		`| drop detected_level="error"`,
