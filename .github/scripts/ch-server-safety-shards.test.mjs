@@ -6,7 +6,11 @@
 import { test } from 'node:test';
 import process from 'node:process';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   CANCELLATION_TEST,
@@ -287,6 +291,77 @@ test('the aggregate passes only when changes, setup and every shard succeeded', 
     assert.equal(aggregate({ ...ok, setup: bad }).length, 1, `setup=${bad}`);
     assert.equal(aggregate({ ...ok, changes: bad }).length, 1, `changes=${bad}`);
   }
+});
+
+// runScript — the script's own command line, run on the live package.
+const runScript = (args, env) =>
+  spawnSync(process.execPath, [fileURLToPath(new URL('./ch-server-safety-shards.mjs', import.meta.url)), ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+
+// runShardWith — `go test` for shard through a fake `go` that prints one start
+// and one `action` for each of tests, `factor` times its planned seconds apart,
+// and exits with `status`. Returns the run and the arguments the fake was given.
+function runShardWith(shard, { tests, action = 'pass', factor = 1, status = 0 }) {
+  const dir = mkdtempSync(join(tmpdir(), 'ch-server-safety-shards-'));
+  try {
+    const event = (seconds, fields) => JSON.stringify({ Time: new Date(seconds * 1000).toISOString(), ...fields });
+    const events = tests.flatMap((name) => [
+      event(0, { Action: 'run', Test: name }),
+      event(factor * plannedSeconds(name), { Action: action, Test: name }),
+    ]);
+    const argsFile = join(dir, 'args.json');
+    writeFileSync(
+      join(dir, 'go'),
+      `#!${process.execPath}\n` +
+        `require('node:fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));\n` +
+        `process.stdout.write(${JSON.stringify(`${events.join('\n')}\n`)});\n` +
+        `process.exitCode = ${status};\n`,
+      { mode: 0o755 },
+    );
+    const { status: exit, stdout } = runScript(['go', 'test', './test/chserver'], {
+      CH_SERVER_SAFETY_SHARD: shard,
+      PATH: `${dir}${delimiter}${process.env.PATH}`,
+    });
+    return { exit, stdout, args: JSON.parse(readFileSync(argsFile, 'utf8')) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a shard run passes its selection to go test and fails on every problem go test shows', () => {
+  const live = readPackage(process.cwd());
+  const shard = 'tests-2';
+  const sel = selection(shard, live);
+  const tests = sel.expect;
+
+  const passed = runShardWith(shard, { tests });
+  assert.equal(passed.exit, 0, passed.stdout);
+  assert.deepEqual(passed.args, ['test', './test/chserver', ...selectionArgs(sel)]);
+
+  const overrun = 2 * MAX_OVERRUN;
+  for (const [run, problem] of [
+    [{ tests, factor: overrun }, `${tests[0]} took `],
+    [{ tests: tests.slice(1) }, `${tests[0]} did not run`],
+    [{ tests, action: 'skip' }, `${tests[0]} did not run`],
+    [{ tests, action: 'fail' }, `${tests[0]} failed`],
+    [{ tests, status: 1 }, 'go test exited 1'],
+  ]) {
+    const { exit, stdout } = runShardWith(shard, run);
+    assert.equal(exit, 1, problem);
+    assert.ok(stdout.includes(`ch-server-safety shard ${shard}: ${problem}`), stdout);
+  }
+
+  // The unsharded local run has no planned seconds to hold to.
+  const all = runShardWith(SHARD_ALL, { tests: live.tests, factor: overrun });
+  assert.equal(all.exit, 0, all.stdout);
+});
+
+test('the aggregate command exits by its verdict', () => {
+  const env = { CHANGES_RESULT: 'success', DOCS_ONLY: 'false', SETUP_RESULT: 'success', SHARDS_RESULT: 'success' };
+  assert.equal(runScript(['aggregate'], env).status, 0);
+  assert.equal(runScript(['aggregate'], { ...env, SHARDS_RESULT: 'failure' }).status, 1);
 });
 
 test('a docs-only change passes with its shards skipped, but never when changes failed', () => {

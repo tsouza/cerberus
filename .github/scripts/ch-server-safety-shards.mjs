@@ -13,10 +13,11 @@
 //     package is packed like the others, and adds a shard when it does not fit.
 //
 // `tests-1` runs the complement of every other shard, selected with
-// `go test -skip`, so a test this file does not see still runs. A test that
-// takes more than MAX_OVERRUN times its planned seconds fails its shard, which
-// holds every shard to MAX_OVERRUN * SHARD_SECONDS, below the recipe's
-// `go test -timeout`.
+// `go test -skip`, so a test this file does not see still runs. A planned test
+// that takes more than MAX_OVERRUN times its planned seconds fails its shard,
+// which holds a shard's planned tests to MAX_OVERRUN * SHARD_SECONDS, below the
+// recipe's `go test -timeout`. A test this file does not see has no planned
+// seconds, so in `tests-1` only that timeout bounds it.
 //
 // Subcommands:
 //
@@ -93,8 +94,8 @@ export const RECORDED_SECONDS = {
   TestClassicWindow_OutcomesOnBuild266: 290,
   TestClassicWindow_OutcomesOnBuild268: 285,
   TestDistinctSpill_WithheldShapesAnswer: 235,
+  TestConditionCache_CerberusShapesAcrossBuilds: 200,
   TestNativeKernelQuantile_EveryFixture: 150,
-  TestConditionCache_CerberusShapesAcrossBuilds: 135,
   TestClassicBucketRange_TsGridOverCapAcrossBuilds: 115,
   TestClassicBucketMerge_DisjointLayoutAcrossBuilds: 95,
   TestDistinctSpill_StampedShapesAnswer: 90,
