@@ -1,0 +1,32 @@
+# The range form of `unless` between aggregations whose windows keep their
+# series under a hash: arms match anchor by anchor.
+-- query.logql --
+max by (service_name,job,pod) (max_over_time({service_name=~".+"} | logfmt | unwrap duration(d) [1m])) unless max by (service_name,job,pod) (count_over_time({service_name=~"d.+"}[1m]))
+-- start --
+2026-01-01T00:00:00Z
+-- end --
+2026-01-01T00:03:00Z
+-- step --
+1m
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    ServiceName String DEFAULT '',
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, ServiceName, ResourceAttributes) VALUES
+    (toDateTime64('2026-01-01 00:00:00', 9), 'd=3s', 'api', map('job', 'j1', 'pod', 'p1')),
+    (toDateTime64('2026-01-01 00:00:30', 9), 'd=5s', 'api', map('job', 'j1', 'pod', 'p1')),
+    (toDateTime64('2026-01-01 00:01:00', 9), 'd=1s', 'api', map('job', 'j1', 'pod', 'p2')),
+    (toDateTime64('2026-01-01 00:01:30', 9), 'd=2ms', 'db', map('job', 'j2', 'pod', 'p1')),
+    (toDateTime64('2026-01-01 00:02:00', 9), 'd=oops', 'db', map('job', 'j2', 'pod', 'p3'));
+-- expected_rows --
+[]
