@@ -1,13 +1,12 @@
 diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
-index 18a951713..a24d081f9 100644
+index edf4f3273..5b9a47be0 100644
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
-@@ -250,7 +250,9 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
- // in a `mapApply` rename, and [mergeParsedFields] wraps each
+@@ -257,7 +257,8 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
  // statically-known destination identifier in a per-key `if(...)`.
  func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
--	for i, stage := range reorderLineFilters(e.MultiStages) {
-+	stages := reorderLineFilters(e.MultiStages)
+ 	stages := reorderLineFilters(e.MultiStages)
+-	for i, stage := range stages {
 +	for i := len(stages) - 1; i >= 0; i-- {
 +		stage := stages[i]
  		define := func(part string, expr chplan.Expr) chplan.Expr {
