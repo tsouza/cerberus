@@ -61,6 +61,8 @@ type pipelineRow struct {
 	// `| label_format` decided on, which a later parser leaves as they are
 	// ([settledBy]); nil when no such stage is followed by such a parser.
 	settled chplan.Expr
+	// formatted are the labels an earlier `| label_format` wrote.
+	formatted []string
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -283,6 +285,11 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 				row.settle(settledBy(stage, before, row.labels), define)
 			}
 		}
+		if st, ok := stage.(*syntax.LabelFmtExpr); ok {
+			for _, f := range st.Formats {
+				row.formatted = append(row.formatted, f.Name)
+			}
+		}
 		if out.line != nil {
 			row.line = rows.defineWide(pipelineLineAliasPrefix+strconv.Itoa(i), out.line)
 		}
@@ -447,12 +454,12 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		// caller-chosen local names to specific JSON paths. Resulting
 		// labels expose only the named fields (no implicit merge of all
 		// top-level keys).
-		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
+		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, row.formatted)
 		return stageResult{labels: merged}, err
 	case *syntax.LogfmtExpressionParserExpr:
 		// Typed `| logfmt foo="bar", baz="qux"` — maps caller-chosen
 		// local names to specific logfmt keys.
-		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
+		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, row.formatted)
 		return stageResult{labels: merged}, err
 	}
 	return stageResult{}, fmt.Errorf("logql: parser stage %T is not yet supported", stage)

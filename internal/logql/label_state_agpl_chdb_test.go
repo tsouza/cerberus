@@ -273,6 +273,7 @@ func settledLabelPipelines() []string {
 		`| logfmt | drop msg | logfmt msg | logfmt`,
 		`|= "msg=" | logfmt | drop msg | regexp "msg=(?P<msg>.)"`,
 		`| logfmt | drop msg | pattern "<_> msg=<msg> <_>"`,
+		`| logfmt | drop msg | pattern "<_> msg=<msg> <_>" | msg="a"`,
 		`| logfmt | drop msg | unpack | drop __error__, __error_details__`,
 		`| logfmt | keep n, pod | logfmt`,
 		`| logfmt | keep msg="a", n | logfmt`,
@@ -282,14 +283,22 @@ func settledLabelPipelines() []string {
 		`| logfmt y="absent", n | drop y | logfmt`,
 		`| label_format msg="" | logfmt`,
 		`| label_format msg="k" | logfmt`,
+		`| label_format n="q" | logfmt n`,
+		`| label_format msg="k" | logfmt msg`,
+		`| label_format zz="k" | logfmt zz="absent"`,
+		`| logfmt | label_format msg="{{.pod}}" | logfmt n, msg`,
 		`| drop pod | logfmt`,
 		`| drop msg | logfmt`,
 		`| drop __error__ | logfmt`,
+		// An error is not a label a stage deletes for good.
+		`| unpack | drop __error__, __error_details__, msg | unpack`,
+		`| unpack | keep pod | drop __error__, __error_details__ | unpack`,
 		// A parser that finds nothing extracts nothing.
 		"| regexp `zz=(?P<msg>.)` | drop msg | logfmt",
 		"| regexp `zz=(?P<msg>.)` | keep pod | logfmt",
 		"| regexp `zz=(?P<msg>.)` | label_format y=msg | logfmt",
 		"| regexp `d=(?P<msg>.)` | drop msg | logfmt",
+		`| json msg | drop msg, __error__, __error_details__ | logfmt`,
 	} {
 		pipelines = append(pipelines, `{job="again"} `+stages)
 	}
@@ -297,6 +306,8 @@ func settledLabelPipelines() []string {
 		pipelines,
 		`{job="again"} |= "{" | json | drop msg | json`,
 		`{job="again"} |= "{" | json x="msg", y="none" | drop x, y | json`,
+		`{job="again"} |= "{" | label_format msg="k" | json msg`,
+		`{job="again"} |= "{" | label_format zz="k" | json zz="absent"`,
 		`{job="meta"} | drop msg | logfmt`,
 	)
 }

@@ -130,3 +130,21 @@ func (r *pipelineRow) settle(names chplan.Expr, define stageDefine) {
 	}
 	r.settled = define(settledLabelsPart, names)
 }
+
+// mergeNamedFields is [mergeParsedFields] for a parser that names the labels
+// it extracts, `| logfmt x="..."` or `| json x="..."`, after formatted, the
+// labels a `| label_format` wrote. Such a parser writes what it finds over the
+// row's label. Where it finds nothing, `| json` leaves the row's label as it
+// is (keepMissing) and `| logfmt` writes an empty one.
+func mergeNamedFields(prev chplan.Expr, stream streamLabels, fields []parsedField, formatted []string, keepMissing bool) chplan.Expr {
+	if !slices.ContainsFunc(fields, func(f parsedField) bool { return slices.Contains(formatted, f.name) }) {
+		return mergeParsedFields(prev, stream, fields)
+	}
+	parsed := parsedFieldsMap(stream, fields)
+	if keepMissing {
+		found := &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: projectionValueParam}, Right: &chplan.LitString{V: ""}}
+		absent := notExpr(fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(prev), &chplan.BareIdent{Name: projectionKeyParam}))
+		parsed = mapFilterExpr(parsed, orExpr(found, absent))
+	}
+	return fnCall(chplan.FnMapUpdate, prev, parsed)
+}

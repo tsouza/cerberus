@@ -500,17 +500,20 @@ type parsedField struct {
 // forget it. See [LogfmtParsedLabels] / [JSONParsedLabels] for the
 // dynamic-key counterparts.
 func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedField) chplan.Expr {
+	return &chplan.FuncCall{
+		Fn:   chplan.FnMapMerge,
+		Args: []chplan.Expr{prev, parsedFieldsMap(stream, fields)},
+	}
+}
+
+// parsedFieldsMap is the map of fields under the names [mergeParsedFields]
+// gives them.
+func parsedFieldsMap(stream streamLabels, fields []parsedField) chplan.Expr {
 	args := make([]chplan.Expr, 0, len(fields)*2)
 	for _, f := range fields {
 		args = append(args, renameIdentifierOnCollision(stream, f.name), f.value)
 	}
-	return &chplan.FuncCall{
-		Fn: chplan.FnMapMerge,
-		Args: []chplan.Expr{
-			prev,
-			&chplan.FuncCall{Fn: chplan.FnMap, Args: args},
-		},
-	}
+	return &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
 }
 
 // logfmtExpressionMergeLabels wraps labelsExpr with a `mapConcat` that
@@ -523,7 +526,7 @@ func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedFie
 // '<id>')` — same conflict-resolution contract as [logfmtMergeLabels],
 // applied at SQL-emit time for each user-chosen identifier since the
 // identifier set is known statically.
-func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
+func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr, formatted []string) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| logfmt` form. Treat it as such so we don't drop the
@@ -552,7 +555,7 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chp
 			},
 		})
 	}
-	return mergeParsedFields(prev, stream, fields), nil
+	return mergeNamedFields(prev, stream, fields, formatted, false), nil
 }
 
 // renameExtractedOnCollision wraps a Map(String,String) expression with
@@ -1359,7 +1362,7 @@ func emptyLabelMap() chplan.Expr {
 // expects. Each destination identifier goes through [mergeParsedFields],
 // so one that collides with a stream label lands under
 // `<id>_extracted` and the stream label wins.
-func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
+func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr, formatted []string) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| json` form. Treat it as such so we don't drop the
@@ -1383,7 +1386,7 @@ func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chpla
 		}
 		fields = append(fields, parsedField{name: ext.Identifier, value: extract})
 	}
-	return mergeParsedFields(prev, stream, fields), nil
+	return mergeNamedFields(prev, stream, fields, formatted, true), nil
 }
 
 // jsonExtractStringExpr renders `JSONExtractString(Body, segment1,
