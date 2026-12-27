@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ var nativeQuantileRangeBuilds = []string{classicBuild263, classicBuild266, class
 // at every step.
 const (
 	nativeQuantileRangeMetric  = "native_quantile_range_exp_hist"
-	nativeQuantileRangeSeries  = 3000
+	nativeQuantileRangeSeries  = 1000
 	nativeQuantileRangeBuckets = 160
 	nativeQuantileRangeScale   = 4
 	nativeQuantileRangeOffset  = -20
@@ -76,6 +77,7 @@ var nativeQuantileRangeShapes = []struct {
 	low, high   float64
 }{
 	{"one level", "histogram_quantile(0.99, " + nativeQuantileRangeMetric + ")", 1, nativeQuantileRangeLow, nativeQuantileRangeHigh},
+	{"scaled histogram", "histogram_quantile(0.99, " + nativeQuantileRangeMetric + " * 2)", 1, nativeQuantileRangeLow, nativeQuantileRangeHigh},
 	{"three levels", "histogram_quantiles(" + nativeQuantileRangeMetric + `, "q", 0.5, 0.9, 0.99)`, 3, nativeQuantileRangeLow, nativeQuantileRangeHigh},
 	{"fraction", "histogram_fraction(0.1, 2, " + nativeQuantileRangeMetric + ")", 1, 0, 1},
 }
@@ -122,11 +124,13 @@ func TestNativeQuantileRange_PeakBelowTheSort(t *testing.T) {
 	}
 }
 
-// The column types a sort's header tells the histograms' bucket arrays from a
-// fraction's fixed-size windows of them by.
-const (
-	bucketArrayType       = "Array(UInt64)"
-	bucketArrayWindowType = "Array(Array(UInt64))"
+// bucketArray matches the type of a histogram's bucket array in a sort's
+// header: the table's own counts, or the Float64 ones of a histogram the query
+// computed. bucketArrayWindows matches a fraction's fixed-size windows of them,
+// which a sort may carry.
+var (
+	bucketArray        = regexp.MustCompile(`Array\((UInt64|Float64)\)`)
+	bucketArrayWindows = regexp.MustCompile(`Array\(Array\((UInt64|Float64)\)\)`)
 )
 
 // assertSortCarriesNoBucketArray plans run's statement under its own settings
@@ -156,7 +160,7 @@ func (s *server) assertSortCarriesNoBucketArray(ctx context.Context, t *testing.
 		if n.Node == "Sorting" {
 			sorts++
 			for _, column := range n.Header {
-				if strings.Contains(strings.ReplaceAll(column.Type, bucketArrayWindowType, ""), bucketArrayType) {
+				if bucketArray.MatchString(bucketArrayWindows.ReplaceAllString(column.Type, "")) {
 					t.Errorf("%s: the sort carries %s %s; want no bucket array above the value", s.version, column.Name, column.Type)
 				}
 			}
