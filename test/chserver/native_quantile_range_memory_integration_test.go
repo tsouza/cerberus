@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,20 +53,33 @@ const nativeQuantileRangePoints = int(nativeQuantileRangeSpan / nativeQuantileRa
 // every series and step at once. Over this shape such a quantile peaked at
 // 1757 MiB against 530 MiB before the sort on 26.8 (3.3x), past the 1 GiB a
 // query is given; one that reduces its rows first peaks at the same 530 MiB.
+// A fraction, whose value carries one copy of the bucket arrays, peaked at
+// 1.4x on 26.3 and 1.3x on 26.6.
 const nativeQuantileRangeMaxRatio = 1.25
 
-// nativeQuantileRangeShapes are the range queries the sentinel serves, and how
-// many output series each input series answers with.
+// nativeQuantileRangeLow and nativeQuantileRangeHigh are the ends of the
+// seeded bucket ladder: every quantile lies between them.
+var (
+	nativeQuantileRangeBase = math.Exp2(math.Exp2(-nativeQuantileRangeScale))
+	nativeQuantileRangeLow  = math.Pow(nativeQuantileRangeBase, nativeQuantileRangeOffset)
+	nativeQuantileRangeHigh = math.Pow(nativeQuantileRangeBase, nativeQuantileRangeOffset+nativeQuantileRangeBuckets)
+)
+
+// nativeQuantileRangeShapes are the range queries the sentinel serves, how
+// many output series each input series answers with, and the bounds (low,
+// high] every value of the answer lies in.
 var nativeQuantileRangeShapes = []struct {
 	name, query string
 	levels      int
+	low, high   float64
 }{
-	{"one level", "histogram_quantile(0.99, " + nativeQuantileRangeMetric + ")", 1},
-	{"three levels", "histogram_quantiles(" + nativeQuantileRangeMetric + `, "q", 0.5, 0.9, 0.99)`, 3},
+	{"one level", "histogram_quantile(0.99, " + nativeQuantileRangeMetric + ")", 1, nativeQuantileRangeLow, nativeQuantileRangeHigh},
+	{"three levels", "histogram_quantiles(" + nativeQuantileRangeMetric + `, "q", 0.5, 0.9, 0.99)`, 3, nativeQuantileRangeLow, nativeQuantileRangeHigh},
+	{"fraction", "histogram_fraction(0.1, 2, " + nativeQuantileRangeMetric + ")", 1, 0, 1},
 }
 
-// TestNativeQuantileRange_PeakBelowTheSort serves range quantiles over many
-// wide native histograms through the production handler, under the memory cap
+// TestNativeQuantileRange_PeakBelowTheSort serves range quantiles and a fraction
+// over many wide native histograms through the production handler, under the memory cap
 // a query is given by default, and requires the answer. It then runs each
 // dispatched statement again with nothing lifted above the series-order sort:
 // the served statement must peak at no more than nativeQuantileRangeMaxRatio
@@ -82,10 +96,10 @@ func TestNativeQuantileRange_PeakBelowTheSort(t *testing.T) {
 			mux := classicMergeMux(ctx, t, s, "auto")
 			for _, shape := range nativeQuantileRangeShapes {
 				t.Run(shape.name, func(t *testing.T) {
-					qid := fmt.Sprintf("native-quantile-range-%d-%s-%d", shape.levels, s.version, time.Now().UnixNano())
+					qid := fmt.Sprintf("native-quantile-range-%s-%s-%d", strings.ReplaceAll(shape.name, " ", "-"), s.version, time.Now().UnixNano())
 					code, body := serveNativeQuantileRange(chclient.WithQueryID(ctx, qid), mux, shape.query)
 					series := shape.levels * nativeQuantileRangeSeries
-					assertNativeQuantileRangeAnswer(t, s, code, body, series)
+					assertNativeQuantileRangeAnswer(t, s, code, body, series, shape.low, shape.high)
 					served := s.classicKernelBlockRecord(ctx, t, qid)
 
 					replayed, belowSort := s.classicReplay(ctx, t, served, qid+"-below-sort", classicKernelSortSetting, classicKernelBelowSort)
@@ -138,12 +152,12 @@ func serveNativeQuantileRange(ctx context.Context, mux http.Handler, query strin
 }
 
 // assertNativeQuantileRangeAnswer checks the answer holds series series of
-// nativeQuantileRangePoints points, each series at one value inside its
-// buckets' bounds: the seed grows every bucket of a series in proportion.
-func assertNativeQuantileRangeAnswer(t *testing.T, s *server, code int, body string, series int) {
+// nativeQuantileRangePoints points, each series at one value inside
+// (low, high]: the seed grows every bucket of a series in proportion.
+func assertNativeQuantileRangeAnswer(t *testing.T, s *server, code int, body string, series int, low, high float64) {
 	t.Helper()
 	if code != http.StatusOK {
-		t.Fatalf("%s: HTTP %d: %s; want the quantile answered", s.version, code, body)
+		t.Fatalf("%s: HTTP %d: %s; want it answered", s.version, code, body)
 	}
 	var resp struct {
 		Data struct {
@@ -157,8 +171,6 @@ func assertNativeQuantileRangeAnswer(t *testing.T, s *server, code int, body str
 	if len(resp.Data.Result) != series {
 		t.Fatalf("%s: %d series in the answer; want %d", s.version, len(resp.Data.Result), series)
 	}
-	base := math.Exp2(math.Exp2(-nativeQuantileRangeScale))
-	low, high := math.Pow(base, nativeQuantileRangeOffset), math.Pow(base, nativeQuantileRangeOffset+nativeQuantileRangeBuckets)
 	for _, r := range resp.Data.Result {
 		if len(r.Values) != nativeQuantileRangePoints {
 			t.Fatalf("%s: series %v answered %d points; want %d", s.version, r.Metric, len(r.Values), nativeQuantileRangePoints)
