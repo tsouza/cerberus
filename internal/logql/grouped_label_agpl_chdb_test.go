@@ -77,6 +77,8 @@ func groupedLabelQueries() []string {
 // parserHintQueries read labels that parsers extract, delete and name again.
 // Which of them the reference extracts follows from what the stages before did
 // and from what the query groups by ([requiredLabels], [labelsBefore]).
+// No typed `| logfmt` here names one key for two labels: the reference sets
+// either of them, by the order of a Go map.
 var parserHintQueries = []string{
 	// A deleted label is not extracted again.
 	`sum(stddev_over_time({job="clean"} | logfmt | drop msg, d | logfmt | unwrap n [5m]))`,
@@ -89,7 +91,7 @@ var parserHintQueries = []string{
 	`max_over_time({job="clean"} | logfmt | label_format was=msg | logfmt | unwrap n [5m])`,
 	// One a typed parser names is.
 	`max_over_time({job="clean"} | logfmt | drop msg, d | logfmt msg | unwrap n [5m])`,
-	`max_over_time({job="clean"} | logfmt | logfmt msg="d", d | unwrap n [5m])`,
+	`max_over_time({job="clean"} | logfmt | logfmt msg="d", d="msg" | unwrap n [5m])`,
 	// An extracted one is not extracted again under another name.
 	`max_over_time({job="clean"} | logfmt | logfmt x="msg" | unwrap n [5m])`,
 	`max_over_time({job="clean"} | logfmt n, x="msg", msg="d" | unwrap n [5m])`,
