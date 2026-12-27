@@ -4,7 +4,8 @@
       "head": "logql",
       "site": "internal/logql/variants.go:lowerVariantArms#b3f11e2a",
       "message": "logql: variant %d is not an Expr (%T)",
-      "class": "",
+      "class": "internal",
+      "rationale": "every SampleExpr the parser stores in MultiVariantExpr.Variants() also satisfies syntax.Expr; the type assertion is a defensive guard the pinned parser never trips",
       "evidence": {
         "guard": [
           "if !ok"
@@ -18,7 +19,8 @@
       "head": "logql",
       "site": "internal/logql/variants.go:lowerVariantArms#c6a4748a",
       "message": "logql: variant %d: %w",
-      "class": "",
+      "class": "internal",
+      "rationale": "wraps the per-arm lowering error of an inner SampleExpr — the underlying failure is catalogued at its own lowering site, so this wrapper adds no new wire-reachable rejection",
       "evidence": {
         "guard": [
           "past returning if !ok",
