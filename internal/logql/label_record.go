@@ -39,30 +39,50 @@ func skipsRecorded(stage syntax.StageExpr) bool {
 	return false
 }
 
-// settlesLabels reports whether stage deletes, writes or keeps labels, other
-// than the reserved error ones, whose record a deletion resets.
-func settlesLabels(stage syntax.StageExpr) bool {
+// settledLabels are the names stages deleted, wrote or kept.
+type settledLabels struct {
+	names []string
+	// all reports a `| keep`, which decides on every label.
+	all bool
+}
+
+// with is l and the labels stage deletes, writes or keeps, other than the
+// reserved error ones, whose record a deletion resets.
+func (l settledLabels) with(stage syntax.StageExpr) settledLabels {
+	names := slices.Clone(l.names)
 	switch st := stage.(type) {
 	case *syntax.LabelFmtExpr:
-		return true
+		for _, f := range st.Formats {
+			names = append(names, f.Name)
+			if f.Rename {
+				names = append(names, f.Value)
+			}
+		}
 	case *syntax.KeepLabelsExpr:
-		return len(st.Matchers()) > 0
+		l.all = l.all || len(st.Matchers()) > 0
 	case *syntax.DropLabelsExpr:
-		return slices.ContainsFunc(st.Matchers(), func(e syntax.NamedLabelMatcher) bool {
+		for _, e := range st.Matchers() {
 			name := e.Name
 			if e.Matcher != nil {
 				name = e.Matcher.Name
 			}
-			return !slices.Contains(specialLabels, name)
-		})
+			if !slices.Contains(specialLabels, name) {
+				names = append(names, name)
+			}
+		}
 	}
-	return false
+	slices.Sort(names)
+	l.names = slices.Compact(names)
+	return l
 }
+
+// any reports whether l holds a label.
+func (l settledLabels) any() bool { return l.all || len(l.names) > 0 }
 
 // needRecord reports whether one of stages settles labels a later one, a
 // parser, then leaves as they are.
 func needRecord(stages []syntax.StageExpr) bool {
-	settled := slices.IndexFunc(stages, settlesLabels)
+	settled := slices.IndexFunc(stages, func(s syntax.StageExpr) bool { return settledLabels{}.with(s).any() })
 	return settled >= 0 && slices.ContainsFunc(stages[settled+1:], skipsRecorded)
 }
 
@@ -79,17 +99,21 @@ func (l streamLabels) extracted(parsed, found chplan.Expr) chplan.Expr {
 	return l.defineParsed(parsed)
 }
 
-// unrecorded is parsed, the labels a parser extracted, without the recorded
-// ones.
+// unrecorded is parsed, the labels a parser extracted, without the settled
+// ones the record holds. A recorded label no stage settled is still the row's,
+// which wins over the one extracted again.
 func (l streamLabels) unrecorded(parsed chplan.Expr) chplan.Expr {
-	if len(l.recorded) == 0 {
+	if !l.settled.any() || len(l.recorded) == 0 {
 		return parsed
 	}
-	var recorded chplan.Expr
+	var skipped chplan.Expr
 	for _, has := range l.recorded {
-		recorded = orExpr(recorded, chplan.CloneExpr(has))
+		skipped = orExpr(skipped, chplan.CloneExpr(has))
 	}
-	return mapFilterExpr(parsed, notExpr(recorded))
+	if !l.settled.all {
+		skipped = chplan.AllOf(keyAmong(l.settled.names), skipped)
+	}
+	return mapFilterExpr(parsed, notExpr(skipped))
 }
 
 // recordOfParsed is the record of parsed, the column of what a parser

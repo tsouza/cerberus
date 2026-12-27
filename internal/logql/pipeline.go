@@ -280,6 +280,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 		if parsed != nil {
 			row.stream.recorded = append(row.stream.recorded, recordOfParsed(parsed))
 		}
+		row.stream.settled = row.stream.settled.with(stage)
 		if st, ok := stage.(*syntax.LabelFmtExpr); ok {
 			if slices.ContainsFunc(stages[i+1:], skipsRecorded) {
 				row.stream.recorded = append(row.stream.recorded, recordOfFormatted(st.Formats, out.labels, define)...)

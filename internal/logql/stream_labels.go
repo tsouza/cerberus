@@ -27,6 +27,8 @@ type streamLabels struct {
 	// does not name its labels leaves it as it is when one holds. It is empty
 	// for a pipeline whose answer does not depend on it ([needRecord]).
 	recorded []chplan.Expr
+	// settled are the labels earlier stages deleted, wrote or kept.
+	settled settledLabels
 	// defineParsed defines what the current stage extracts as a column, for
 	// the record; nil when no later stage needs it.
 	defineParsed func(chplan.Expr) chplan.Expr

@@ -159,6 +159,8 @@ func labelStateLogQueries() []string {
 		`{job="api"} | label_format pod=k8s_pod_name | k8s_pod_name="p1"`,
 	}
 	queries = append(queries, settledLabelPipelines()...)
+	// A label no stage decided on is not held back.
+	queries = append(queries, `{job="again"} | logfmt y="msg" | drop n | logfmt`)
 	// An address filter, wherever the label is.
 	for _, stage := range []string{
 		``,
@@ -308,6 +310,9 @@ func settledLabelPipelines() []string {
 		pipelines,
 		`{job="again"} |= "{" | json | drop msg | json`,
 		`{job="again"} |= "{" | json x="msg", y="none" | drop x, y | json`,
+		`{job="again"} |= "{" | unpack | drop msg | json`,
+		`{job="again"} |= "{" | json | drop msg | unpack`,
+		`{job="again"} | pattern "<_> msg=<msg> <_>" | drop msg | logfmt`,
 		`{job="again"} |= "{" | label_format msg="k" | json msg`,
 		`{job="again"} |= "{" | label_format msg="k" | json msg, zz="absent"`,
 		`{job="again"} |= "{" | label_format zz="k" | json zz="absent"`,
