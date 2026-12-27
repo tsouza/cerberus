@@ -270,6 +270,7 @@ func settledLabelPipelines() []string {
 	var pipelines []string
 	for _, stages := range []string{
 		`| logfmt | drop msg | logfmt`,
+		`| logfmt | logfmt | drop msg | logfmt`,
 		`| logfmt | drop msg, y | logfmt`,
 		`| logfmt | drop msg="a" | logfmt`,
 		`| logfmt | drop msg | drop d | logfmt | drop y | logfmt`,
