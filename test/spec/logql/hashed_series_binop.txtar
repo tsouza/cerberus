@@ -20,6 +20,11 @@ INSERT INTO otel_logs (Timestamp, Body, ServiceName, ResourceAttributes) VALUES
     (toDateTime64('2025-12-31 23:57:00', 9), 'd=5s', 'api', map('job', 'j1', 'pod', 'p1')),
     (toDateTime64('2025-12-31 23:58:00', 9), 'd=1s', 'api', map('job', 'j1', 'pod', 'p2')),
     (toDateTime64('2025-12-31 23:58:00', 9), 'd=2ms', 'db', map('job', 'j2', 'pod', 'p1')),
-    (toDateTime64('2025-12-31 23:59:00', 9), 'd=oops', 'db', map('job', 'j2', 'pod', 'p3'));
+    (toDateTime64('2025-12-31 23:59:00', 9), 'd=7s', 'db', map('job', 'j2', 'pod', 'p3'));
 -- expected_rows --
-[]
+[
+  ["", {"job": "j1", "pod": "p1", "service_name": "api"}, "2026-01-01T00:00:01Z", 2.5],
+  ["", {"job": "j1", "pod": "p2", "service_name": "api"}, "2026-01-01T00:00:01Z", 1],
+  ["", {"job": "j2", "pod": "p1", "service_name": "db"}, "2026-01-01T00:00:01Z", 0.002],
+  ["", {"job": "j2", "pod": "p3", "service_name": "db"}, "2026-01-01T00:00:01Z", 7]
+]
