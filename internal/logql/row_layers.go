@@ -144,7 +144,7 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 	for _, p := range consumer.Projections {
 		addColumnsRead(needed, p.Expr)
 	}
-	defs := r.values(nil).defs
+	stages := r.stageValues()
 	var carried []string
 	var parent chplan.Node = consumer
 	for {
@@ -155,7 +155,7 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 		switch n := child.(type) {
 		case *chplan.Filter:
 			addColumnsRead(needed, n.Predicate)
-			n.Predicate = opaqueToIndexes(n.Predicate, defs)
+			n.Predicate = opaqueToIndexes(n.Predicate, stages)
 		case *chplan.OrderBy:
 			for _, key := range n.Keys {
 				addColumnsRead(needed, key.Expr)
@@ -188,17 +188,17 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 }
 
 // opaqueToIndexes wraps in identity() each conjunct of pred that reads a
-// value of defs, the values the stack's layers define. ClickHouse merges the
-// layers into the scan's filter and, to choose the granules to read, writes
-// out the text of each operand it compares with a constant, with every read
-// of a value replaced by that value's own text. A stage that reads the
-// labels before it more than once multiplies that text, so its length is
-// exponential in the number of stages. No index covers a value a stage
-// computes, and ClickHouse does not look inside identity().
-func opaqueToIndexes(pred chplan.Expr, defs map[string]chplan.Expr) chplan.Expr {
+// value of stages, the values the stack's layers define after the
+// detected_level. ClickHouse merges the layers into the scan's filter and, to
+// choose the granules to read, writes out the text of each operand it
+// compares with a constant, with every read of a value replaced by that
+// value's own text: for a parser's labels map alone that takes longer than
+// planning the rest of the statement. No index covers a value a stage
+// computes, and ClickHouse does not look inside identity() for one.
+func opaqueToIndexes(pred chplan.Expr, stages map[string]chplan.Expr) chplan.Expr {
 	parts := conjuncts(pred)
 	for i, conjunct := range parts {
-		if chplan.ReadsAnyColumn(conjunct, defs) {
+		if chplan.ReadsAnyColumn(conjunct, stages) {
 			parts[i] = fnCall(chplan.FnIdentity, conjunct)
 		}
 	}
@@ -376,6 +376,15 @@ func (r *rowLayers) values(maps []string) layerValues {
 		defs[value.Alias] = value.Expr
 	}
 	return layerValues{defs: defs, maps: maps}
+}
+
+// stageValues returns the values r's layers define, by alias, without the
+// detected_level and its source, which are defined ahead of the first stage.
+func (r *rowLayers) stageValues() map[string]chplan.Expr {
+	defs := r.values(nil).defs
+	delete(defs, detectedLevelAlias)
+	delete(defs, levelSourceAlias)
+	return defs
 }
 
 // reads reports whether expr reads a layer's value.

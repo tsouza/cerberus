@@ -8,62 +8,69 @@ import (
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
-// maxFilterExpansion bounds the expanded size, in expression nodes, of a
-// filter conjunct over the values of a stack: its size with every read of a
-// value replaced by the value's own expanded size. ClickHouse merges the
-// layers below a filter into the scan and then visits the condition as a
+// maxStageExpansion bounds the expanded size, in expression nodes, of a value
+// a pipeline stage defines and a filter reads: its size with every read of a
+// stage's value replaced by that value's own expanded size. ClickHouse merges
+// the layers below a filter into the scan and then visits the condition as a
 // tree, once for each path from the condition to a value, so its planning
 // cost follows the expanded size and not the size of the text. A stage that
 // reads the labels and the structured metadata before it several times, as
 // each rename of a `| label_format` does, multiplies that size, so a few
 // stages reach hundreds of thousands of nodes. Past the bound
 // [rowLayers.nestStages] computes the stages the filter reads in lambdas,
-// whose bodies ClickHouse does not visit.
-const maxFilterExpansion = 1000
+// whose bodies ClickHouse does not visit. Below it the layers plan in no more
+// time than the lambdas do.
+const maxStageExpansion = 500
 
 // stageBlockAliasPrefix starts the alias of each column
 // [rowLayers.nestStages] defines; the columns are numbered from the scan up.
 const stageBlockAliasPrefix = "_logql_stages_"
 
-// nestStages rewrites the stack below consumer when a filter on it expands
-// past [maxFilterExpansion]. Each run of layers between two filters that
-// such a filter reads, directly or through other layers, becomes one column:
-// the layers' values bound as lambda parameters ([stageBinding]), and a
-// tuple of those anything above reads. A run reads the runs below it through
-// the one column of the run before it, which passes on what later runs need.
-// The condition then holds one path to each run, so its expanded size grows
-// with the number of runs and each value is still computed once per row.
+// nestStages rewrites the stack below consumer when a filter on it reads a
+// stage's value that expands past [maxStageExpansion]. The stages' values up
+// to that filter that a filter reads, directly or through other layers,
+// become one column per run of layers between two filters: the values bound as
+// lambda parameters ([stageBinding]), and a tuple of those anything above
+// reads. A run reads the runs below it through the one column of the run
+// before it, which passes on what later runs need. A condition then holds one
+// path to each run, so its expanded size grows with the number of runs, and
+// each value is still computed once per row.
 //
-// Layers no such filter reads stay layers, above the run they sat in, and so
-// do the values [rowLayers.gatherAtScan] moved into the stream scan's scope,
-// whose expansion it bounds. carry is as in [rowLayers.seal].
+// Every other layer stays one, above the run it sat in: a value no filter
+// reads, and the parts of one filter's or an unwrap's own conversion, which
+// do not grow with the stages. The values ahead of the first stage are
+// columns to the stages: the detected_level, and what
+// [rowLayers.gatherAtScan] moved into the stream scan's scope, whose expansion
+// it bounds. carry is as in [rowLayers.seal].
 func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 	base, items := r.stack()
-	size := scanScope{defs: r.values(nil).defs, expanded: map[string]int{}}
-	expands := func(conjunct chplan.Expr) bool { return size.expandedSize(conjunct) > maxFilterExpansion }
-	// deep is the number of items up to the topmost filter past the bound.
-	deep := 0
-	for i, item := range items {
-		if f, ok := item.(*chplan.Filter); ok && slices.ContainsFunc(conjuncts(f.Predicate), expands) {
-			deep = i + 1
+	defs := r.stageValues()
+	for len(items) > 0 && r.aheadOfStages(items[0]) {
+		if p, ok := items[0].(*chplan.Project); ok {
+			delete(defs, p.Projections[0].Alias)
 		}
+		base, items = items[0], items[1:]
 	}
-	for len(items) > 0 && slices.Contains(r.atScan, items[0]) {
-		base, items, deep = items[0], items[1:], deep-1
-	}
-	if deep <= 0 {
+	deep := r.deepFilters(items, defs)
+	if deep == 0 {
 		return
 	}
 
-	read := map[string]bool{}
+	// read is what the filters read, directly or through a layer that stays,
+	// and readNested what the nested layers read.
+	read, readNested := map[string]bool{}, map[string]bool{}
 	nested := map[*chplan.Project]bool{}
 	for _, item := range slices.Backward(items[:deep]) {
 		switch n := item.(type) {
 		case *chplan.Filter:
 			addColumnsRead(read, n.Predicate)
 		case *chplan.Project:
-			if value := n.Projections[0]; read[value.Alias] {
+			value := n.Projections[0]
+			switch {
+			case readNested[value.Alias], read[value.Alias] && slices.Contains(r.wide, n):
 				nested[n] = true
+				addColumnsRead(readNested, value.Expr)
+			case read[value.Alias]:
 				addColumnsRead(read, value.Expr)
 			}
 		}
@@ -90,6 +97,43 @@ func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 		}
 	}
 	consumer.Input, r.node = node, node
+}
+
+// aheadOfStages reports whether n, a node of the stack, holds a value defined
+// ahead of the first stage: the detected_level or its source, or one
+// [rowLayers.gatherAtScan] moved into the stream scan's scope.
+func (r *rowLayers) aheadOfStages(n chplan.Node) bool {
+	if slices.Contains(r.atScan, n) {
+		return true
+	}
+	p, ok := n.(*chplan.Project)
+	return ok && r.owns(p) && (p.Projections[0].Alias == detectedLevelAlias || levelSourceAliases[p.Projections[0].Alias])
+}
+
+// deepFilters returns the number of nodes of items, a stack from the scan
+// up, to the topmost filter that reads, directly or through other layers, a
+// stage's value of defs that expands past [maxStageExpansion]; 0 without one.
+func (r *rowLayers) deepFilters(items []chplan.Node, defs map[string]chplan.Expr) int {
+	size := scanScope{defs: defs, expanded: map[string]int{}}
+	past := map[string]bool{}
+	deep := 0
+	for i, item := range items {
+		switch n := item.(type) {
+		case *chplan.Filter:
+			if chplan.ReadsAnyColumn(n.Predicate, past) {
+				deep = i + 1
+			}
+		case *chplan.Project:
+			if !r.owns(n) {
+				continue
+			}
+			value := n.Projections[0]
+			if chplan.ReadsAnyColumn(value.Expr, past) || slices.Contains(r.wide, n) && size.expandedSize(value.Expr) > maxStageExpansion {
+				past[value.Alias] = true
+			}
+		}
+	}
+	return deep
 }
 
 // stageRun is the layers of a stack between two of its other nodes: the ones
