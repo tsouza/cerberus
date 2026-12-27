@@ -115,7 +115,7 @@ The Prometheus library reports `v0.(300+MINOR).PATCH` for release `v3.MINOR.PATC
 
 Further assertions:
 
-- **prometheus** — the `replace` points at `github.com/tsouza/prometheus` on a `-cerberus-parser` tag, with or without a `.N` revision, whose version core equals the `require`. Every other compose file that runs the reference Prometheus (the migration tier-1 and tier-2 stacks, the histogram bench) names the compatibility image byte-for-byte, and `test/oracle/go.mod` requires and replaces the parser exactly as the root module does.
+- **prometheus** — the `replace` points at `github.com/tsouza/prometheus` on a `-cerberus-parser` tag, with or without a `.N` revision, whose version core equals the `require`. Every other compose file that runs the reference Prometheus (the migration tier-1 and tier-2 stacks, the histogram bench) names the compatibility image byte-for-byte, and `test/oracle/go.mod` and `test/xcerb/go.mod` require and replace the parser exactly as the root module does.
 - **tempo** — `compatibility/tempo/UPSTREAM_VERSION`'s `upstream_commit` matches the go.mod pseudo-version commit, and the `replace` points at `github.com/tsouza/tempo` on a `-cerberus-accessors` tag.
 
 If the gate fails, **bump whichever side is wrong** (the reference image to match the require, or the `require` to match the image). Do not relax the assertion.
@@ -125,7 +125,7 @@ If the gate fails, **bump whichever side is wrong** (the reference image to matc
 One pull request:
 
 1. Make sure `tsouza/prometheus` carries the release. The monitor mints `v0.(300+MINOR).PATCH-cerberus-parser`, with the `.N` revision of the fork's last tag, on the rebased branch on its first run after the release is published, and [fork-tag drift](#fork-tag-drift) then opens an issue for the move; otherwise [rebase the fork by hand](#manually-rebase-a-fork).
-2. Bump the `require` and the `replace` in the root `go.mod` and in `test/oracle/go.mod`.
+2. Bump the `require` and the `replace` in the root `go.mod`, in `test/oracle/go.mod` and in `test/xcerb/go.mod`.
 3. Bump every `prom/prometheus` image pin: `compatibility/prometheus/docker-compose.yml`, the restatements the gate lists, and the GHCR mirror inventory in `.github/scripts/lib/mirror.mjs` (pinned by `test/regression/mirror_inventory_test.go`).
 
 ## Manual operations

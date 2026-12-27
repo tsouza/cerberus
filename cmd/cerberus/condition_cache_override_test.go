@@ -167,7 +167,7 @@ func TestLiveFleetProber_UnreachableNodesMakeAnIncompletePass(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	fv := liveFleetProber(cfg)(ctx)
+	fv := liveFleetProber(discardLogger(), cfg)(ctx)
 	if fv.Complete || len(fv.Versions) != 0 {
 		t.Fatalf("fleet probe over unreachable addresses = %+v; want an incomplete pass with no versions", fv)
 	}

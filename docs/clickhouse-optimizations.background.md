@@ -1451,6 +1451,31 @@ time and recreated automatically, so a boot-time refusal says nothing
 permanent about the deployment. The measurements behind this are in
 [`solver.background.md`](solver.background.md#query-log-source-what-the-local-log-misses-measured).
 
+## Why a native kernel is opt-in, checked by its answers, and never fatal
+
+An operator has to turn on an experimental server setting and install code on
+every replica, so `auto` never selects a kernel. Detection asks for one
+function by its versioned name, not whether the server is a particular build
+or distribution: a server that registers some kernels and not others runs the
+ones it has, and a pod mid-upgrade never calls the other version's function.
+
+The registration read comes first because it succeeds on a server without the
+function, so an absence is an answer that names the server rather than an
+error a load balancer leaves unattributed. The digest is read from
+`system.functions.create_query`, which any user can read; the module's own row
+in `system.webassembly_modules` needs a grant the query user should not have.
+ClickHouse checks the digest itself when it creates the function and again when
+it starts (a server whose stored module was altered refuses to boot), so a
+matching definition means a matching module.
+
+The known answers are compared as bits, in Go, against constants a test holds
+to the pinned Prometheus. A comparison in SQL would call two NaNs different and
+two zeros equal.
+
+A block degrades instead of failing an explicit request under `enforcing`
+because the generated SQL is a complete fallback, and because a replica added
+before its module was installed must not stop cerberus from starting.
+
 ## Why `classic_bucket_layout_two_level` exists, and why auto picks it only from 26.3 up to 26.8
 
 A classic `_bucket` selection read through the stale-marker layout groups the

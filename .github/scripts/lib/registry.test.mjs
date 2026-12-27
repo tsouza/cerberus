@@ -22,6 +22,7 @@ import { mirroredRef, retainedImages } from './mirror.mjs';
 import {
   MAX_CONCURRENT_PULLS,
   isTransientHttpStatus,
+  isTransientRegistryFailure,
   pullImageAsync,
   pullImages,
   retryCommand,
@@ -336,6 +337,19 @@ test('retryCommand runs beforeRetry before each new attempt only', () => {
   const { spawn } = scripted(http503, http503, { status: 0 });
   retryCommand({ argv: ['x'], spawn, ...quietly, beforeRetry: (n) => before.push(n) });
   assert.deepEqual(before, [2, 3]);
+});
+
+test('a curl transport failure is transient, a curl HTTP error alone is not', () => {
+  for (const line of [
+    'curl: (6) Could not resolve host: github.com',
+    'curl: (28) Connection timed out after 10001 milliseconds',
+    'curl: (92) HTTP/2 stream 1 was not closed cleanly',
+  ]) {
+    assert.equal(isTransientRegistryFailure(line), true, line);
+  }
+  for (const line of ['curl: (22) The requested URL returned error: 404', 'curl: (60) SSL certificate problem']) {
+    assert.equal(isTransientRegistryFailure(line), false, line);
+  }
 });
 
 test('isTransientHttpStatus is exactly 502, 503 and 504', () => {

@@ -52,6 +52,7 @@ type canaryFamily struct {
 // canaryFamilies maps each canary family's name to it.
 var canaryFamilies = map[string]canaryFamily{
 	"settings":        {func(err error) canaryAnswer { return canaryErrAnswer(err, isSettingsRefusal) }, false},
+	"native kernel":   {func(err error) canaryAnswer { return canaryErrAnswer(err, isKernelRefusal) }, false},
 	"query-log union": {queryLogUnionErrAnswer, true},
 }
 
