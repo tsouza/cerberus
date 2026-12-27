@@ -10,9 +10,11 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
-// newHeldClient is New for a caller whose statements must all reach one
-// server: its queries run on one connection (heldConn) instead of the pool.
-// The client serves one goroutine at a time.
+// newHeldClient is New for a caller that ties one statement's answer to the
+// server an earlier statement named: its queries run on one connection
+// (heldConn) instead of the pool, so consecutive statements reach one server
+// until one of them fails. The statement after a failure dials anew and can
+// reach another. The client serves one goroutine at a time.
 func newHeldClient(cfg Config) (*Client, error) {
 	conn, err := openHeldConn(buildOptions(cfg))
 	if err != nil {
@@ -71,7 +73,7 @@ func (h *heldConn) Query(ctx context.Context, query string, args ...any) (driver
 		h.drop()
 		return nil, err
 	}
-	return &heldRows{rows: rows, on: h.held, conn: h}, nil
+	return &heldRows{rows: rows, conn: h}, nil
 }
 
 // drop closes the held connection, if any.
@@ -89,7 +91,8 @@ func (h *heldConn) Stats() driver.Stats {
 	return driver.Stats{MaxOpenConns: s.MaxOpenConnections, Open: s.InUse, Idle: s.Idle}
 }
 
-// Close closes the held connection and the embedded pool.
+// Close closes the held connection, the handle that dialled it, and the
+// embedded pool.
 func (h *heldConn) Close() error {
 	h.drop()
 	return errors.Join(h.db.Close(), h.Conn.Close())
@@ -102,7 +105,6 @@ type heldRows struct {
 	driver.Rows
 	rows *sql.Rows
 	conn *heldConn
-	on   *sql.Conn
 }
 
 func (r *heldRows) Next() bool             { return r.rows.Next() }
@@ -115,11 +117,11 @@ func (r *heldRows) Columns() []string {
 	return columns
 }
 
-// Close ends the statement, and closes the connection it ran on when it failed
-// while its rows were read.
+// Close ends the statement, and closes the held connection when the statement
+// failed while its rows were read.
 func (r *heldRows) Close() error {
 	err := r.rows.Close()
-	if (err != nil || r.rows.Err() != nil) && r.conn.held == r.on {
+	if err != nil || r.rows.Err() != nil {
 		r.conn.drop()
 	}
 	return err

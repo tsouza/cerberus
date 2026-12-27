@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	chproto "github.com/ClickHouse/ch-go/proto"
@@ -27,7 +28,10 @@ const nativeRevision = 54441
 // one: connection k reaches servers[k%len(servers)]. A server answers every
 // statement with its identity and version, and refuses one that carries the
 // setting refuses names. One that breaks closes the connection after the row,
-// before the end of the statement.
+// before the end of the statement. One with hangsUp closes the connection after
+// its first whole answer, then closes the channel, so its client holds an idle
+// connection that is dead; one with waitsFor serves only once that channel is
+// closed.
 type nativeBalancer struct {
 	addr    string
 	servers []nativeServer
@@ -38,6 +42,9 @@ type nativeServer struct {
 	id      string
 	refuses string
 	breaks  bool
+
+	hangsUp  chan struct{}
+	waitsFor <-chan struct{}
 }
 
 func startNativeBalancer(t *testing.T, servers ...nativeServer) *nativeBalancer {
@@ -56,7 +63,15 @@ func startNativeBalancer(t *testing.T, servers ...nativeServer) *nativeBalancer 
 			}
 			server := b.servers[int(b.conns.Add(1)-1)%len(b.servers)]
 			serving.Go(func() {
-				defer func() { _ = conn.Close() }()
+				defer func() {
+					_ = conn.Close()
+					if server.hangsUp != nil {
+						close(server.hangsUp)
+					}
+				}()
+				if server.waitsFor != nil {
+					<-server.waitsFor
+				}
 				if err := server.serve(conn); err != nil && !isBrokenConnError(err) {
 					t.Errorf("native server %s: %v", server.id, err)
 				}
@@ -117,7 +132,7 @@ func (s nativeServer) serve(conn net.Conn) error {
 		if err := s.answer(&out, query); err != nil {
 			return err
 		}
-		if err := flush(); err != nil || s.breaks {
+		if err := flush(); err != nil || s.breaks || s.hangsUp != nil {
 			return err
 		}
 	}
@@ -206,10 +221,100 @@ func TestHeldConn_DialsAgainAfterItsRowsFail(t *testing.T) {
 	if node, err := c.ProbeNode(context.Background()); err == nil {
 		t.Fatalf("the statement whose rows break answered %+v; want an error", node)
 	}
+	if got := c.conn.Stats().Open; got != 0 {
+		t.Errorf("%d connections held after the rows failed; want 0", got)
+	}
 	node, err := c.ProbeNode(context.Background())
 	if err != nil || node.ID != replicaB {
 		t.Fatalf("the next statement answered %+v, %v; want server %s", node, err, replicaB)
 	}
+}
+
+// TestProbeFleet_ClusterReadSurvivesAnIdleConnectionThatDied: the first
+// address closes its connection while the pass probes the second. The cluster
+// read, which runs on the first address's client, dials again and succeeds.
+func TestProbeFleet_ClusterReadSurvivesAnIdleConnectionThatDied(t *testing.T) {
+	t.Parallel()
+	died := make(chan struct{})
+	first := startNativeBalancer(t, nativeServer{id: replicaA, hangsUp: died}, nativeServer{id: replicaA})
+	second := startNativeBalancer(t, nativeServer{id: replicaB, waitsFor: died})
+	cfg := Config{Addrs: []string{first.addr, second.addr}, BreakerDisabled: true}
+
+	pass := ProbeFleet(context.Background(), cfg, "c", nil)
+
+	if !pass.Complete || !pass.Enumerated {
+		t.Errorf("complete=%v enumerated=%v; want both", pass.Complete, pass.Enumerated)
+	}
+	if got := first.conns.Load(); got != 2 {
+		t.Errorf("the first address got %d connections; want 2, the one that died and the cluster read's", got)
+	}
+}
+
+// TestProbeFleet_IdentityReadSurvivesAnIdleConnectionThatDied: a canary
+// refuses without a failed statement, and the connection has died by the time
+// the identity is read again. The next canary still runs, on the server that
+// read reached.
+func TestProbeFleet_IdentityReadSurvivesAnIdleConnectionThatDied(t *testing.T) {
+	t.Parallel()
+	died := make(chan struct{})
+	b := startNativeBalancer(t, nativeServer{id: replicaA, hangsUp: died}, nativeServer{id: replicaB})
+	refuses := FleetCanary{Name: "refuses", probe: func(context.Context, *Client) canaryAnswer {
+		<-died
+		return canaryAnswer{verdict: chopt.CapabilityForbidden}
+	}}
+
+	pass := ProbeFleet(context.Background(), Config{Addr: b.addr, BreakerDisabled: true}, "", nil, refuses, ResultCacheCanary())
+
+	want := map[string]map[string]chopt.Capability{
+		replicaA: {"refuses": chopt.CapabilityForbidden},
+		replicaB: {CanaryResultCache: chopt.CapabilityAvailable},
+	}
+	if got := verdictsByServer(pass.Nodes); !pass.Complete || !maps.EqualFunc(got, want, maps.Equal) {
+		t.Errorf("verdicts by server = %v, complete=%v; want %v, complete", got, pass.Complete, want)
+	}
+}
+
+// TestHeldConn_CloseLeavesNoGoroutine: the bubble fails the test when a
+// goroutine that opening the client started outlives its Close.
+func TestHeldConn_CloseLeavesNoGoroutine(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c, err := newHeldClient(Config{Addr: "127.0.0.1:1"})
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		if err := c.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+}
+
+// TestHeldConn_StatsCountTheHeldConnection: the connection counts as open from
+// the first statement until it is closed, idle or not.
+func TestHeldConn_StatsCountTheHeldConnection(t *testing.T) {
+	t.Parallel()
+	const maxOpen = 7
+	b := startNativeBalancer(t, nativeServer{id: replicaA})
+	conn, err := openHeldConn(buildOptions(Config{Addr: b.addr, MaxOpenConns: maxOpen}))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	c := newWithConn(conn)
+	check := func(when string, open int) {
+		t.Helper()
+		if got, want := conn.Stats(), (driver.Stats{MaxOpenConns: maxOpen, Open: open}); got != want {
+			t.Errorf("%s: stats = %+v; want %+v", when, got, want)
+		}
+	}
+	check("before the first statement", 0)
+	if _, err := c.ProbeNode(context.Background()); err != nil {
+		t.Fatalf("statement: %v", err)
+	}
+	check("between statements", 1)
+	if err := conn.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
+	check("after close", 0)
 }
 
 // poolRelease is the driver's message when a statement hands its connection

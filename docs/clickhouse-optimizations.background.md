@@ -1977,8 +1977,9 @@ between two statements. Behind a load balancer the second connection can reach
 another server: a refusal was then recorded against a server that accepts the
 canary, and the server that refused held no verdict. Waiting for the pool to
 take the connection back would leave the lifetime case, and a retry could not
-tell which server had answered, so the probe takes the connection out of the
-pool for as long as it asks one server.
+tell which server had answered, so the probe dials a connection of its own,
+through a `database/sql` handle apart from the pool, and holds it until a
+statement fails.
 
 **Why an identity read after every refusal, over the native protocol.** The
 probe closes its connection when a statement fails, as the driver's pool does,
