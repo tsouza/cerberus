@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	chproto "github.com/ClickHouse/ch-go/proto"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
 	"github.com/tsouza/cerberus/internal/chopt"
@@ -15,7 +16,18 @@ import (
 const (
 	chCodeNumberOfArgumentsDoesntMatch = 42
 	chCodeIllegalTypeOfArgument        = 43
+	chCodeResourceNotFound             = 674
 	chCodeWasmError                    = 770
+)
+
+// The settings that bound one call of a native kernel: how many rows
+// ClickHouse hands it and how much fuel it may burn. The kernel is not called
+// without them, so a server that refuses one runs no kernel
+// (IsNativeKernelFailure), where a chopt.DroppableSettings entry would be left
+// out.
+const (
+	SettingWebAssemblyMaxInputBlockSize = "webassembly_udf_max_input_block_size"
+	SettingWebAssemblyMaxFuel           = "webassembly_udf_max_fuel"
 )
 
 // KernelCheck is the self-check of one native kernel, a WebAssembly UDF
@@ -38,9 +50,11 @@ type KernelCheck struct {
 // strings: the server's identity and version, as nodeSQL does, then the
 // readings Verify judges.
 type KernelStep struct {
-	SQL    string
-	Args   []any
-	Verify func(readings []string) error
+	SQL  string
+	Args []any
+	// Settings are the settings the statement carries.
+	Settings map[string]any
+	Verify   func(readings []string) error
 }
 
 // KernelCanary checks a native kernel: that the server registers it, and that
@@ -93,6 +107,9 @@ func (c *Client) kernelAnswer(ctx context.Context, check KernelCheck) canaryAnsw
 // kernelReadings runs step and splits its row into the server that answered
 // and the readings.
 func (c *Client) kernelReadings(ctx context.Context, step KernelStep) (FleetNode, []string, error) {
+	for name, value := range step.Settings {
+		ctx = WithQuerySetting(ctx, name, value)
+	}
 	rows, err := queryScanRows(ctx, c, step.SQL, step.Args, func(rows driver.Rows) ([]string, error) {
 		row := make([]string, len(rows.Columns()))
 		dest := make([]any, len(row))
@@ -117,9 +134,41 @@ func (c *Client) kernelReadings(ctx context.Context, step KernelStep) (FleetNode
 }
 
 // isKernelRefusal reports whether err is the server saying it cannot run the
-// kernel: the function is unknown, takes other arguments, or fails inside
-// WebAssembly; or the statement carries a setting the server refuses.
+// kernel: the call fails (IsNativeKernelFailure), or the statement carries a
+// setting the server refuses.
 func isKernelRefusal(err error) bool {
-	return isSettingsRefusal(err) ||
-		exceptionCodeIn(err, chCodeUnknownFunction, chCodeNumberOfArgumentsDoesntMatch, chCodeIllegalTypeOfArgument, chCodeWasmError)
+	return isSettingsRefusal(err) || IsNativeKernelFailure(err)
+}
+
+// IsNativeKernelFailure reports whether err is ClickHouse failing a statement
+// over the native kernel it calls, which says nothing about the query itself:
+// the server does not have the function (UNKNOWN_FUNCTION), has it with another
+// signature, or holds it without its module, as a server restarted with
+// WebAssembly functions switched off does (RESOURCE_NOT_FOUND); or the function
+// trapped, or ran out of fuel or of its sandbox's memory (WASM_ERROR); or the
+// server refuses a setting that bounds the call.
+//
+// No code names the kernel, so a caller asks this only of a statement that
+// calls one.
+func IsNativeKernelFailure(err error) bool {
+	return exceptionCodeIn(err, nativeKernelFailureCodes...) || refusesKernelBound(err)
+}
+
+// refusesKernelBound reports whether err is ClickHouse refusing one of the
+// settings that bound a kernel's call: a constraint of the user's settings
+// profile does not allow the value, or the server does not know the setting.
+func refusesKernelBound(err error) bool {
+	name, refused := parseSettingConstraint(err)
+	if !refused {
+		unknown, _ := parseUnknownName(err)
+		name = unknown.name
+	}
+	return name == SettingWebAssemblyMaxInputBlockSize || name == SettingWebAssemblyMaxFuel
+}
+
+// nativeKernelFailureCodes are the codes ClickHouse fails a call of a native
+// kernel with.
+var nativeKernelFailureCodes = []chproto.Error{
+	chCodeUnknownFunction, chCodeNumberOfArgumentsDoesntMatch, chCodeIllegalTypeOfArgument,
+	chCodeResourceNotFound, chCodeWasmError,
 }

@@ -377,3 +377,29 @@ func (NativeQuantileRankWalkLowerer) LowerQuantileRankWalk(hq *chplan.HistogramQ
 	hq.UseNativeQuantileAggregate = hq.PhiExpr == nil && hq.Fraction == nil && !hq.BucketCountsSigned
 	return hq
 }
+
+// KernelQuantileRankWalkLowerer is the boot-wired QuantileRankWalkLowerer that
+// has the native kernel named Function answer literal-phi HistogramQuantile
+// nodes. choptwire wires it only when chopt resolved the
+// xcerb_histogram_quantile feature, that is when every server passed the
+// kernel's self-check. A histogram_fraction node (hq.Fraction) and a computed
+// phi are left to Fallback alone: the kernel answers quantiles, and a computed
+// phi is a scalar subquery whose type is not the kernel's.
+//
+// Fallback decides every node's generated SQL, which answers what the kernel
+// does not. choptwire wires FanoutQuantileRankWalkLowerer, whose answers are the
+// kernel's bit for bit; NativeQuantileRankWalkLowerer's are not.
+type KernelQuantileRankWalkLowerer struct {
+	Function string
+	Fallback QuantileRankWalkLowerer
+}
+
+// LowerQuantileRankWalk returns Fallback's node, with NativeKernel set when
+// the kernel can answer it.
+func (k KernelQuantileRankWalkLowerer) LowerQuantileRankWalk(hq *chplan.HistogramQuantile) *chplan.HistogramQuantile {
+	hq = k.Fallback.LowerQuantileRankWalk(hq)
+	if hq.PhiExpr == nil && hq.Fraction == nil {
+		hq.NativeKernel = k.Function
+	}
+	return hq
+}

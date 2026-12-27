@@ -41,7 +41,11 @@ func FloorKnownStampSettings() []string {
 
 // FunctionRequiredStampSettings returns the stamped settings a function the
 // same statement calls requires: the time-series grid functions'
-// experimental switch.
+// experimental switch, and the bounds a native kernel is called within.
 func FunctionRequiredStampSettings() []string {
-	return []string{chclient.SettingExperimentalTSGridAggregate}
+	return []string{
+		chclient.SettingExperimentalTSGridAggregate,
+		chclient.SettingWebAssemblyMaxInputBlockSize,
+		chclient.SettingWebAssemblyMaxFuel,
+	}
 }

@@ -108,6 +108,16 @@ type HistogramQuantile struct {
 	// is eligible (unlike the timeSeries*ToGrid family there is no per-shape
 	// fallback), so the field is a plain bool rather than a node-type split.
 	UseNativeQuantileAggregate bool
+
+	// NativeKernel, when set, is the name of the ClickHouse function that
+	// answers the quantile: xCerbHistogramQuantile, the native kernel of
+	// Prometheus's BucketQuantile (internal/xcerb), called once per row over
+	// the ladder as the producer hands it over. It takes precedence over
+	// UseNativeQuantileAggregate. Clearing NativeKernel
+	// ([WithoutNativeKernels]) leaves the generated SQL. Set at lowering time by
+	// [promql.KernelQuantileRankWalkLowerer], and empty on a node with a
+	// computed phi or with Fraction set.
+	NativeKernel string
 }
 
 // HistogramFraction carries histogram_fraction's two bounds, each a
@@ -151,6 +161,7 @@ func (h *HistogramQuantile) Equal(other Node) bool {
 		h.AttributesColumn != o.AttributesColumn ||
 		h.TimestampColumn != o.TimestampColumn ||
 		h.UseNativeQuantileAggregate != o.UseNativeQuantileAggregate ||
+		h.NativeKernel != o.NativeKernel ||
 		len(h.GroupBy) != len(o.GroupBy) ||
 		len(h.GroupByAliases) != len(o.GroupByAliases) {
 		return false

@@ -97,6 +97,9 @@ type planShapeFacts struct {
 	// decides whether a ClickHouse memory-limit abort of the statement is
 	// reported as the quantile's (wrapClassicHistogramMemoryLimit).
 	classicHistogramQuantile bool
+	// nativeKernel: a classic-histogram quantile answered by a native kernel
+	// (chplan.HistogramQuantile.NativeKernel) — see applyNativeKernelBounds.
+	nativeKernel bool
 
 	// lazyLimits counts Limit(OrderBy(...)) nodes with a positive Count;
 	// lazyLimit is the Count of the last one seen. EligibleForLazyMaterialization
@@ -270,6 +273,7 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 		// HistogramQuantiles' Children() skip the HistogramQuantile it
 		// wraps, so the plural node is matched itself.
 		f.classicHistogramQuantile = true
+		f.nativeKernel = f.nativeKernel || chplan.CallsNativeKernel(n)
 	case *chplan.RangeBucketFanout:
 		f.windowedFanout = true
 	case *chplan.RangeWindow:
