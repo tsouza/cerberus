@@ -3,7 +3,7 @@ index 18a951713..a24d081f9 100644
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
 @@ -250,7 +250,9 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
- // in a `mapApply` rename, and [mergeParsedFields] wraps each
+ // in a `mapApply` rename, and [parsedFieldLabels] wraps each
  // statically-known destination identifier in a per-key `if(...)`.
  func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 -	for i, stage := range reorderLineFilters(e.MultiStages) {

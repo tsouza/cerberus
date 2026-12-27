@@ -237,12 +237,16 @@ type tplDot struct {
 	scalar *tplVal
 }
 
+func parseTemplate(name, src string) (*template.Template, error) {
+	return template.New(name).Option("missingkey=zero").Funcs(templateParseFuncs).Parse(src)
+}
+
 // compileTemplate parses src as a reference template and returns the
 // ClickHouse String expression rendering it for row, and the String
 // expression of the execution error the template raises for the row —
 // empty when it executes. failure is nil when no row can fail.
 func compileTemplate(kind templateKind, src string, row templateRow) (value, failure chplan.Expr, err error) {
-	t, err := template.New(kind.name).Option("missingkey=zero").Funcs(templateParseFuncs).Parse(src)
+	t, err := parseTemplate(kind.name, src)
 	if err != nil {
 		return nil, nil, kind.wrap(err.Error())
 	}

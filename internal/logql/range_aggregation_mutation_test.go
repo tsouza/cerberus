@@ -257,7 +257,7 @@ func unwrapPostFilterHasMarks(t *testing.T, query string) bool {
 	}
 
 	innerLc := lc.withMatcherWindowExtension(ra.Left.Interval + ra.Left.Offset)
-	rows, prow, err := lowerLogRange(ra.Left, s, innerLc, nil, nil)
+	rows, prow, err := lowerLogRange(ra.Left, s, innerLc, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("lowerLogRange: %v", err)
 	}

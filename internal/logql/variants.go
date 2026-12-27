@@ -132,6 +132,7 @@ func lowerVariantArms(variants []syntax.SampleExpr, s schema.Logs, lc lowerCtx) 
 			return nil, fmt.Errorf("logql: variant %d is not an Expr (%T)", i, v)
 		}
 		_, lc.variantRange = ve.(*syntax.RangeAggregationExpr)
+		lc.variantArm = true
 		arm, err := lower(ve, s, lc)
 		if err != nil {
 			return nil, fmt.Errorf("logql: variant %d: %w", i, err)

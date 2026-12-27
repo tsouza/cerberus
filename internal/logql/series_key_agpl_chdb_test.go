@@ -198,13 +198,15 @@ func seriesKeyMetadataQueries() []string {
 	return queries
 }
 
-// TestAggregationOverMatchedColumnMatchesReference requires the reference
-// engine's own answer of every aggregation over the series of a selector that
-// matched a top-level column by other than an equality. What the aggregation
-// reads of the series decides their key ([hashedSeriesKey]): series merge under
-// a `sum` alone, and each aggregation that would answer otherwise for merged
-// series is among the queries.
-func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
+// logRow is the VALUES tuple of one row of [logsTable].
+func logRow(at time.Time, columns map[string]string, level, line string, resource, attributes map[string]string) string {
+	return fmt.Sprintf("(toDateTime64('%s', 9), '%s', '%s', '%s', '%s', 0, '%s', %s, %s)",
+		at.Format(time.DateTime), columns["TraceId"], columns["SpanId"], columns["service_name"], strings.ToUpper(level), line, mapLiteral(resource), mapLiteral(attributes))
+}
+
+// logsTable is an otel_logs table of rows, each a [logRow].
+func logsTable(t *testing.T, rows []string) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("chdb", "")
 	if err != nil {
 		t.Fatalf("open chdb: %v", err)
@@ -214,17 +216,27 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 		"ResourceAttributes Map(LowCardinality(String), String), LogAttributes Map(LowCardinality(String), String)) ENGINE = MergeTree ORDER BY Timestamp"); err != nil {
 		t.Fatalf("create: %v", err)
 	}
+	if _, err := db.Exec("INSERT INTO otel_logs VALUES " + strings.Join(rows, ", ")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	return db
+}
+
+// TestAggregationOverMatchedColumnMatchesReference requires the reference
+// engine's own answer of every aggregation over the series of a selector that
+// matched a top-level column by other than an equality. What the aggregation
+// reads of the series decides their key ([hashedSeriesKey]): series merge under
+// a `sum` alone, and each aggregation that would answer otherwise for merged
+// series is among the queries.
+func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 	var rows []string
 	for _, s := range seriesKeyStreams {
 		for i := range s.lines {
 			line, at := s.line(i)
-			rows = append(rows, fmt.Sprintf("(toDateTime64('%s', 9), '%s', '%s', '%s', '%s', 0, '%s', %s, map('tenant', '%s'))",
-				at.Format(time.DateTime), s.columns["TraceId"], s.columns["SpanId"], s.columns["service_name"], strings.ToUpper(s.level), line, mapLiteral(s.stored), s.tenant))
+			rows = append(rows, logRow(at, s.columns, s.level, line, s.stored, map[string]string{"tenant": s.tenant}))
 		}
 	}
-	if _, err := db.Exec("INSERT INTO otel_logs VALUES " + strings.Join(rows, ", ")); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
+	db := logsTable(t, rows)
 
 	for _, sel := range seriesKeySelectors {
 		plain := seriesKeyQueries()
