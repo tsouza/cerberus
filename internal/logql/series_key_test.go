@@ -1,0 +1,160 @@
+package logql
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
+)
+
+// TestSeriesKeyFollowsWhatTheAggregationReads pins the key a range aggregation
+// keeps its series under, by the vector aggregation around it: whether the key
+// holds the labels or their hash ([hashedSeriesKey]), and which of the matched
+// labels TraceId and SpanId are among the labels it holds.
+func TestSeriesKeyFollowsWhatTheAggregationReads(t *testing.T) {
+	t.Parallel()
+	const (
+		traces = `({TraceId=~"a.+"} [5m])`
+		unwrap = `({TraceId=~"a.+"} | logfmt | unwrap n [5m])`
+	)
+	type key struct {
+		hashed bool
+		labels string
+	}
+	labels := func(matched string) key { return key{labels: matched} }
+	hash := func(matched string) key { return key{hashed: true, labels: matched} }
+	for query, want := range map[string]key{
+		// Series add up, so only a label the sum groups by is of the key.
+		`sum(count_over_time` + traces + `)`:                                    labels(""),
+		`sum(rate` + traces + `)`:                                               labels(""),
+		`sum(bytes_over_time` + traces + `)`:                                    labels(""),
+		`sum(bytes_rate` + traces + `)`:                                         labels(""),
+		`sum(sum_over_time` + unwrap + `)`:                                      labels(""),
+		`sum by (job) (count_over_time` + traces + `)`:                          labels(""),
+		`sum by (TraceId) (count_over_time` + traces + `)`:                      labels("TraceId"),
+		`sum without (TraceId) (count_over_time` + traces + `)`:                 labels(""),
+		`sum without (job) (count_over_time` + traces + `)`:                     labels("TraceId"),
+		`max(sum(count_over_time` + traces + `))`:                               labels(""),
+		`sum by (SpanId) (count_over_time({TraceId=~"a.+",SpanId=~"b.+"}[5m]))`: labels("SpanId"),
+
+		// The aggregation needs the series apart and answers its groups.
+		`sum(avg_over_time` + unwrap + `)`:                                                hash(""),
+		`sum(max_over_time` + unwrap + `)`:                                                hash(""),
+		`avg(count_over_time` + traces + `)`:                                              hash(""),
+		`min(count_over_time` + traces + `)`:                                              hash(""),
+		`max(count_over_time` + traces + `)`:                                              hash(""),
+		`count(count_over_time` + traces + `)`:                                            hash(""),
+		`stddev(count_over_time` + traces + `)`:                                           hash(""),
+		`stdvar(count_over_time` + traces + `)`:                                           hash(""),
+		`max(max_over_time` + unwrap + `)`:                                                hash(""),
+		`max by (job) (count_over_time` + traces + `)`:                                    hash("job"),
+		`max by (TraceId) (count_over_time` + traces + `)`:                                hash("TraceId"),
+		`max by (service_name, level) (count_over_time` + traces + `)`:                    hash("service_name,service.name,service/name,detected_level"),
+		`max(count_over_time({TraceId=~"a.+", service_name="x"}[5m]))`:                    hash(""),
+		`max by (SeverityText) (count_over_time({TraceId=~"a.+"}[5m]))`:                   hash("SeverityText"),
+		`max by (job) (avg_over_time` + unwrap + ` without (msg))`:                        hash("job"),
+		`max(count_over_time({TraceId="abc"}[5m]))`:                                       labels("TraceId"),
+		`max(count_over_time({job="api"}[5m]))`:                                           labels(""),
+		`max without (job) (count_over_time` + traces + `)`:                               labels("TraceId"),
+		`topk(2, count_over_time` + traces + `)`:                                          labels("TraceId"),
+		`bottomk(2, count_over_time` + traces + `)`:                                       labels("TraceId"),
+		`approx_topk(2, count_over_time` + traces + `)`:                                   labels("TraceId"),
+		`sort(count_over_time` + traces + `)`:                                             labels("TraceId"),
+		`sort_desc(count_over_time` + traces + `)`:                                        labels("TraceId"),
+		`count_over_time` + traces:                                                        labels("TraceId"),
+		`sum(count_over_time` + traces + ` * 2)`:                                          labels("TraceId"),
+		`sum(label_replace(count_over_time` + traces + `, "x", "$1", "TraceId", "(.*)"))`: labels("TraceId"),
+
+		// Arms share one row stage, so they keep their series alike.
+		`variants(sum(count_over_time({TraceId=~"a.+"}[5m])), sum(rate({TraceId=~"a.+"}[5m]))) of ({TraceId=~"a.+"}[5m])`: labels(""),
+		`variants(sum(count_over_time({TraceId=~"a.+"}[5m])), max(rate({TraceId=~"a.+"}[5m]))) of ({TraceId=~"a.+"}[5m])`: hash(""),
+		`variants(max(count_over_time({TraceId=~"a.+"}[5m])), sum(rate({TraceId=~"a.+"}[5m]))) of ({TraceId=~"a.+"}[5m])`: hash(""),
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			windows := 0
+			chplan.Walk(logPlan(t, query, LowerOpts{}), func(n chplan.Node) bool {
+				if w, ok := n.(*chplan.RangeWindow); ok {
+					windows++
+					hashed, labels := seriesKeyOf(t, w)
+					if got := (key{hashed, labels}); got != want {
+						t.Errorf("the series key is %+v, want %+v", got, want)
+					}
+				}
+				return true
+			})
+			if windows == 0 {
+				t.Error("the plan has no range window")
+			}
+		})
+	}
+}
+
+// seriesKeyOf is whether w keys its series on a hash of their labels, and the
+// labels its key holds: with a hash, those beside it, and otherwise TraceId and
+// SpanId where they are among them. A hash must be of the TraceId too.
+func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string) {
+	t.Helper()
+	resource := schema.DefaultOTelLogs().ResourceAttributesColumn
+	columns := map[string]chplan.Expr{}
+	for _, p := range w.Input.(*chplan.Project).Projections {
+		columns[p.Alias] = p.Expr
+	}
+	var entries, read []string
+	var inspect func(e chplan.Expr)
+	inspect = func(e chplan.Expr) {
+		chplan.InspectExpr(e, func(e chplan.Expr) bool {
+			switch v := e.(type) {
+			case *chplan.FuncCall:
+				if v.Fn == chplan.FnIf && strings.Contains(emittedSQL(t, v.Args[0]), "'__error__'") {
+					// A sample with an error is answered under all its labels.
+					inspect(v.Args[2])
+					return false
+				}
+				for i := 0; v.Fn == chplan.FnMap && i < len(v.Args); i += 2 {
+					if name := v.Args[i].(*chplan.LitString).V; name == "TraceId" || name == "SpanId" {
+						entries = append(entries, name)
+					}
+				}
+			case *chplan.InList:
+				read = nil
+				for _, key := range v.List {
+					read = append(read, key.(*chplan.LitString).V)
+				}
+			}
+			return true
+		})
+	}
+	hash := columns[seriesHashAlias]
+	if hash == nil {
+		if len(w.GroupBy) != 1 || w.GroupBy[0].(*chplan.ColumnRef).Name != resource {
+			t.Errorf("the window groups by %v, want the labels", w.GroupBy)
+		}
+		inspect(columns[resource])
+		return false, strings.Join(entries, ",")
+	}
+	if w.GroupBy[0].(*chplan.ColumnRef).Name != seriesHashAlias {
+		t.Errorf("the window groups by %v first, want the hash", w.GroupBy[0])
+	}
+	if grouped := columns[resource]; grouped != nil {
+		if len(w.GroupBy) != 2 || w.GroupBy[1].(*chplan.ColumnRef).Name != resource {
+			t.Errorf("the window groups by %v, want the hash and the grouped labels", w.GroupBy)
+		}
+		inspect(grouped)
+		held = strings.Join(read, ",")
+	}
+	chplan.Walk(w.Input, func(n chplan.Node) bool {
+		if p, ok := n.(*chplan.Project); ok {
+			for _, projection := range p.Projections {
+				inspect(projection.Expr)
+			}
+		}
+		return true
+	})
+	if !slices.Contains(entries, "TraceId") {
+		t.Error("the hash leaves out the matched TraceId")
+	}
+	return true, held
+}

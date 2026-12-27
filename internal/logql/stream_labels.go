@@ -101,6 +101,18 @@ func (l streamLabels) withoutMatched(m chplan.Expr) chplan.Expr {
 	return &chplan.MapWithoutKeys{Map: m, Keys: keys}
 }
 
+// withMatchedLabelsWhere is r with only those of the matched labels whose name
+// reads accepts.
+func (r pipelineRow) withMatchedLabelsWhere(reads func(name string) bool) pipelineRow {
+	unread := func(name string) bool { return !reads(name) }
+	if !slices.ContainsFunc(r.stream.matched, unread) {
+		return r
+	}
+	r.stream.matched = slices.DeleteFunc(slices.Clone(r.stream.matched), unread)
+	r.synthetic.matched = slices.DeleteFunc(slices.Clone(r.synthetic.matched), func(l syntheticLabel) bool { return unread(l.name) })
+	return r
+}
+
 // labelSpellings is every key a map of OTel attributes can hold label name
 // under: the name itself, and the dotted OTel spellings of a name with an
 // underscore.

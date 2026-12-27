@@ -1,0 +1,294 @@
+//go:build chdb_agpl_oracle
+
+package logql
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	_ "github.com/chdb-io/chdb-go/chdb/driver"
+
+	"github.com/tsouza/cerberus/internal/api/format"
+	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/schema"
+	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/logql"
+)
+
+// seriesKeyStream is one stored stream: the value of each column a selector
+// matches a label through, the stored labels, and how many lines it has.
+type seriesKeyStream struct {
+	columns map[string]string
+	stored  map[string]string
+	level   string
+	lines   int
+}
+
+// seriesKeyStreams hold several values of each matched column under the same
+// stored labels, and one value under several. No two sets of streams have the
+// same number of lines, so no two series tie, and a series merged with another
+// shows in every answer.
+var seriesKeyStreams = []seriesKeyStream{
+	{map[string]string{"TraceId": "t1", "SpanId": "s1", "service_name": "alpha"}, map[string]string{"job": "a", "pod": "p1"}, "info", 1},
+	{map[string]string{"TraceId": "t2", "SpanId": "s1", "service_name": "alpha"}, map[string]string{"job": "a", "pod": "p1"}, "info", 2},
+	{map[string]string{"TraceId": "t1", "SpanId": "s2", "service_name": "beta"}, map[string]string{"job": "a", "pod": "p1"}, "info", 4},
+	{map[string]string{"TraceId": "t2", "SpanId": "s2", "service_name": "beta"}, map[string]string{"job": "a", "pod": "p2"}, "info", 8},
+	{map[string]string{"TraceId": "t3", "SpanId": "s3", "service_name": "alpha"}, map[string]string{"job": "b", "pod": "p1"}, "error", 16},
+	{map[string]string{"TraceId": "t3", "SpanId": "s4", "service_name": "beta"}, map[string]string{"job": "b", "pod": "p1"}, "info", 32},
+}
+
+// seriesKeyStart is when the streams start; their lines are a few seconds
+// apart, so that a range query's windows hold different numbers of them.
+var seriesKeyStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// line is the stream's i-th line and when it was logged.
+func (s seriesKeyStream) line(i int) (string, time.Time) {
+	at := seriesKeyStart.Add(time.Duration(i*5+s.lines) * time.Second)
+	return fmt.Sprintf("n=%d msg=m%d", (i*i+3*s.lines)%23, i%3), at
+}
+
+// seriesKeySelectors are a selector on each matched column, its label, and the
+// kinds of query it is asked as.
+var seriesKeySelectors = []struct {
+	label, selector string
+	queries         []oracle.Query
+}{
+	{"TraceId", `{TraceId=~"t.+"}`, []oracle.Query{seriesKeyInstant, seriesKeyGrid}},
+	{"SpanId", `{SpanId=~"s.+"}`, []oracle.Query{seriesKeyGrid}},
+	{"service_name", `{service_name=~"alpha|beta"}`, []oracle.Query{seriesKeyInstant}},
+}
+
+// seriesKeyInstant and seriesKeyGrid are the evaluations of the queries.
+var (
+	seriesKeyInstant = oracle.Query{Start: seriesKeyStart.Add(4 * time.Minute), End: seriesKeyStart.Add(4 * time.Minute)}
+	seriesKeyGrid    = oracle.Query{Start: seriesKeyStart.Add(time.Minute), End: seriesKeyStart.Add(8 * time.Minute), Step: 2 * time.Minute}
+)
+
+// seriesKeyQueries are the queries on one selector. In them LABEL is the
+// matched label and SEL the selector.
+func seriesKeyQueries() []string {
+	const count = `count_over_time(SEL[5m])`
+	queries := []string{
+		`topk(2, ` + count + `)`,
+		`bottomk(2, ` + count + `)`,
+		`topk by (job) (1, ` + count + `)`,
+		`topk without (LABEL) (1, ` + count + `)`,
+		`sort(` + count + `)`,
+		`sort_desc(` + count + `)`,
+		`absent_over_time(SEL[5m])`,
+		`absent_over_time(SEL | logfmt | unwrap n [5m])`,
+
+		`topk(1, sum by (LABEL) (` + count + `))`,
+		`topk(1, sum(` + count + `))`,
+		`max(sum by (LABEL) (` + count + `))`,
+		`max(sum by (LABEL, pod) (` + count + `))`,
+		`max(sum(` + count + `))`,
+		`count(sum by (pod) (` + count + `))`,
+		`count(sum without (LABEL) (` + count + `))`,
+		`sum(max(` + count + `))`,
+
+		`sum(` + count + ` > 5)`,
+		`sum(` + count + `) / sum(bytes_over_time(SEL[5m]))`,
+		`max(` + count + `) / count(` + count + `)`,
+		count + ` / bytes_over_time(SEL[5m])`,
+		count + ` / on (job, pod, LABEL, detected_level) bytes_over_time(SEL[5m])`,
+		`sum by (LABEL) (` + count + `) / on (LABEL) sum by (LABEL) (bytes_over_time(SEL[5m]))`,
+		`sum by (LABEL, job) (` + count + `) / ignoring (LABEL) group_left sum by (job) (` + count + `)`,
+		`sum by (job, LABEL) (` + count + `) * on (LABEL) group_left max by (LABEL) (` + count + `)`,
+		count + ` / on (job) group_left sum by (job) (` + count + `)`,
+		`sum(` + count + `) or sum by (LABEL) (` + count + `)`,
+		`sum by (LABEL) (` + count + `) unless on (LABEL) (sum by (LABEL) (` + count + `) > 7)`,
+		count + ` and on (LABEL) (max by (LABEL) (` + count + `) > 7)`,
+
+		`label_replace(` + count + `, "x", "$1", "LABEL", "(.).*")`,
+		`label_replace(sum(` + count + `), "x", "$1", "LABEL", "(.).*")`,
+		`label_replace(sum by (LABEL) (` + count + `), "x", "$1", "LABEL", "(.).*")`,
+
+		`variants(sum(` + count + `), sum(bytes_over_time(SEL[5m]))) of (SEL[5m])`,
+		`variants(sum(` + count + `), max(` + count + `)) of (SEL[5m])`,
+		`variants(sum(` + count + `), ` + count + `) of (SEL[5m])`,
+	}
+	for _, stages := range []string{
+		`| drop LABEL`,
+		`| drop job`,
+		`| keep job`,
+		`| keep LABEL`,
+		`| label_format LABEL="z"`,
+	} {
+		rng := `(count_over_time(SEL ` + stages + ` [5m]))`
+		for _, op := range []string{`sum`, `count`, `sum by (LABEL)`, `max by (LABEL)`, `sum without (job)`, `max without (LABEL)`} {
+			queries = append(queries, op+` `+rng)
+		}
+	}
+	for _, op := range []string{`sum`, `sum by (was)`, `max by (was)`, `sum by (LABEL)`} {
+		queries = append(queries, op+` (count_over_time(SEL | label_format was=LABEL [5m]))`)
+	}
+	for _, rng := range []string{
+		`rate(SEL[5m])`,
+		`bytes_rate(SEL[5m])`,
+		`rate(SEL | logfmt | unwrap n [5m])`,
+		`min_over_time(SEL | logfmt | unwrap n [5m])`,
+		`stddev_over_time(SEL | logfmt | unwrap n [5m])`,
+		`quantile_over_time(0.5, SEL | logfmt | unwrap n [5m])`,
+		`last_over_time(SEL | logfmt | unwrap n [5m])`,
+		`max_over_time(SEL | logfmt | unwrap n [5m]) by (job)`,
+		`max_over_time(SEL | logfmt | unwrap n [5m]) without (LABEL)`,
+	} {
+		queries = append(queries, rng, `sum(`+rng+`)`, `max by (job) (`+rng+`)`)
+	}
+	for _, op := range []string{`sum`, `count`, `min`, `max`, `avg`, `stddev`, `stdvar`} {
+		for _, grouping := range []string{``, ` by (job)`, ` by (LABEL)`, ` by (pod, LABEL)`, ` by (detected_level)`, ` by (absent)`, ` without (LABEL)`, ` without (pod)`} {
+			queries = append(queries, op+grouping+` (`+count+`)`)
+		}
+	}
+	for _, rng := range []string{
+		`bytes_over_time(SEL[5m])`,
+		`sum_over_time(SEL | logfmt | unwrap n [5m])`,
+		`avg_over_time(SEL | logfmt | unwrap n [5m])`,
+		`max_over_time(SEL | logfmt | unwrap n [5m])`,
+	} {
+		for _, grouping := range []string{``, ` by (LABEL)`, ` without (LABEL)`} {
+			queries = append(queries, `sum`+grouping+` (`+rng+`)`, `max`+grouping+` (`+rng+`)`)
+		}
+	}
+	return queries
+}
+
+// TestAggregationOverMatchedColumnMatchesReference requires the reference
+// engine's own answer of every aggregation over the series of a selector that
+// matched a top-level column by other than an equality. What the aggregation
+// reads of the series decides their key ([hashedSeriesKey]): series merge under
+// a `sum` alone, and each aggregation that would answer otherwise for merged
+// series is among the queries.
+func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
+	db, err := sql.Open("chdb", "")
+	if err != nil {
+		t.Fatalf("open chdb: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec("CREATE OR REPLACE TABLE otel_logs (Timestamp DateTime64(9), TraceId String, SpanId String, ServiceName LowCardinality(String), SeverityText LowCardinality(String), SeverityNumber UInt8, Body String, " +
+		"ResourceAttributes Map(LowCardinality(String), String), LogAttributes Map(LowCardinality(String), String)) ENGINE = MergeTree ORDER BY Timestamp"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var rows []string
+	for _, s := range seriesKeyStreams {
+		for i := range s.lines {
+			line, at := s.line(i)
+			rows = append(rows, fmt.Sprintf("(toDateTime64('%s', 9), '%s', '%s', '%s', '%s', 0, '%s', %s, map())",
+				at.Format(time.DateTime), s.columns["TraceId"], s.columns["SpanId"], s.columns["service_name"], strings.ToUpper(s.level), line, mapLiteral(s.stored)))
+		}
+	}
+	if _, err := db.Exec("INSERT INTO otel_logs VALUES " + strings.Join(rows, ", ")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	for _, sel := range seriesKeySelectors {
+		for _, template := range seriesKeyQueries() {
+			expr := strings.NewReplacer("SEL", sel.selector, "LABEL", sel.label).Replace(template)
+			for _, q := range sel.queries {
+				q.Expr = expr
+				t.Run(fmt.Sprintf("%s step %v", expr, q.Step), func(t *testing.T) {
+					want, err := oracle.Evaluate(t, seriesKeyReferenceStreams(sel.label), q)
+					if err != nil {
+						t.Fatalf("reference engine: %v", err)
+					}
+					got := seriesKeyAnswer(t, db, q)
+					if !q.IsRange() {
+						// The HTTP response stamps an instant query's samples.
+						for i := range got {
+							got[i].TMillis = q.End.UnixMilli()
+						}
+					}
+					slices.SortFunc(got, compareSeries)
+					slices.SortFunc(want, compareSeries)
+					if !slices.EqualFunc(got, want, sameSample) {
+						t.Errorf("answers differ from the reference\n got  %v\n want %v", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// seriesKeyReferenceStreams is [seriesKeyStreams] as the reference holds them
+// for a selector that matches label.
+func seriesKeyReferenceStreams(label string) []oracle.Stream {
+	var out []oracle.Stream
+	for _, s := range seriesKeyStreams {
+		lbls := maps.Clone(s.stored)
+		lbls[label], lbls[DetectedLevelLabel] = s.columns[label], s.level
+		stream := oracle.Stream{Labels: lbls}
+		for i := range s.lines {
+			line, at := s.line(i)
+			stream.Entries = append(stream.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line})
+		}
+		out = append(out, stream)
+	}
+	return out
+}
+
+// seriesKeyAnswer is what ClickHouse answers q with.
+func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
+	t.Helper()
+	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: q.Start, End: q.End, Step: q.Step}
+	plan, meta, err := l.Parse(context.Background(), q.Expr)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	if plan, err = l.ProjectSamples(plan, meta); err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	stmt, args, err := chsql.Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	stmt = inlineOracleArgs(t, stmt, args)
+	rows, err := db.Query("SELECT toJSONString(`" + sampleAttributesCol + "`), toUnixTimestamp64Milli(toDateTime64(`" + sampleTimeUnixCol + "`, 9)), toFloat64(`" + sampleValueCol + "`) FROM (" + stmt + ")")
+	if err != nil {
+		t.Fatalf("query: %v\nsql: %s", err, stmt)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []oracle.Result
+	for rows.Next() {
+		var attrs string
+		var r oracle.Result
+		if err := rows.Scan(&attrs, &r.TMillis, &r.Value); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
+			t.Fatalf("labels %q: %v", attrs, err)
+		}
+		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
+		r.Labels = format.NormalizeLabelMap(r.Labels)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	return out
+}
+
+// compareSeries orders samples by their labels, which fmt prints in key order,
+// and time.
+func compareSeries(a, b oracle.Result) int {
+	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis))
+}
+
+// sampleTolerance is the relative difference that adding the same floats in
+// another order can make.
+const sampleTolerance = 1e-9
+
+// sameSample reports whether two samples are the same but for the order their
+// values were added in.
+func sameSample(a, b oracle.Result) bool {
+	return maps.Equal(a.Labels, b.Labels) && a.TMillis == b.TMillis &&
+		math.Abs(a.Value-b.Value) <= sampleTolerance*max(1, math.Abs(b.Value))
+}

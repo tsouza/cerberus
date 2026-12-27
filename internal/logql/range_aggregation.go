@@ -99,9 +99,14 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// matrix shape (16 of the 19 loki-compat failures came from cerberus
 	// collapsing 4 levels into 1 series here). `| unwrap` replaces it with
 	// the pipeline's labels map ([unwrapSeriesIdentity]).
-	identityBase := prow.stream.withoutMatched(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
+	//
+	// A matched label no enclosing aggregation reads stays out of it: the
+	// window holds state per series, and a column such as TraceId has a value
+	// per trace.
+	series := prow.withMatchedLabelsWhere(lc.readsSeriesLabel)
+	identityBase := series.stream.withoutMatched(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
 	if e.Left.Unwrap != nil {
-		identityBase = unwrapSeriesIdentity(e, prow)
+		identityBase = unwrapSeriesIdentity(e, series)
 	} else {
 		// `| drop` / `| keep` narrow the series identity before it becomes a
 		// grouping key: the pipeline applied them to the labels map, but the
@@ -119,6 +124,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// positions below read it at once (the two arms of the error bypass, one
 	// entry per `by (...)` label).
 	prow = prow.withLevelColumn(rows)
+	series.synthetic.level = prow.synthetic.level
 
 	// The grouping key is computed AGAINST identityBase — the full
 	// series identity (parser-merged labels minus the unwrap target
@@ -131,12 +137,12 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// matrix to a single empty-level series (loki-compat
 	// exhaustive/aggregations.yaml#Max avg duration by level without
 	// service_name).
-	groupBy, err := rangeAggregationGroupBy(e, prow, identityBase)
+	groupBy, err := rangeAggregationGroupBy(e, series, identityBase)
 	if err != nil {
 		return nil, err
 	}
 
-	identityExpr := prow.withDetectedLevelAndColumns(identityBase, lc.OuterByLabels)
+	identityExpr := series.withDetectedLevelAndColumns(identityBase, lc.OuterByLabels)
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
 		// the per-stream identity with the group-key map so the
@@ -152,11 +158,19 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	if unwrapHasErrorMarks {
 		identityExpr = errorBypassIdentityExpr(prow, identityExpr)
 	}
-	projections := []chplan.Projection{
-		{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn},
-		{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}},
-		{Expr: value, Alias: rangeAggSynthValueColumn},
+	key := []chplan.Projection{{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn}}
+	if lc.readsOnlyGroups() && series.matchesManyValues() {
+		key = hashedSeriesKey(rows, key[0].Expr, lc.enclosing.Grouping, s)
 	}
+	windowKey := make([]chplan.Expr, len(key))
+	for i, k := range key {
+		windowKey[i] = &chplan.ColumnRef{Name: k.Alias}
+	}
+	projections := append(
+		key,
+		chplan.Projection{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}},
+		chplan.Projection{Expr: value, Alias: rangeAggSynthValueColumn},
+	)
 	rows.gatherAtScan(logMapColumns(s), lc.PrewhereInWhereOrder, projections...)
 	projected := &chplan.Project{
 		Roles:       logRoles(s),
@@ -181,7 +195,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		Offset:          e.Left.Offset,
 		TimestampColumn: s.TimestampColumn,
 		ValueColumn:     rangeAggSynthValueColumn,
-		GroupBy:         []chplan.Expr{&chplan.ColumnRef{Name: s.ResourceAttributesColumn}},
+		GroupBy:         windowKey,
 	}
 	// Range mode: fan the range function across the request's step grid
 	// so each anchor in [Start, End] (spaced by Step) emits one row per

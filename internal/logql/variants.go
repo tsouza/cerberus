@@ -83,6 +83,8 @@ func lowerMultiVariant(e *syntax.MultiVariantExpr, s schema.Logs, lc lowerCtx) (
 	armCtx := lc
 	for _, v := range variants {
 		armCtx.variantArmsReadLine = armCtx.variantArmsReadLine || readsLogLine(v)
+		sum, ok := v.(*syntax.VectorAggregationExpr)
+		armCtx.variantSplitsSeries = armCtx.variantSplitsSeries || !ok || !mergesSeries(sum)
 	}
 	lowered := make([]chplan.Node, 0, len(variants))
 	for i, v := range variants {

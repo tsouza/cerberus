@@ -636,6 +636,10 @@ func (r pipelineRow) withDetectedLevelAndColumns(identity chplan.Expr, outerByLa
 	args := r.entries(func(l syntheticLabel) chplan.Expr { return r.groupedValue(l.name, r.seriesValue(l)) })
 	mayBeEmpty := r.synthesizesEmpty()
 	for _, col := range topLevelColumnsReferencedBy(outerByLabels, s) {
+		if r.stream.has(col) {
+			// Among the matched labels already.
+			continue
+		}
 		mayBeEmpty = true
 		args = append(args, &chplan.LitString{V: col}, r.groupedValue(col, r.columnValue(col, columnString(col))))
 	}
