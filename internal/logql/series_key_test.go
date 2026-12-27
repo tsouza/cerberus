@@ -47,7 +47,7 @@ func TestSeriesKeyFollowsWhatTheAggregationReads(t *testing.T) {
 		`max(max_over_time` + unwrap + `)`:                                                hash(""),
 		`max by (job) (count_over_time` + traces + `)`:                                    hash("job"),
 		`max by (TraceId) (count_over_time` + traces + `)`:                                hash("TraceId"),
-		`max by (service_name, level) (count_over_time` + traces + `)`:                    hash("service_name,service.name,service/name,detected_level"),
+		`max by (service_name, level) (count_over_time` + traces + `)`:                    hash("service_name,detected_level"),
 		`max(count_over_time({TraceId=~"a.+", service_name="x"}[5m]))`:                    hash(""),
 		`max by (SeverityText) (count_over_time({TraceId=~"a.+"}[5m]))`:                   hash("SeverityText"),
 		`max by (job) (avg_over_time` + unwrap + ` without (msg))`:                        hash("job"),
@@ -126,12 +126,11 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 	for _, p := range w.Input.(*chplan.Project).Projections {
 		columns[p.Alias] = p.Expr
 	}
-	var entries, read []string
+	var entries []string
 	var inspect func(e chplan.Expr)
 	inspect = func(e chplan.Expr) {
 		chplan.InspectExpr(e, func(e chplan.Expr) bool {
-			switch v := e.(type) {
-			case *chplan.FuncCall:
+			if v, ok := e.(*chplan.FuncCall); ok {
 				if v.Fn == chplan.FnIf && strings.Contains(emittedSQL(t, v.Args[0]), "'__error__'") {
 					// A sample with an error is answered under all its labels.
 					inspect(v.Args[2])
@@ -141,11 +140,6 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 					if name := v.Args[i].(*chplan.LitString).V; name == "TraceId" || name == "SpanId" {
 						entries = append(entries, name)
 					}
-				}
-			case *chplan.InList:
-				read = nil
-				for _, key := range v.List {
-					read = append(read, key.(*chplan.LitString).V)
 				}
 			}
 			return true
@@ -166,8 +160,13 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 		if len(w.GroupBy) != 2 || w.GroupBy[1].(*chplan.ColumnRef).Name != resource {
 			t.Errorf("the window groups by %v, want the hash and the grouped labels", w.GroupBy)
 		}
-		inspect(grouped)
-		held = strings.Join(read, ",")
+		var names []string
+		for i, arg := range grouped.(*chplan.FuncCall).Args {
+			if i%2 == 0 {
+				names = append(names, arg.(*chplan.LitString).V)
+			}
+		}
+		held = strings.Join(names, ",")
 		if held == "" {
 			t.Error("the key has a column of grouped labels and none in it")
 		}

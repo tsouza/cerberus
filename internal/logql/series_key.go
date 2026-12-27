@@ -97,9 +97,10 @@ const (
 
 // hashedSeriesKey is the key columns of a window whose reader needs of a series
 // only the labels by groups by, where identity is its canonical labels map: a
-// 128-bit hash of the map, which is far shorter than the map, and the grouped
-// labels as the map has them, when there are any. The hash is as wide as the
-// one ClickHouse's own uniqExact tells strings apart by.
+// 128-bit hash of the map, which is far shorter than the map, and, when there
+// are any, the grouped labels under the names [levelAwareGroupKey] reads them
+// by. The hash is as wide as the one ClickHouse's own uniqExact tells strings
+// apart by.
 func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping, s schema.Logs) []chplan.Projection {
 	hash := func(labels chplan.Expr) chplan.Projection {
 		return chplan.Projection{Expr: fnCall(chplan.FnSipHash128, labels), Alias: seriesHashAlias}
@@ -107,22 +108,12 @@ func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping,
 	if by == nil || len(by.Groups) == 0 {
 		return []chplan.Projection{hash(identity)}
 	}
-	var read []chplan.Expr
-	for _, label := range by.Groups {
-		for _, key := range groupKeySpellings(label) {
-			read = append(read, &chplan.LitString{V: key})
-		}
-	}
 	labels := rows.define(seriesLabelsAlias, identity)
-	grouped := mapFilterExpr(labels, &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: read})
-	return []chplan.Projection{hash(labels), {Expr: grouped, Alias: s.ResourceAttributesColumn}}
-}
-
-// groupKeySpellings is every key [levelAwareGroupKey] reads label from a series
-// identity under.
-func groupKeySpellings(label string) []string {
-	if isDetectedLevelGroupingLabel(label) {
-		return []string{DetectedLevelLabel}
+	named := s
+	named.ResourceAttributesColumn = seriesLabelsAlias
+	var grouped []chplan.Expr
+	for _, label := range by.Groups {
+		grouped = append(grouped, &chplan.LitString{V: groupedName(label)}, levelAwareGroupKey(label, named))
 	}
-	return labelSpellings(label)
+	return []chplan.Projection{hash(labels), {Expr: fnCall(chplan.FnMap, grouped...), Alias: s.ResourceAttributesColumn}}
 }
