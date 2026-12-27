@@ -184,14 +184,14 @@ func trimHistogramRows(lhs, rhs chplan.Node, point chplan.Expr, b *parser.Binary
 		}
 		return trimHistogramProjection(lhs, upper, point, &chplan.ColumnRef{Name: s.MetricNameColumn}, s), nil
 	}
-	histograms, err := trimSampleRows(lhs, mixedDiscriminatorHistogram, append(trimForwarded(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn), trimForwarded(trimHistogramColumns(histogramProjectionSchema(s))...)...), s)
+	histograms, err := trimSampleRows(lhs, mixedDiscriminatorHistogram, append(forwardedColumns(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn), forwardedColumns(trimHistogramColumns(histogramProjectionSchema(s))...)...), s)
 	if err != nil {
 		return nil, err
 	}
 	if liveSampleKind(rhs) == chplan.SampleKindHistogram {
 		return emptyVectorFold(s, ctx)
 	}
-	floats, err := trimSampleRows(rhs, mixedDiscriminatorFloat, trimForwarded(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn, s.ValueColumn), s)
+	floats, err := trimSampleRows(rhs, mixedDiscriminatorFloat, forwardedColumns(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn, s.ValueColumn), s)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ func trimMixedPlan(inner chplan.Node, upper bool, point chplan.Expr, s schema.Me
 		{Expr: requireSampleRole(row, chplan.RoleTimestamp), Alias: s.TimestampColumn},
 		{Expr: requireSampleRole(row, chplan.RoleValue), Alias: s.ValueColumn},
 	}
-	carried = append(carried, trimForwarded(trimHistogramColumns(histogramProjectionSchema(s))...)...)
+	carried = append(carried, forwardedColumns(trimHistogramColumns(histogramProjectionSchema(s))...)...)
 	carried = append(carried, chplan.Projection{Expr: discriminator, Alias: mixedDiscriminatorColumn})
 	return trimStages(histograms, carried, upper, point, s), nil
 }
@@ -319,7 +319,7 @@ func trimHistogramProjection(hp chplan.Node, upper bool, point, nameExpr chplan.
 		cols = append(cols, s.MetricNameColumn)
 		nameExpr = &chplan.ColumnRef{Name: s.MetricNameColumn}
 	}
-	carried := trimForwarded(append(cols, trimHistogramColumns(histSchema)...)...)
+	carried := forwardedColumns(append(cols, trimHistogramColumns(histSchema)...)...)
 	return nativeHistogramProjection(
 		trimStages(hp, carried, upper, point, s),
 		nameExpr,
@@ -398,7 +398,7 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 		for _, c := range carried {
 			names = append(names, c.Alias)
 		}
-		return trimForwarded(append(names, extra...)...)
+		return forwardedColumns(append(names, extra...)...)
 	}
 	base := &chplan.Project{
 		Roles: metricRoles(s),
@@ -430,7 +430,7 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 	var untouched []chplan.Projection
 	for _, c := range carried {
 		if !trimmed[c.Alias] {
-			untouched = append(untouched, trimForwarded(c.Alias)...)
+			untouched = append(untouched, forwardedColumns(c.Alias)...)
 		}
 	}
 	computedRow := &chplan.Project{Roles: metricRoles(s), Input: logs, Projections: append(slices.Clone(untouched), computed...)}
@@ -443,15 +443,6 @@ func trimHistogramColumns(h schema.Metrics) []string {
 		h.CountColumn, h.SumColumn, h.ScaleColumn, h.ZeroThresholdColumn, h.ZeroCountColumn,
 		h.PositiveOffsetColumn, h.PositiveBucketCountsColumn, h.NegativeOffsetColumn, h.NegativeBucketCountsColumn,
 	}
-}
-
-// trimForwarded projects each named column under its own name.
-func trimForwarded(cols ...string) []chplan.Projection {
-	projs := make([]chplan.Projection, 0, len(cols))
-	for _, col := range cols {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: col}, Alias: col})
-	}
-	return projs
 }
 
 // trimHistogramFields renders the five count-bearing fields of a trimmed

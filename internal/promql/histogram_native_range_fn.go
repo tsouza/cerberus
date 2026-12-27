@@ -421,7 +421,6 @@ func lowerExpHistogramSubqueryRangeFnRange(input chplan.Node, shape histogramAgg
 		fold,
 		shape.windowFn,
 		winIn,
-		expHistogramValuedWindowScalars(fold, s),
 		s,
 	)
 	return aggregatedHistogramProjection(perSeries, anchorRef, s)
@@ -541,7 +540,6 @@ func lowerExpHistogramRangeFnRange(shape histogramAggShape, s schema.Metrics, ct
 		fold,
 		shape.windowFn,
 		winIn,
-		expHistogramValuedWindowScalars(fold, s),
 		s,
 	)
 	return aggregatedHistogramProjection(perSeries, anchorRef, s)
@@ -612,7 +610,6 @@ func expHistogramValuedWindowStageBy(input chplan.Node, shape histogramAggShape,
 		fold,
 		shape.windowFn,
 		winIn,
-		expHistogramValuedWindowScalars(fold, s),
 		s,
 	)
 }
@@ -817,11 +814,10 @@ func expHistogramValuedWindowAggs(s schema.Metrics, windowFn string) []chplan.Ag
 	})
 }
 
-// expHistogramValuedWindowScalars is the pair of projections a
-// histogram-VALUED window adds to the reshape and a quantile does not:
-// the window-reduced Count and Sum.
+// expHistogramValuedWindowScalars is the window-reduced Count and Sum
+// [expHistogramWindowReshape] publishes.
 //
-// Both scalars go through the caller's own `fold` — the same one
+// Both scalars go through the reshape's effective `fold` — the same one
 // [expHistogramWindowReshape] applies to the zero bucket and to both
 // signed bucket ladders — because reference treats them exactly like a
 // bucket: `h.Sub(prev)` subtracts Count and Sum, the reset iteration's
