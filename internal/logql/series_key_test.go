@@ -19,13 +19,9 @@ func TestSeriesKeyFollowsWhatTheAggregationReads(t *testing.T) {
 		traces = `({TraceId=~"a.+"} [5m])`
 		unwrap = `({TraceId=~"a.+"} | logfmt | unwrap n [5m])`
 	)
-	type key struct {
-		hashed bool
-		labels string
-	}
-	labels := func(matched string) key { return key{labels: matched} }
-	hash := func(matched string) key { return key{hashed: true, labels: matched} }
-	for query, want := range map[string]key{
+	labels := func(matched string) seriesKey { return seriesKey{labels: matched} }
+	hash := func(matched string) seriesKey { return seriesKey{hashed: true, labels: matched} }
+	for query, want := range map[string]seriesKey{
 		// Series add up, so only a label the sum groups by is of the key.
 		`sum(count_over_time` + traces + `)`:                                    labels(""),
 		`sum(rate` + traces + `)`:                                               labels(""),
@@ -66,30 +62,58 @@ func TestSeriesKeyFollowsWhatTheAggregationReads(t *testing.T) {
 		`count_over_time` + traces:                                                        labels("TraceId"),
 		`sum(count_over_time` + traces + ` * 2)`:                                          labels("TraceId"),
 		`sum(label_replace(count_over_time` + traces + `, "x", "$1", "TraceId", "(.*)"))`: labels("TraceId"),
-
-		// Arms share one row stage, so they keep their series alike.
-		`variants(sum(count_over_time({TraceId=~"a.+"}[5m])), sum(rate({TraceId=~"a.+"}[5m]))) of ({TraceId=~"a.+"}[5m])`: labels(""),
-		`variants(sum(count_over_time({TraceId=~"a.+"}[5m])), max(rate({TraceId=~"a.+"}[5m]))) of ({TraceId=~"a.+"}[5m])`: hash(""),
-		`variants(max(count_over_time({TraceId=~"a.+"}[5m])), sum(rate({TraceId=~"a.+"}[5m]))) of ({TraceId=~"a.+"}[5m])`: hash(""),
 	} {
 		t.Run(query, func(t *testing.T) {
 			t.Parallel()
-			windows := 0
-			chplan.Walk(logPlan(t, query, LowerOpts{}), func(n chplan.Node) bool {
-				if w, ok := n.(*chplan.RangeWindow); ok {
-					windows++
-					hashed, labels := seriesKeyOf(t, w)
-					if got := (key{hashed, labels}); got != want {
-						t.Errorf("the series key is %+v, want %+v", got, want)
-					}
-				}
-				return true
-			})
-			if windows == 0 {
-				t.Error("the plan has no range window")
+			if got := seriesKeysOf(t, query); !slices.Equal(got, []seriesKey{want}) {
+				t.Errorf("the series key is %+v, want %+v", got, want)
 			}
 		})
 	}
+}
+
+// TestVariantArmsKeepTheirSeriesAlike pins that a sum beside another vector
+// aggregation of `variants(...)` keeps its series as that one does, so that the
+// two share one window, and that a sum beside a range aggregation, which it
+// shares none with, merges them.
+func TestVariantArmsKeepTheirSeriesAlike(t *testing.T) {
+	t.Parallel()
+	const count, bytes = `count_over_time({TraceId=~"a.+"}[5m])`, `bytes_over_time({TraceId=~"a.+"}[5m])`
+	const unwrap = `({TraceId=~"a.+"} | logfmt | unwrap n [5m])`
+	merged, split, whole := seriesKey{}, seriesKey{hashed: true}, seriesKey{labels: "TraceId"}
+	for arms, want := range map[string][]seriesKey{
+		`sum(` + count + `), sum(` + bytes + `)`:                             {merged},
+		`sum(sum_over_time` + unwrap + `), sum(avg_over_time` + unwrap + `)`: {split},
+		`sum(avg_over_time` + unwrap + `), sum(sum_over_time` + unwrap + `)`: {split},
+		`sum(` + count + `), ` + count:                                       {merged, whole},
+	} {
+		t.Run(arms, func(t *testing.T) {
+			t.Parallel()
+			if got := seriesKeysOf(t, `variants(`+arms+`) of ({TraceId=~"a.+"}[5m])`); !slices.Equal(got, want) {
+				t.Errorf("the series keys are %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// seriesKey is what a range aggregation keeps a series under ([seriesKeyOf]).
+type seriesKey struct {
+	hashed bool
+	labels string
+}
+
+// seriesKeysOf is the key of each range window of query's plan.
+func seriesKeysOf(t *testing.T, query string) []seriesKey {
+	t.Helper()
+	var out []seriesKey
+	chplan.Walk(logPlan(t, query, LowerOpts{}), func(n chplan.Node) bool {
+		if w, ok := n.(*chplan.RangeWindow); ok {
+			hashed, held := seriesKeyOf(t, w)
+			out = append(out, seriesKey{hashed, held})
+		}
+		return true
+	})
+	return out
 }
 
 // seriesKeyOf is whether w keys its series on a hash of their labels, and the
@@ -144,6 +168,9 @@ func seriesKeyOf(t *testing.T, w *chplan.RangeWindow) (hashed bool, held string)
 		}
 		inspect(grouped)
 		held = strings.Join(read, ",")
+		if held == "" {
+			t.Error("the key has a column of grouped labels and none in it")
+		}
 	}
 	chplan.Walk(w.Input, func(n chplan.Node) bool {
 		if p, ok := n.(*chplan.Project); ok {

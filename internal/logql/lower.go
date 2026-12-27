@@ -70,7 +70,7 @@ type lowerCtx struct {
 
 	// groupsSamples marks OuterByLabels as the labels the reference groups
 	// the samples of the enclosed range aggregation by where it extracts them
-	// ([groupsAtExtraction]), which [groupedLabel] tells apart from grouping
+	// ([mergesSeries]), which [groupedLabel] tells apart from grouping
 	// the series the range aggregation answers.
 	groupsSamples bool
 
@@ -80,7 +80,7 @@ type lowerCtx struct {
 	enclosing *syntax.VectorAggregationExpr
 
 	// variantSplitsSeries marks the lowering of an arm of `variants(...) of
-	// (...)` beside an arm that needs every series. The arm keeps every series
+	// (...)` beside a vector aggregation that needs every series. The arm keeps every series
 	// too, even where enclosing merges them, so that the two can share one row
 	// stage ([fuseVariantArms]).
 	variantSplitsSeries bool
@@ -169,23 +169,14 @@ type lowerCtx struct {
 // recursing into e's inner expression so the inner identity can surface any
 // top-level OTel-CH columns the by-clause references.
 func (c lowerCtx) withOuterGrouping(e *syntax.VectorAggregationExpr) lowerCtx {
-	c.groupsSamples, c.enclosing = false, nil
+	c.groupsSamples = false
 	if _, ok := e.Left.(*syntax.RangeAggregationExpr); ok {
 		c.enclosing = e
 	}
 	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		c.OuterByLabels, c.groupsSamples = e.Grouping.Groups, groupsAtExtraction(e)
+		c.OuterByLabels, c.groupsSamples = e.Grouping.Groups, mergesSeries(e)
 	}
 	return c
-}
-
-// groupsAtExtraction reports whether the reference pushes e's grouping down
-// into the sample extractor of the range aggregation e aggregates: a `sum` of
-// one that adds up over its series and has no grouping of its own
-// (pkg/logql/syntax/ast.go::canInjectVectorGrouping).
-func groupsAtExtraction(e *syntax.VectorAggregationExpr) bool {
-	inner, ok := e.Left.(*syntax.RangeAggregationExpr)
-	return ok && inner.Grouping == nil && mergesSeries(e)
 }
 
 // hasTimeWindow reports whether the context carries a non-degenerate

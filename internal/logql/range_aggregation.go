@@ -88,6 +88,15 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
+	// The stages apply to the synthesized `detected_level` too, which
+	// reference Loki carries as ordinary structured metadata and cerberus
+	// splices in below — after the mapFilter over the stream labels has run,
+	// so their effect on it rides on the VALUE instead (issue #1607, see
+	// [syntheticLabel]). The value is a column of the row stage; several
+	// positions below read it at once (the two arms of the error bypass, one
+	// entry per `by (...)` label).
+	prow = prow.withLevelColumn(rows)
+
 	// Default identity: the raw ResourceAttributes column, augmented
 	// below with any label the selector matched through a top-level column
 	// ([selectorMatchedLabels]) and with the synthesized `detected_level` label so each distinct
@@ -115,16 +124,6 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		// would get a split matrix Loki merges (issue #1491).
 		identityBase = narrowIdentityByProjection(identityBase, e.Left.Left)
 	}
-
-	// The stages apply to the synthesized `detected_level` too, which
-	// reference Loki carries as ordinary structured metadata and cerberus
-	// splices in below — after the mapFilter above has already run, so
-	// their effect on it rides on the VALUE instead (issue #1607, see
-	// [syntheticLabel]). The value is a column of the row stage; several
-	// positions below read it at once (the two arms of the error bypass, one
-	// entry per `by (...)` label).
-	prow = prow.withLevelColumn(rows)
-	series.synthetic.level = prow.synthetic.level
 
 	// The grouping key is computed AGAINST identityBase — the full
 	// series identity (parser-merged labels minus the unwrap target
@@ -158,16 +157,20 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	if unwrapHasErrorMarks {
 		identityExpr = errorBypassIdentityExpr(prow, identityExpr)
 	}
-	key := []chplan.Projection{{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn}}
+	identityExpr = canonicalIdentityExpr(identityExpr)
+	const columnsBesideKey = 2
+	projections := make([]chplan.Projection, 0, 1+columnsBesideKey)
 	if lc.readsOnlyGroups() && series.matchesManyValues() {
-		key = hashedSeriesKey(rows, key[0].Expr, lc.enclosing.Grouping, s)
+		projections = append(projections, hashedSeriesKey(rows, identityExpr, lc.enclosing.Grouping, s)...)
+	} else {
+		projections = append(projections, chplan.Projection{Expr: identityExpr, Alias: s.ResourceAttributesColumn})
 	}
-	windowKey := make([]chplan.Expr, len(key))
-	for i, k := range key {
-		windowKey[i] = &chplan.ColumnRef{Name: k.Alias}
+	windowKey := make([]chplan.Expr, len(projections))
+	for i, key := range projections {
+		windowKey[i] = &chplan.ColumnRef{Name: key.Alias}
 	}
-	projections := append(
-		key,
+	projections = append(
+		projections,
 		chplan.Projection{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}},
 		chplan.Projection{Expr: value, Alias: rangeAggSynthValueColumn},
 	)

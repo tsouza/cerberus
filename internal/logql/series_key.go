@@ -27,6 +27,11 @@ import (
 // the same whether that keeps two series apart or merges them: a `sum` of a
 // function that adds up over its samples. Every other pair needs each series:
 // a `max` or an `avg` of counts, a `count` of series, a `sum` of averages.
+//
+// These are the aggregations whose grouping the reference pushes down into the
+// sample extractor (pkg/logql/syntax/ast.go::canInjectVectorGrouping), which
+// itself adds the samples up with the series merged. Such a range aggregation
+// has no grouping of its own: neither parser accepts one.
 func mergesSeries(e *syntax.VectorAggregationExpr) bool {
 	inner, ok := e.Left.(*syntax.RangeAggregationExpr)
 	if !ok || e.Operation != syntax.OpTypeSum {
@@ -104,7 +109,7 @@ func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping,
 	}
 	var read []chplan.Expr
 	for _, label := range by.Groups {
-		for _, key := range groupKeySpellings(label, s) {
+		for _, key := range groupKeySpellings(label) {
 			read = append(read, &chplan.LitString{V: key})
 		}
 	}
@@ -115,12 +120,9 @@ func hashedSeriesKey(rows *rowLayers, identity chplan.Expr, by *syntax.Grouping,
 
 // groupKeySpellings is every key [levelAwareGroupKey] reads label from a series
 // identity under.
-func groupKeySpellings(label string, s schema.Logs) []string {
+func groupKeySpellings(label string) []string {
 	if isDetectedLevelGroupingLabel(label) {
 		return []string{DetectedLevelLabel}
-	}
-	if col, ok := topLevelLogColumnFor(label, s); ok {
-		return []string{col}
 	}
 	return labelSpellings(label)
 }
