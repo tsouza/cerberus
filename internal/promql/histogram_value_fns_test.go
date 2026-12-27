@@ -12,7 +12,9 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/promql"
+	"github.com/tsouza/cerberus/internal/promql/promparse"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -180,6 +182,51 @@ func assertFractionStage(t *testing.T, s schema.Metrics, node chplan.Node) chpla
 		t.Fatalf("fraction window starts = %T, want *chplan.Project", row.Input)
 	}
 	return starts.Input
+}
+
+// TestLower_HistogramFractionRange_ComputedBoundWrittenOnce checks that a range
+// histogram_fraction writes each bound a step computes into the statement once,
+// however many times the fraction reads it: ClickHouse analyses an expression
+// at every place it is written.
+func TestLower_HistogramFractionRange_ComputedBoundWrittenOnce(t *testing.T) {
+	const lowerMetric, upperMetric = "lower_bound", "upper_bound"
+	query := fmt.Sprintf(`histogram_fraction(scalar(%s), scalar(%s), request_size_exp_hist)`, lowerMetric, upperMetric)
+	end := time.Unix(1_700_000_000, 0).UTC()
+	for _, metric := range []string{lowerMetric, upperMetric} {
+		// One read of a bound names its metric as often as the same scalar()
+		// does on its own.
+		got, want := metricArgsOf(t, query, metric, end), metricArgsOf(t, fmt.Sprintf(`scalar(%s)`, metric), metric, end)
+		if got != want {
+			t.Errorf("the statement names %s %d times; one read of the bound names it %d times", metric, got, want)
+		}
+	}
+}
+
+// metricArgsOf counts the arguments of query's range statement equal to metric.
+func metricArgsOf(t *testing.T, query, metric string, end time.Time) int {
+	t.Helper()
+	expr, err := promparse.New().ParseExpr(query)
+	if err != nil {
+		t.Fatalf("ParseExpr(%q): %v", query, err)
+	}
+	plan, err := promql.LowerAtRange(context.Background(), expr, schema.DefaultOTelMetrics(), end.Add(-time.Hour), end, time.Minute)
+	if err != nil {
+		t.Fatalf("LowerAtRange(%q): %v", query, err)
+	}
+	_, args, err := chsql.Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Emit(%q): %v", query, err)
+	}
+	count := 0
+	for _, arg := range args {
+		if arg == any(metric) {
+			count++
+		}
+	}
+	if count == 0 {
+		t.Fatalf("%s names no %s", query, metric)
+	}
+	return count
 }
 
 // assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly
