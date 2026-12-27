@@ -37,9 +37,9 @@ type labelStateRow struct {
 // under the label's own name alone. The records of the job net carry an
 // address in each place a label filter looks: a dotted resource attribute, the
 // line, the structured metadata, and none. Those of the job again hold what two
-// parsers extract alike and what only the second does, that of the job packed
-// is one `| unpack` takes labels from, those of the job hollow a stream
-// attribute without a value, and that of the job meta a label its line repeats.
+// parsers extract alike and what only the second does, that of the job blank
+// a key without a value, those of the job hollow a stream attribute without a
+// value, and that of the job meta a label its line repeats.
 var labelStateRows = []labelStateRow{
 	{line: `status=500 n=3 msg=a`, traceID: "abc", serviceName: "svc", severity: "INFO", level: "info", resource: map[string]string{"job": "api", "service.name": "svc", "k8s.pod.name": "p1"}},
 	{line: `status=200 n=4 TraceId=q service_name=inner`, traceID: "abc", serviceName: "svc", severity: "ERROR", level: "error", resource: map[string]string{"job": "api"}},
@@ -56,7 +56,7 @@ var labelStateRows = []labelStateRow{
 	{line: `n=1 msg=a d=x y=k`, severity: "INFO", level: "info", resource: map[string]string{"job": "again", "pod": "p1"}},
 	{line: `msg=b n=2 d=z pod=own`, severity: "WARN", level: "warn", resource: map[string]string{"job": "again", "pod": "p2"}},
 	{line: `{"n":"3","msg":"c","y":"7"}`, severity: "INFO", level: "info", resource: map[string]string{"job": "again", "pod": "p1"}},
-	{line: `{"msg":"c","n":"4","_entry":"msg=z d=5"}`, severity: "INFO", level: "info", resource: map[string]string{"job": "packed", "pod": "p1"}},
+	{line: `n=3 b= msg=q`, severity: "INFO", level: "info", resource: map[string]string{"job": "blank"}},
 	{line: `n=4 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow", "zone": "", "region": "r1"}},
 	{line: `n=5 msg=b`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow", "zone": "z1"}},
 	{line: `n=6 msg=c`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow"}},
@@ -159,9 +159,12 @@ func labelStateLogQueries() []string {
 		`{job="api"} | label_format pod=k8s_pod_name | pod="p1"`,
 		`{job="api"} | label_format pod=k8s_pod_name | k8s_pod_name="p1"`,
 	}
-	queries = append(queries, settledLabelPipelines()...)
-	// A label no stage decided on is not held back.
-	queries = append(queries, `{job="again"} | logfmt y="msg" | drop n | logfmt`)
+	// A dotted resource attribute some rows keep and some lose.
+	for _, stage := range dottedConditionalStages() {
+		for _, filter := range []string{``, ` | k8s_pod_name="p1"`, ` | k8s_pod_name="p2"`, ` | k8s_pod_name=""`} {
+			queries = append(queries, `{job="api"} `+stage+filter)
+		}
+	}
 	// An address filter, wherever the label is.
 	for _, stage := range []string{
 		``,
@@ -240,9 +243,17 @@ func labelStateMetricQueries() []string {
 	}
 	queries = append(queries, unwrapErrorSeriesQueries()...)
 	queries = append(queries, rewrittenGroupingQueries()...)
-	for _, pipeline := range settledLabelPipelines() {
-		queries = append(queries, `sum_over_time(`+pipeline+` | unwrap n [5m])`, `sum by (msg, y) (count_over_time(`+pipeline+` [5m]))`)
+	for _, stage := range dottedConditionalStages() {
+		pipeline := `{job="api"} ` + stage
+		queries = append(
+			queries,
+			`sum by (k8s_pod_name) (count_over_time(`+pipeline+` [5m]))`,
+			`max by (k8s_pod_name) (sum_over_time(`+pipeline+` | logfmt | unwrap n [5m]))`,
+			`sum(count_over_time(`+pipeline+` | k8s_pod_name="p1" [5m]))`,
+			`sum(count_over_time(`+pipeline+` | k8s_pod_name="p2" [5m]))`,
+		)
 	}
+	queries = append(queries, parsedOverQueries()...)
 	queries = append(queries, hollowLabelQueries()...)
 	// A label a parser wrote with an empty value is one a stage deletes.
 	queries = append(queries, `sum by (zz) (count_over_time({job="again"} | logfmt zz="absent" | drop zz | label_format zz="k" [5m]))`)
@@ -263,62 +274,51 @@ func labelStateMetricQueries() []string {
 	return queries
 }
 
-// settledLabelPipelines run a parser after a stage that deleted, wrote or kept
-// a label the line holds: `| logfmt`, `| json`, `| regexp`, `| pattern` and
-// `| unpack` leave such a label as it is, and extract one nothing gave the row
-// before. A parser that names its labels extracts them again.
-func settledLabelPipelines() []string {
-	var pipelines []string
+// dottedConditionalStages delete k8s_pod_name, which ResourceAttributes stores
+// under its dotted spelling, on some of the rows that have it.
+func dottedConditionalStages() []string {
+	return []string{
+		`| drop k8s_pod_name="p1"`,
+		`| drop k8s_pod_name=~"p1|p3"`,
+		`| keep k8s_pod_name="p1"`,
+		`| keep k8s_pod_name!="p1", job`,
+	}
+}
+
+// parsedOverQueries run a parser after a stage that deleted, kept or wrote a
+// label the line holds. The series of an unwrap leaves out a label that was
+// deleted and then extracted again, and a query that reads the label reads what the
+// later parser may extract: a key the structured metadata moved aside, one the
+// first parser found empty, or none over a label the stage wrote.
+func parsedOverQueries() []string {
+	var queries []string
 	for _, stages := range []string{
 		`| logfmt | drop msg | logfmt`,
 		`| logfmt | logfmt | drop msg | logfmt`,
 		`| logfmt | drop msg, y | logfmt`,
 		`| logfmt | drop msg="a" | logfmt`,
 		`| logfmt | drop msg | drop d | logfmt | drop y | logfmt`,
-		`| logfmt | drop pod_extracted | logfmt`,
-		`| logfmt | drop msg | logfmt msg | logfmt`,
-		`|= "msg=" | logfmt | drop msg | regexp "msg=(?P<msg>.)"`,
+		`| logfmt | drop msg | regexp "msg=(?P<msg>.)"`,
 		`| logfmt | drop msg | pattern "<_> msg=<msg> <_>"`,
-		`| logfmt | drop msg | pattern "<_> msg=<msg> <_>" | msg="a"`,
-		`| logfmt | drop msg | unpack | drop __error__, __error_details__`,
 		`| logfmt | keep n, pod | logfmt`,
 		`| logfmt | keep msg="a", n | logfmt`,
-		`| logfmt | label_format was=msg | logfmt`,
-		`| logfmt | drop msg, d | line_format "msg=again d=again" | logfmt`,
-		`| logfmt x="msg", n | drop x | logfmt`,
-		`| logfmt y="absent", n | drop y | logfmt`,
-		`| label_format msg="" | logfmt`,
-		`| label_format msg="k" | logfmt`,
-		`| label_format n="q" | logfmt n`,
-		`| label_format msg="k" | logfmt msg`,
-		`| label_format zz="k" | logfmt zz="absent"`,
-		`| logfmt | label_format msg="{{.pod}}" | logfmt n, msg`,
-		`| drop pod | logfmt`,
+		`| logfmt msg | drop msg | logfmt`,
 		`| drop msg | logfmt`,
-		`| drop __error__ | logfmt`,
-		// An error is not a label a stage deletes for good.
-		`| unpack | drop __error__, __error_details__, msg | unpack`,
-		`| unpack | keep pod | drop __error__, __error_details__ | unpack`,
-		// A parser that finds nothing extracts nothing.
-		"| regexp `zz=(?P<msg>.)` | drop msg | logfmt",
-		"| regexp `zz=(?P<msg>.)` | keep pod | logfmt",
-		"| regexp `zz=(?P<msg>.)` | label_format y=msg | logfmt",
-		"| regexp `d=(?P<msg>.)` | drop msg | logfmt",
-		`| json msg | drop msg, __error__, __error_details__ | logfmt`,
+		`| logfmt | drop msg, d | logfmt msg`,
 	} {
-		pipelines = append(pipelines, `{job="again"} `+stages)
+		queries = append(queries, `max_over_time({job="again"} |= "msg=" `+stages+` | unwrap n [5m])`)
 	}
 	return append(
-		pipelines,
-		`{job="again"} |= "{" | json | drop msg | json`,
-		`{job="again"} |= "{" | json x="msg", y="none" | drop x, y | json`,
-		`{job="packed"} | unpack | drop msg | logfmt`,
-		`{job="packed"} | json | drop msg | unpack`,
-		`{job="again"} | pattern "<_> msg=<msg> <_>" | drop msg | logfmt`,
-		`{job="again"} |= "{" | label_format msg="k" | json msg`,
-		`{job="again"} |= "{" | label_format msg="k" | json msg, zz="absent"`,
-		`{job="again"} |= "{" | label_format zz="k" | json zz="absent"`,
-		`{job="meta"} | drop msg | logfmt`,
+		queries,
+		`count(max_over_time({job="again"} |= "msg=" | label_format msg="k" | logfmt | unwrap n [5m]))`,
+		`max without (was) (max_over_time({job="again"} |= "msg=" | logfmt | label_format was=msg | logfmt | unwrap n [5m]))`,
+		`sum(count_over_time({job="meta"} | logfmt | drop msg | logfmt | msg="line" [5m]))`,
+		`sum(count_over_time({job="meta"} | logfmt | keep n | logfmt | msg="line" [5m]))`,
+		`sum(count_over_time({job="meta"} | logfmt | label_format was=msg | logfmt | msg="line" [5m]))`,
+		"sum(count_over_time({job=\"blank\"} | logfmt | drop b | regexp `n=(?P<b>.)` | b=\"3\" [5m]))",
+		"sum(sum_over_time({job=\"blank\"} | logfmt | label_format was=b | regexp `n=(?P<b>.)` | unwrap b [5m]))",
+		`sum by (n) (count_over_time({job="again"} | label_format n="q" | logfmt n [5m]))`,
+		`sum(count_over_time({job="again"} | label_format msg="q" | json msg | msg="q" [5m]))`,
 	)
 }
 

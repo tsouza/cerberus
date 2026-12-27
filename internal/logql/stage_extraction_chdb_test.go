@@ -223,7 +223,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonExpressionMergeLabels",
 		query: `| json uid="user.id", ab="a.b"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs, nil)
+			return jsonExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(jsonExpressionMisses),
@@ -245,7 +245,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtExpressionMergeLabels",
 		query: `| logfmt lvl="level", dup="dup"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs, nil)
+			return logfmtExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":      stageLabels(logfmtExpressionMisses),
