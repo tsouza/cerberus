@@ -77,7 +77,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	// the "duplicate named capture" error on the second empty name.
 	pattern := `(\d+)-(\d+) (?P<name>\w+)`
 
-	expr, err := regexpMergeLabels(labelsBefore{labels: nil, stream: storedStreamLabels(s)}, &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
+	expr, err := regexpMergeLabels(nil, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
 	if err != nil {
 		t.Fatalf("regexpMergeLabels(%q) returned error: %v — unnamed subexps leaked into the duplicate-check map", pattern, err)
 	}
@@ -112,7 +112,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	}
 
 	// First arg is the destination key. Each capture name goes through
-	// the stream-label collision rename (see parsedFieldLabels), so the
+	// the stream-label collision rename (see mergeParsedFields), so the
 	// key is an `if(mapContains(<stream>, '<name>'), '<name>_extracted',
 	// '<name>')` call rather than a bare literal. Args[2] is the
 	// no-collision branch — the capture name itself. Confirm it's the

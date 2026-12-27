@@ -73,7 +73,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	if lc.variantRange {
 		grouped = nil
 	}
-	rows, prow, err := lowerLogRange(e.Left, s, innerLc, columns, grouped, requiredLabels(e, lc))
+	rows, prow, err := lowerLogRange(e.Left, s, innerLc, columns, grouped)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +317,7 @@ func canonicalIdentityExpr(identity chplan.Expr) chplan.Expr {
 // row presence, so the labels/marks outputs are deliberately unused.
 func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
-	rows, prow, err := lowerLogRange(e.Left, s, innerLc, nil, nil, requiredLabels(e, lc))
+	rows, prow, err := lowerLogRange(e.Left, s, innerLc, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -400,8 +400,8 @@ func absentSynthLabels(sel syntax.LogSelectorExpr) []chplan.SynthLabel {
 // label filters do. byLabels are the labels the aggregation, or the one
 // around it, groups by; the row carries the top-level columns among them
 // ([syntheticLabels]). groupedBy are those of them the samples themselves are
-// grouped by ([groupedLabel]), and required the [requiredLabels].
-func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels, groupedBy, required []string) (rows *rowLayers, row pipelineRow, err error) {
+// grouped by ([groupedLabel]).
+func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels, groupedBy []string) (rows *rowLayers, row pipelineRow, err error) {
 	var stream *syntax.MatchersExpr
 	var pipeline *syntax.PipelineExpr
 	switch left := lr.Left.(type) {
@@ -442,7 +442,7 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx, byLabels
 		case lineFilterFollowsLevelFilter(pipeline):
 			row.levelFiltersReadSource = true
 		}
-		row.grouped, row.required = newGroupedLabels(groupedBy), required
+		row.grouped = newGroupedLabels(groupedBy)
 		if row, err = lowerPipelineStages(pipeline, row, lc, rows); err != nil {
 			return nil, pipelineRow{}, err
 		}

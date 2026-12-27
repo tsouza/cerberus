@@ -57,13 +57,6 @@ type pipelineRow struct {
 	captures *patternCaptures
 	// grouped are the labels the samples of the row are grouped by.
 	grouped []groupedLabel
-	// required are the [requiredLabels] of the samples the row is for.
-	required []string
-	// written is set once a stage can have written a label to the labels map.
-	written bool
-	// deletedFrom are the labels maps, one per stage that can have deleted a
-	// written label, as they were before it.
-	deletedFrom []chplan.Expr
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -237,18 +230,6 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 	return false
 }
 
-// changesLabels reports whether stage can write labels to the labels map, and
-// whether it can delete some from it.
-func changesLabels(stage syntax.StageExpr) (writes, deletes bool) {
-	switch st := stage.(type) {
-	case *syntax.DropLabelsExpr, *syntax.KeepLabelsExpr:
-		return false, true
-	case *syntax.LabelFmtExpr:
-		return true, slices.ContainsFunc(st.Formats, func(f syntax.LabelFmt) bool { return f.Rename })
-	}
-	return parsesLine(stage), false
-}
-
 // lowerPipelineStages lowers e's stages onto rows, which already holds
 // the stream selector, from row, the row before the first stage, and
 // returns the row the last stage leaves. Each
@@ -266,7 +247,7 @@ func changesLabels(stage syntax.StageExpr) (writes, deletes bool) {
 // contract is "parsed labels appended; on conflict the stream label wins
 // and parsed gets `_extracted` suffix". Cerberus enforces that for every
 // parser family: [LogfmtParsedLabels] wraps a query-time-unknown key set
-// in a `mapApply` rename, and [parsedFieldLabels] wraps each
+// in a `mapApply` rename, and [mergeParsedFields] wraps each
 // statically-known destination identifier in a per-key `if(...)`.
 func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	for i, stage := range reorderLineFilters(e.MultiStages) {
@@ -281,11 +262,6 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 		// The predicate reads the row as it stood before this stage, so
 		// it lands below the layers that define the stage's own values.
 		rows.filter(out.pred)
-		writes, deletes := changesLabels(stage)
-		if deletes && row.written {
-			row.deletedFrom = append(slices.Clip(row.deletedFrom), row.labels)
-		}
-		row.written = row.written || writes
 		if out.labels != nil {
 			row.labels = rows.defineWide(pipelineLabelsAlias(i), out.labels)
 			row.captures = out.captures
@@ -430,15 +406,14 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		case syntax.OpParserTypeUnpack:
 			// The labels are read from the packed payload, before the
 			// stage replaces the line with its `_entry` member.
-			before := row.before()
 			return stageResult{
-				labels: before.unlessComplete(before.labels, unpackMergeLabels(before, row.line)),
-				line:   before.unlessComplete(row.line, unpackLineExpr(row.line)),
+				labels: unpackMergeLabels(row.labels, row.stream, row.line),
+				line:   unpackLineExpr(row.line),
 			}, nil
 		case syntax.OpParserTypeJSON:
-			return stageResult{labels: jsonBareMergeLabels(row.before(), row.line)}, nil
+			return stageResult{labels: jsonBareMergeLabels(row.labels, row.stream, row.line)}, nil
 		case syntax.OpParserTypeRegexp:
-			merged, err := regexpMergeLabels(row.before(), row.line, st.Param)
+			merged, err := regexpMergeLabels(row.labels, row.stream, row.line, st.Param)
 			return stageResult{labels: merged}, err
 		}
 		return stageResult{}, fmt.Errorf("logql: parser stage `| %s` is not yet supported", st.Op)
@@ -449,18 +424,18 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		// and always drops bare keys (no KeepEmpty equivalent), which
 		// matches Loki's non-strict default semantics for the common
 		// case.
-		return stageResult{labels: logfmtMergeLabels(row.before(), row.line)}, nil
+		return stageResult{labels: logfmtMergeLabels(row.labels, row.stream, row.line)}, nil
 	case *syntax.JSONExpressionParserExpr:
 		// Typed `| json foo="response.code", bar="status"` — maps
 		// caller-chosen local names to specific JSON paths. Resulting
 		// labels expose only the named fields (no implicit merge of all
 		// top-level keys).
-		merged, err := jsonExpressionMergeLabels(row.before(), row.line, st.Expressions)
+		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	case *syntax.LogfmtExpressionParserExpr:
 		// Typed `| logfmt foo="bar", baz="qux"` — maps caller-chosen
 		// local names to specific logfmt keys.
-		merged, err := logfmtExpressionMergeLabels(row.before(), row.line, st.Expressions)
+		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	}
 	return stageResult{}, fmt.Errorf("logql: parser stage %T is not yet supported", stage)
@@ -890,7 +865,7 @@ func filterLabels(row pipelineRow, lf syntax.LabelFilterer) chplan.Expr {
 		inPrev := fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(prev), &chplan.LitString{V: n})
 		entry := fnCall(chplan.FnMultiIf,
 			inPrev, fnCall(chplan.FnMap, &chplan.LitString{V: n}, &chplan.MapAccess{Map: chplan.CloneExpr(prev), Key: &chplan.LitString{V: n}}),
-			&chplan.Binary{Op: chplan.OpAnd, Left: notExpr(orExpr(row.before().deleted(&chplan.LitString{V: n}), patternNameCollides(row, n))), Right: fnCall(chplan.FnIsNotNull, chplan.CloneExpr(value))},
+			&chplan.Binary{Op: chplan.OpAnd, Left: notExpr(patternNameCollides(row, n)), Right: fnCall(chplan.FnIsNotNull, chplan.CloneExpr(value))},
 			fnCall(chplan.FnMap, &chplan.LitString{V: n}, fnCall(chplan.FnAssumeNotNull, chplan.CloneExpr(value))),
 			emptyLabelMap())
 		entries = append(entries, presenceFromKeys(entry, logMapColumns(row.s)))
@@ -956,5 +931,5 @@ func patternLabels(row pipelineRow, names []string, values []chplan.Expr) chplan
 	// records every parsed label as extracted and skips it here. A stream
 	// label of the name cannot be in the way — the capture moved to
 	// `<name>_extracted` — so the labels map wins every collision.
-	return fnCall(chplan.FnMapUpdate, row.before().withoutDeleted(captured), chplan.CloneExpr(row.labels))
+	return fnCall(chplan.FnMapUpdate, captured, chplan.CloneExpr(row.labels))
 }
