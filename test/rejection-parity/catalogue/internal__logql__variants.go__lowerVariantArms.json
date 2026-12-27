@@ -1,0 +1,33 @@
+{
+  "entries": [
+    {
+      "head": "logql",
+      "site": "internal/logql/variants.go:lowerVariantArms#b3f11e2a",
+      "message": "logql: variant %d is not an Expr (%T)",
+      "class": "",
+      "evidence": {
+        "guard": [
+          "if !ok"
+        ],
+        "callers": [
+          "lowerMultiVariant"
+        ]
+      }
+    },
+    {
+      "head": "logql",
+      "site": "internal/logql/variants.go:lowerVariantArms#c6a4748a",
+      "message": "logql: variant %d: %w",
+      "class": "",
+      "evidence": {
+        "guard": [
+          "past returning if !ok",
+          "if err != nil"
+        ],
+        "callers": [
+          "lowerMultiVariant"
+        ]
+      }
+    }
+  ]
+}
