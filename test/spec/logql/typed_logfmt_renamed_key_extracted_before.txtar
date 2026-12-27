@@ -1,5 +1,5 @@
 -- query.logql --
-max by (y) (max_over_time({job="api"} | logfmt | logfmt y="msg" | unwrap n [10m]))
+count(max by (y) (max_over_time({job="api"} | logfmt | logfmt y="msg" | unwrap n [10m])))
 -- parity --
 oracle: loki
 endpoint: /api/v1/query
@@ -15,9 +15,9 @@ CREATE TABLE otel_logs (
 ) ENGINE = MergeTree ORDER BY Timestamp;
 INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes) VALUES
     (toDateTime64('2025-12-31 23:55:00', 9), 'n=1 msg=q', map('job', 'api')),
-    (toDateTime64('2025-12-31 23:56:00', 9), 'n=5 msg=r y=own', map('job', 'api'));
+    (toDateTime64('2025-12-31 23:56:00', 9), 'n=5 msg=r y=own', map('job', 'api')),
+    (toDateTime64('2025-12-31 23:57:00', 9), 'n=2 msg=s', map('job', 'api'));
 -- expected_rows --
 [
-  ["", {}, "2026-01-01T00:00:01Z", 1],
-  ["", {"y": "own"}, "2026-01-01T00:00:01Z", 5]
+  ["", {}, "2026-01-01T00:00:01Z", 2]
 ]

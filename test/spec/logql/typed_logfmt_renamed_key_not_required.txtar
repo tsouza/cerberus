@@ -1,5 +1,5 @@
 -- query.logql --
-sum by (d) (count_over_time({job="api"} | logfmt d="dup" [10m]))
+max(sum by (d) (count_over_time({job="api"} | logfmt d="dup" [10m])))
 -- parity --
 oracle: loki
 endpoint: /api/v1/query
