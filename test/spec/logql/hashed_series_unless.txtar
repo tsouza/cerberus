@@ -19,11 +19,11 @@ CREATE TABLE otel_logs (
     LogAttributes Map(String, String)
 ) ENGINE = Memory;
 INSERT INTO otel_logs (Timestamp, Body, ServiceName, ResourceAttributes) VALUES
-    (toDateTime64('2025-12-31 23:56:00', 9), 'd=3s', 'api', map('job', 'j1', 'pod', 'p1')),
-    (toDateTime64('2025-12-31 23:57:00', 9), 'd=5s', 'api', map('job', 'j1', 'pod', 'p1')),
-    (toDateTime64('2025-12-31 23:58:00', 9), 'd=1s', 'api', map('job', 'j1', 'pod', 'p2')),
-    (toDateTime64('2025-12-31 23:58:00', 9), 'd=2ms', 'db', map('job', 'j2', 'pod', 'p1')),
-    (toDateTime64('2025-12-31 23:59:00', 9), 'd=7s', 'db', map('job', 'j2', 'pod', 'p3'));
+    (toDateTime64('2025-12-31 23:56:00', 9), 'd=3s', 'api', map('service_name', 'api', 'job', 'j1', 'pod', 'p1')),
+    (toDateTime64('2025-12-31 23:57:00', 9), 'd=5s', 'api', map('service_name', 'api', 'job', 'j1', 'pod', 'p1')),
+    (toDateTime64('2025-12-31 23:58:00', 9), 'd=1s', 'api', map('service_name', 'api', 'job', 'j1', 'pod', 'p2')),
+    (toDateTime64('2025-12-31 23:58:00', 9), 'd=2ms', 'db', map('service_name', 'db', 'job', 'j2', 'pod', 'p1')),
+    (toDateTime64('2025-12-31 23:59:00', 9), 'd=7s', 'db', map('service_name', 'db', 'job', 'j2', 'pod', 'p3'));
 -- expected_rows --
 [
   ["", {"job": "j1", "pod": "p1", "service_name": "api"}, "2026-01-01T00:00:01Z", 5],
