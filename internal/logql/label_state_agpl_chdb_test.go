@@ -36,7 +36,10 @@ type labelStateRow struct {
 // column alone, in the column and under the dotted resource attribute, and
 // under the label's own name alone. The records of the job net carry an
 // address in each place a label filter looks: a dotted resource attribute, the
-// line, the structured metadata, and none.
+// line, the structured metadata, and none. Those of the job again hold what two
+// parsers extract alike and what only the second does, those of the job hollow
+// a stream attribute without a value, and that of the job meta a label its line
+// repeats.
 var labelStateRows = []labelStateRow{
 	{line: `status=500 n=3 msg=a`, traceID: "abc", serviceName: "svc", severity: "INFO", level: "info", resource: map[string]string{"job": "api", "service.name": "svc", "k8s.pod.name": "p1"}},
 	{line: `status=200 n=4 TraceId=q service_name=inner`, traceID: "abc", serviceName: "svc", severity: "ERROR", level: "error", resource: map[string]string{"job": "api"}},
@@ -50,6 +53,13 @@ var labelStateRows = []labelStateRow{
 	{line: `msg=metadata-in`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}, metadata: map[string]string{"host_ip": "10.0.0.3"}},
 	{line: `msg=metadata-out`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}, metadata: map[string]string{"host_ip": "192.168.0.3"}},
 	{line: `msg=none`, severity: "INFO", level: "info", resource: map[string]string{"job": "net"}},
+	{line: `n=1 msg=a d=x y=k`, severity: "INFO", level: "info", resource: map[string]string{"job": "again", "pod": "p1"}},
+	{line: `msg=b n=2 d=z pod=own`, severity: "WARN", level: "warn", resource: map[string]string{"job": "again", "pod": "p2"}},
+	{line: `{"n":"3","msg":"c","y":"7"}`, severity: "INFO", level: "info", resource: map[string]string{"job": "again", "pod": "p1"}},
+	{line: `n=4 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow", "zone": "", "region": "r1"}},
+	{line: `n=5 msg=b`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow", "zone": "z1"}},
+	{line: `n=6 msg=c`, severity: "INFO", level: "info", resource: map[string]string{"job": "hollow"}},
+	{line: `n=7 msg=line`, severity: "INFO", level: "info", resource: map[string]string{"job": "meta"}, metadata: map[string]string{"msg": "metadata"}},
 }
 
 // column is the value of the top-level column a stream matcher on name
@@ -66,11 +76,14 @@ func (r labelStateRow) column(name string) string {
 
 // stream is the stream labels the reference holds for the record under
 // matchers: the resource attributes as its OTLP ingestion names them, and
-// every label a matcher requires that the record carries in a column.
+// every label a matcher requires that the record carries in a column. A
+// stream has no label with an empty value.
 func (r labelStateRow) stream(matchers []*labels.Matcher) labels.Labels {
 	stream := map[string]string{}
 	for k, v := range r.resource {
-		stream[strings.ReplaceAll(k, ".", "_")] = v
+		if v != "" {
+			stream[strings.ReplaceAll(k, ".", "_")] = v
+		}
 	}
 	for _, m := range matchers {
 		if v := r.column(m.Name); v != "" && !m.Matches("") {
@@ -145,6 +158,7 @@ func labelStateLogQueries() []string {
 		`{job="api"} | label_format pod=k8s_pod_name | pod="p1"`,
 		`{job="api"} | label_format pod=k8s_pod_name | k8s_pod_name="p1"`,
 	}
+	queries = append(queries, settledLabelPipelines()...)
 	// An address filter, wherever the label is.
 	for _, stage := range []string{
 		``,
@@ -223,6 +237,10 @@ func labelStateMetricQueries() []string {
 	}
 	queries = append(queries, unwrapErrorSeriesQueries()...)
 	queries = append(queries, rewrittenGroupingQueries()...)
+	for _, pipeline := range settledLabelPipelines() {
+		queries = append(queries, `sum_over_time(`+pipeline+` | unwrap n [5m])`, `sum by (msg, y) (count_over_time(`+pipeline+` [5m]))`)
+	}
+	queries = append(queries, hollowLabelQueries()...)
 	for _, stage := range []string{
 		`| drop detected_level`,
 		`| drop detected_level="error"`,
@@ -236,6 +254,70 @@ func labelStateMetricQueries() []string {
 			rng := `count_over_time({job="api"} ` + stage + ` | ` + matcher + ` [5m])`
 			queries = append(queries, rng, `sum(`+rng+`)`, `sum by (detected_level) (`+rng+`)`)
 		}
+	}
+	return queries
+}
+
+// settledLabelPipelines run a parser after a stage that deleted, wrote or kept
+// a label the line holds: `| logfmt`, `| json`, `| regexp`, `| pattern` and
+// `| unpack` leave such a label as it is, and extract one nothing gave the row
+// before. A parser that names its labels extracts them again.
+func settledLabelPipelines() []string {
+	var pipelines []string
+	for _, stages := range []string{
+		`| logfmt | drop msg | logfmt`,
+		`| logfmt | drop msg, y | logfmt`,
+		`| logfmt | drop msg="a" | logfmt`,
+		`| logfmt | drop msg | drop d | logfmt | drop y | logfmt`,
+		`| logfmt | drop pod_extracted | logfmt`,
+		`| logfmt | drop msg | logfmt msg | logfmt`,
+		`|= "msg=" | logfmt | drop msg | regexp "msg=(?P<msg>.)"`,
+		`| logfmt | drop msg | pattern "<_> msg=<msg> <_>"`,
+		`| logfmt | drop msg | unpack | drop __error__, __error_details__`,
+		`| logfmt | keep n, pod | logfmt`,
+		`| logfmt | keep msg="a", n | logfmt`,
+		`| logfmt | label_format was=msg | logfmt`,
+		`| logfmt | drop msg, d | line_format "msg=again d=again" | logfmt`,
+		`| logfmt x="msg", n | drop x | logfmt`,
+		`| logfmt y="absent", n | drop y | logfmt`,
+		`| label_format msg="" | logfmt`,
+		`| label_format msg="k" | logfmt`,
+		`| drop pod | logfmt`,
+		`| drop msg | logfmt`,
+		`| drop __error__ | logfmt`,
+		// A parser that finds nothing extracts nothing.
+		"| regexp `zz=(?P<msg>.)` | drop msg | logfmt",
+		"| regexp `zz=(?P<msg>.)` | keep pod | logfmt",
+		"| regexp `zz=(?P<msg>.)` | label_format y=msg | logfmt",
+		"| regexp `d=(?P<msg>.)` | drop msg | logfmt",
+	} {
+		pipelines = append(pipelines, `{job="again"} `+stages)
+	}
+	return append(
+		pipelines,
+		`{job="again"} |= "{" | json | drop msg | json`,
+		`{job="again"} |= "{" | json x="msg", y="none" | drop x, y | json`,
+		`{job="meta"} | drop msg | logfmt`,
+	)
+}
+
+// hollowLabelQueries group by a label that the stream attributes store with an
+// empty value, which is no label for a stage to delete, after one that would
+// have and another that writes it.
+func hollowLabelQueries() []string {
+	var queries []string
+	for _, stages := range []string{
+		`| drop zone`,
+		`| keep region`,
+		`| keep zone="z1"`,
+		`| keep detected_level`,
+		`| label_format was=zone`,
+		`| drop zone=""`,
+		`| logfmt | drop zone`,
+		`| label_format zone="" | drop zone`,
+		`| label_format zone="w" | drop zone`,
+	} {
+		queries = append(queries, `sum by (zone) (count_over_time({job="hollow"} `+stages+` | label_format zone="k" [5m]))`)
 	}
 	return queries
 }
@@ -461,7 +543,9 @@ func labelStateReference(t *testing.T, q string) []string {
 		}
 	}
 	for _, s := range referenceAggregation(t, sample, slices.Collect(maps.Values(values))) {
-		out = append(out, answerText("", fmt.Sprint(s.values[0]), s.labels.Map()))
+		lbls := s.labels.Map()
+		maps.DeleteFunc(lbls, func(_, v string) bool { return v == "" })
+		out = append(out, answerText("", fmt.Sprint(s.values[0]), lbls))
 	}
 	slices.Sort(out)
 	return out

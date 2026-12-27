@@ -13,8 +13,9 @@ import (
 func TestGroupedLabelIsEmptyWhereAStageDeletedIt(t *testing.T) {
 	t.Parallel()
 	const (
-		present = "(mapContains(`ResourceAttributes`, 'env') OR mapContains(`LogAttributes`, 'env'))"
-		isA     = "(if(mapContains(`LogAttributes`, 'env'), `LogAttributes`['env'], `ResourceAttributes`['env']) = 'a')"
+		value   = "if(mapContains(`LogAttributes`, 'env'), `LogAttributes`['env'], `ResourceAttributes`['env'])"
+		present = "((" + value + " != '') OR mapContains(`LogAttributes`, 'env'))"
+		isA     = "(" + value + " = 'a')"
 		noError = "if((not(mapContains(`_logql_labels_1`, '__error__')) AND "
 	)
 	for stages, deleted := range map[string]string{

@@ -22,6 +22,8 @@ type groupedLabel struct {
 	// the label. Until then a row the label was deleted from has no value for
 	// it, and the deletion needs no test.
 	rewritten bool
+	// formatted is set when a `| label_format` can have written the label.
+	formatted bool
 }
 
 // newGroupedLabels are the labels names groups by. A reserved error label is
@@ -62,12 +64,42 @@ func (r pipelineRow) deletedWhere(cond func(name string) chplan.Expr) []groupedL
 	return out
 }
 
+// hasDeletable is the predicate that the row has label name for a stage to
+// delete: that it is present ([pipelineRow.labelPresence]), and not merely as
+// a stream attribute stored with an empty value, which to the reference is no
+// label. A parser does not write that label either, since a key of its name
+// collides with the attribute, but a `| label_format` does.
+func (r pipelineRow) hasDeletable(name string) chplan.Expr {
+	_, synthetic := r.synthetic.named(name)
+	if synthetic || slices.ContainsFunc(r.grouped, func(g groupedLabel) bool { return g.formatted && g.name == name }) {
+		return r.labelPresence(name)
+	}
+	var has chplan.Expr = &chplan.Binary{Op: chplan.OpNe, Left: r.labelValue(name), Right: &chplan.LitString{V: ""}}
+	if r.s.AttributesColumn != "" {
+		has = orExpr(has, structuredMetadataPresence(r.s, name))
+	}
+	if hasParserMergedLabels(r.labels, r.s) {
+		stored := mapHasLabel(&chplan.ColumnRef{Name: r.s.ResourceAttributesColumn}, name)
+		has = orExpr(has, andExpr(mapHasAny(r.labels, []string{name}), notExpr(stored)))
+	}
+	return has
+}
+
 // writtenBy is the grouped labels after a stage that can write each label
 // writes holds for.
 func (r pipelineRow) writtenBy(writes func(name string) bool) []groupedLabel {
 	out := slices.Clone(r.grouped)
 	for i := range out {
 		out[i].rewritten = out[i].rewritten || out[i].deleted != nil && writes(out[i].name)
+	}
+	return out
+}
+
+// formattedAs is the grouped labels after a `| label_format` wrote name.
+func (r pipelineRow) formattedAs(name string) []groupedLabel {
+	out := r.writtenBy(func(written string) bool { return written == name })
+	for i := range out {
+		out[i].formatted = out[i].formatted || out[i].name == name
 	}
 	return out
 }
@@ -79,7 +111,7 @@ func (r pipelineRow) droppedGrouped(entries []syntax.NamedLabelMatcher) []groupe
 		for _, e := range entries {
 			switch {
 			case e.Matcher == nil && e.Name == name:
-				return r.labelPresence(name)
+				return r.hasDeletable(name)
 			case e.Matcher != nil && e.Matcher.Name == name:
 				deleted = orExpr(deleted, r.labelMatches(e.Matcher))
 			}
@@ -96,9 +128,9 @@ func (r pipelineRow) keptGrouped(entries []syntax.NamedLabelMatcher) []groupedLa
 		case unconditional:
 			return nil
 		case kept == nil:
-			return r.labelPresence(name)
+			return r.hasDeletable(name)
 		}
-		return andExpr(r.labelPresence(name), notExpr(kept))
+		return andExpr(r.hasDeletable(name), notExpr(kept))
 	})
 }
 

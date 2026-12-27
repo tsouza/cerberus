@@ -57,6 +57,10 @@ type pipelineRow struct {
 	captures *patternCaptures
 	// grouped are the labels the samples of the row are grouped by.
 	grouped []groupedLabel
+	// settled is an array column of the labels a `| drop`, `| keep` or
+	// `| label_format` decided on, which a later parser leaves as they are
+	// ([settledBy]); nil when no such stage is followed by such a parser.
+	settled chplan.Expr
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -250,7 +254,8 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 // in a `mapApply` rename, and [mergeParsedFields] wraps each
 // statically-known destination identifier in a per-key `if(...)`.
 func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
-	for i, stage := range reorderLineFilters(e.MultiStages) {
+	stages := reorderLineFilters(e.MultiStages)
+	for i, stage := range stages {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
 		}
@@ -263,8 +268,20 @@ func lowerPipelineStages(e *syntax.PipelineExpr, row pipelineRow, lc lowerCtx, r
 		// it lands below the layers that define the stage's own values.
 		rows.filter(out.pred)
 		if out.labels != nil {
+			before := row.labels
+			if found := extractsAny(stage, row.line); found != nil && settledForParser(stages[i+1:]) {
+				// The label a parser found no value for is not one a later
+				// stage decides on: the row does not have it.
+				out.labels = fnCall(chplan.FnIf, found, out.labels, chplan.CloneExpr(before))
+			}
+			if leavesSettledLabels(stage) && row.settled != nil {
+				out.labels, out.captures = row.withSettled(out.labels), nil
+			}
 			row.labels = rows.defineWide(pipelineLabelsAlias(i), out.labels)
 			row.captures = out.captures
+			if slices.ContainsFunc(stages[i+1:], leavesSettledLabels) {
+				row.settle(settledBy(stage, before, row.labels), define)
+			}
 		}
 		if out.line != nil {
 			row.line = rows.defineWide(pipelineLineAliasPrefix+strconv.Itoa(i), out.line)
@@ -577,6 +594,7 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, define stageDe
 // renameLabel applies the rename `f.Name=f.Value` to cur's labels and
 // returns the predicate of the structured-metadata keys it deletes.
 func renameLabel(cur *pipelineRow, f syntax.LabelFmt) chplan.Expr {
+	before := *cur
 	found := cur.labelPresence(f.Value)
 	value := cur.labelValue(f.Value)
 	set := foldConditions(fnCall(chplan.FnIf, found,
@@ -586,12 +604,12 @@ func renameLabel(cur *pipelineRow, f syntax.LabelFmt) chplan.Expr {
 		return l.written(f.Name, found).renamedAway(f.Value)
 	})
 	// Set, then delete the source: `label_format a=a` deletes a.
-	cur.grouped = cur.writtenBy(func(name string) bool { return name == f.Name })
+	cur.grouped = cur.formattedAs(f.Name)
 	cur.grouped = cur.deletedWhere(func(name string) chplan.Expr {
 		if name != f.Value {
 			return nil
 		}
-		return found
+		return before.hasDeletable(name)
 	})
 	cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set),
 		keyIsLabel(f.Value))
@@ -622,7 +640,7 @@ func templateLabel(cur *pipelineRow, snapshot pipelineRow, f syntax.LabelFmt, de
 		drop = chplan.AllOf(chplan.CloneExpr(succeeded), drop)
 	}
 	cur.synthetic = *cur.synthetic.each(func(l syntheticLabel) syntheticLabel { return l.written(f.Name, succeeded) })
-	cur.grouped = cur.writtenBy(func(name string) bool { return name == f.Name })
+	cur.grouped = cur.formattedAs(f.Name)
 	cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set)
 	return drop, nil
 }
