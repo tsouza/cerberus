@@ -700,7 +700,7 @@ const (
 	fractionNegativeLenAlias   = "_cerb_hf_negative_len"
 	fractionNegativeTotalAlias = "_cerb_hf_negative_total"
 	fractionWindowStartsAlias  = "_cerb_hf_starts"
-	fractionPassedAlias        = "_cerb_hf_passed"
+	fractionPrecedingAlias     = "_cerb_hf_passed"
 	fractionCountsAlias        = "_cerb_hf_counts"
 )
 
@@ -765,7 +765,7 @@ func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) 
 		{Expr: arrays.negativeLen(), Alias: fractionNegativeLenAlias},
 		{Expr: arrays.negativeTotal(), Alias: fractionNegativeTotalAlias},
 		{Expr: hvCol(fractionWindowStartsAlias), Alias: fractionWindowStartsAlias},
-		{Expr: window(fractionPassedArray), Alias: fractionPassedAlias},
+		{Expr: window(fractionPassedArray), Alias: fractionPrecedingAlias},
 		{Expr: window(fractionCountsArray), Alias: fractionCountsAlias},
 	})
 	stage := func(input chplan.Node) chplan.Node {
@@ -801,7 +801,7 @@ func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) 
 		positiveLen:   column(fractionPositiveLenAlias),
 		negativeLen:   column(fractionNegativeLenAlias),
 		negativeTotal: column(fractionNegativeTotalAlias),
-		passed:        windowed(fractionPassedAlias),
+		passed:        windowed(fractionPrecedingAlias),
 		count:         windowed(fractionCountsAlias),
 	}), stage, nil
 }
