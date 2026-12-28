@@ -22,13 +22,16 @@ import (
 // TestLogQLStagesPlanInLinearTime ends in.
 const stagePlanningBaseline = `sum by (n) (count_over_time({service_name="stages"} | logfmt | n!="3" [5m]))`
 
-// The bounds of TestLogQLStagesPlanInLinearTime. A query of k stages may
-// spend k times the CPU of the baseline's one.
-// The memory bound is a few times what planning takes and a fraction of what
-// the text of every path does.
+// The bounds of TestLogQLStagesPlanInLinearTime. A query runs
+// stagePlanningRounds times and its cheapest run counts. It may take
+// stagePlanningMaxBaselines times the baseline's CPU and peak at
+// stagePlanningMaxMemory. The queries take about three times the baseline and
+// 6 MB; with each stage a column of its own they take 24 times and more, and
+// up to 85 MB.
 const (
-	stagePlanningRounds    = 3
-	stagePlanningMaxMemory = 24 << 20
+	stagePlanningRounds       = 3
+	stagePlanningMaxBaselines = 8
+	stagePlanningMaxMemory    = 12 << 20
 )
 
 // stagePlanningLines are the table's rows: planning does not depend on them,
@@ -62,13 +65,9 @@ func TestLogQLStagesPlanInLinearTime(t *testing.T) {
 
 			baseline := s.runStagePlanning(ctx, t, mux, stagePlanningBaseline)
 			t.Logf("%s: baseline: %d us of CPU, peak %d bytes", s.version, baseline.cpu, baseline.peak)
-			for _, tc := range []struct {
-				name, query string
-				// stages is the number of pipeline stages ahead of the filter.
-				stages uint64
-			}{
-				{"three renames", `sum by (n) (count_over_time({service_name="stages"} | logfmt | label_format m1=a | logfmt | label_format m2=b | logfmt | label_format m3=d | logfmt | n!="3" [5m]))`, 7},
-				{"json, rename, line_format, logfmt", `sum by (n) (count_over_time({service_name="stages"} | json | label_format lvl=level, svc=service | line_format "{{.msg}}" | logfmt | n!="3" [5m]))`, 4},
+			for _, tc := range []struct{ name, query string }{
+				{"three renames", `sum by (n) (count_over_time({service_name="stages"} | logfmt | label_format m1=a | logfmt | label_format m2=b | logfmt | label_format m3=d | logfmt | n!="3" [5m]))`},
+				{"json, rename, line_format, logfmt", `sum by (n) (count_over_time({service_name="stages"} | json | label_format lvl=level, svc=service | line_format "{{.msg}}" | logfmt | n!="3" [5m]))`},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					got := s.runStagePlanning(ctx, t, mux, tc.query)
@@ -76,8 +75,8 @@ func TestLogQLStagesPlanInLinearTime(t *testing.T) {
 					if got.series == 0 {
 						t.Errorf("%s answers no series", tc.query)
 					}
-					if limit := tc.stages * baseline.cpu; got.cpu > limit {
-						t.Errorf("%s: %s takes %d us of CPU, over %d, %d times one stage's", s.version, tc.query, got.cpu, limit, tc.stages)
+					if limit := stagePlanningMaxBaselines * baseline.cpu; got.cpu > limit {
+						t.Errorf("%s: %s takes %d us of CPU, over %d, %d times the baseline's", s.version, tc.query, got.cpu, limit, stagePlanningMaxBaselines)
 					}
 					if got.peak > stagePlanningMaxMemory {
 						t.Errorf("%s: %s peaks at %d bytes, over %d", s.version, tc.query, got.peak, stagePlanningMaxMemory)
