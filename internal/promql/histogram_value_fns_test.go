@@ -202,6 +202,27 @@ func TestLower_HistogramFractionRange_ComputedBoundWrittenOnce(t *testing.T) {
 	}
 }
 
+// TestLower_HistogramFraction_ComputedBoundsOfOtherOperands checks that a
+// histogram_fraction of an operand that is no bare selector, whose computed
+// bounds are written out at every place they are read, reads each of them few
+// enough times for the statement to stay under the size chsql emits: a rank
+// that reads both sides of the bucket ladder where one applies does not.
+func TestLower_HistogramFraction_ComputedBoundsOfOtherOperands(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	for _, operand := range []string{
+		`request_size_exp_hist * 2`,
+		`sum by (service) (request_size_exp_hist)`,
+		`last_over_time(request_size_exp_hist[5m])`,
+		`(request_size_exp_hist </ 1.5)`,
+	} {
+		t.Run(operand, func(t *testing.T) {
+			// emitRange fails the test when the statement is refused.
+			emitRange(t, fmt.Sprintf(`histogram_fraction(scalar(lower_bound), scalar(upper_bound), %s)`, operand),
+				end.Add(-time.Hour), end, time.Minute)
+		})
+	}
+}
+
 // TestLower_NativeHistogramValue_ComputedOnlyWhereRead checks that a native
 // quantile or fraction whose value the query never reads, or whose level is
 // outside [0, 1], leaves the walk over the buckets out of the statement:
