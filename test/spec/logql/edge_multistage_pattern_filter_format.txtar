@@ -99,30 +99,34 @@
 [95] string = "Map(String,String)"
 [96] string = "ERR: "
 [97] string = "msg"
-[98] string = "msg"
+[98] string = ""
 [99] string = "msg"
-[100] string = "job"
-[101] string = "api"
-[102] string = "level"
-[103] string = "level"
-[104] string = "level"
-[105] string = "level"
+[100] string = "msg"
+[101] string = ""
+[102] string = "msg"
+[103] string = "msg"
+[104] string = "job"
+[105] string = "api"
 [106] string = "level"
 [107] string = "level"
-[108] string = "Map(String,String)"
+[108] string = "level"
 [109] string = "level"
 [110] string = "level"
 [111] string = "level"
-[112] string = "level"
+[112] string = "Map(String,String)"
 [113] string = "level"
 [114] string = "level"
 [115] string = "level"
-[116] string = "Map(String,String)"
+[116] string = "level"
 [117] string = "level"
 [118] string = "level"
-[119] string = "error"
+[119] string = "level"
+[120] string = "Map(String,String)"
+[121] string = "level"
+[122] string = "level"
+[123] string = "error"
 -- sql --
-SELECT `_logql_line_2` AS `Line`, mapConcat(`_logql_labels_0`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `LogAttributes`, `Timestamp`, substring(`Body`, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?), ifNull((nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) - (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), length(`Body`))) AS `_logql_labels_0_cap1`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level`, substring(`Body`, (nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) + ?)) AS `_logql_labels_0_cap2`, mapUpdate(mapConcat(if(isNotNull(`_logql_labels_0_cap1`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), if(isNotNull(`_logql_labels_0_cap2`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap2`)), CAST(array(), ?))), `ResourceAttributes`) AS `_logql_labels_0`, concat(?, if(mapContains(`_logql_labels_0`, ?), `_logql_labels_0`[?], `LogAttributes`[?])) AS `_logql_line_2` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (if(mapContains(multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), ?), multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?))[?], `LogAttributes`[?]) = ?))
+SELECT `_logql_line_2` AS `Line`, mapConcat(`_logql_labels_0`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `LogAttributes`, `Timestamp`, substring(`Body`, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?), ifNull((nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) - (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), length(`Body`))) AS `_logql_labels_0_cap1`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level`, substring(`Body`, (nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) + ?)) AS `_logql_labels_0_cap2`, mapUpdate(mapConcat(if(isNotNull(`_logql_labels_0_cap1`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), if(isNotNull(`_logql_labels_0_cap2`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap2`)), CAST(array(), ?))), `ResourceAttributes`) AS `_logql_labels_0`, concat(?, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], `_logql_labels_0`[?])) AS `_logql_line_2` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (if(mapContains(multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), ?), multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?))[?], `LogAttributes`[?]) = ?))
 -- seed --
 CREATE TABLE otel_logs (
     LogAttributes Map(String, String) DEFAULT map(),
@@ -147,8 +151,8 @@ INSERT INTO otel_logs (Body) VALUES
 ]
 -- chplan --
 Project [_logql_line_2 AS Line, FnMapMerge(_logql_labels_0, FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", _logql_detected_level))) AS Attributes, Timestamp AS TimeUnix, FnToJSONString(FnMapFilter((k, v) -> (v != ""), LogAttributes)) AS Metadata] oneScopeRows
-  Project [LogAttributes, Timestamp, _logql_detected_level, _logql_labels_0, FnConcat("ERR: ", FnIf(FnMapContainsKey(_logql_labels_0, "msg"), _logql_labels_0["msg"], LogAttributes["msg"])) AS _logql_line_2]
-    Project [LogAttributes, Timestamp, _logql_detected_level, FnMapUpdate(FnMapMerge(FnIf(FnIsNotNull(_logql_labels_0_cap1), FnMap(FnIf((FnMapContainsKey(ResourceAttributes, "level") OR FnMapContainsKey(LogAttributes, "level")), "level_extracted", "level"), FnAssumeNotNull(_logql_labels_0_cap1)), FnCast(FnArray(), "Map(String,String)")), FnIf(FnIsNotNull(_logql_labels_0_cap2), FnMap(FnIf((FnMapContainsKey(ResourceAttributes, "msg") OR FnMapContainsKey(LogAttributes, "msg")), "msg_extracted", "msg"), FnAssumeNotNull(_logql_labels_0_cap2)), FnCast(FnArray(), "Map(String,String)"))), ResourceAttributes) AS _logql_labels_0]
+  Project [LogAttributes, Timestamp, _logql_detected_level, _logql_labels_0, FnConcat("ERR: ", FnMultiIf((ResourceAttributes["msg"] != ""), ResourceAttributes["msg"], (LogAttributes["msg"] != ""), LogAttributes["msg"], _logql_labels_0["msg"])) AS _logql_line_2]
+    Project [LogAttributes, ResourceAttributes, Timestamp, _logql_detected_level, FnMapUpdate(FnMapMerge(FnIf(FnIsNotNull(_logql_labels_0_cap1), FnMap(FnIf((FnMapContainsKey(ResourceAttributes, "level") OR FnMapContainsKey(LogAttributes, "level")), "level_extracted", "level"), FnAssumeNotNull(_logql_labels_0_cap1)), FnCast(FnArray(), "Map(String,String)")), FnIf(FnIsNotNull(_logql_labels_0_cap2), FnMap(FnIf((FnMapContainsKey(ResourceAttributes, "msg") OR FnMapContainsKey(LogAttributes, "msg")), "msg_extracted", "msg"), FnAssumeNotNull(_logql_labels_0_cap2)), FnCast(FnArray(), "Map(String,String)"))), ResourceAttributes) AS _logql_labels_0]
       Project [LogAttributes, ResourceAttributes, Timestamp, _logql_detected_level, _logql_labels_0_cap1, FnSubstring(Body, (FnNullIf(FnStringPosition(Body, " ", (FnNullIf(FnStringPosition(Body, " ", FnIf(((Body != "") AND FnStartsWith(Body, "")), FnToNullable(FnToUInt64(1)), NULL)), 0) + 1)), 0) + 1)) AS _logql_labels_0_cap2]
         Project [Body, LogAttributes, ResourceAttributes, Timestamp, _logql_labels_0_cap1, FnMultiIf((FnLower(_logql_level_source) = ""), "unknown", ((FnLower(_logql_level_source) = "trace") OR (FnLower(_logql_level_source) = "trc")), "trace", ((FnLower(_logql_level_source) = "debug") OR (FnLower(_logql_level_source) = "dbg")), "debug", (((FnLower(_logql_level_source) = "info") OR (FnLower(_logql_level_source) = "inf")) OR (FnLower(_logql_level_source) = "information")), "info", (((FnLower(_logql_level_source) = "warn") OR (FnLower(_logql_level_source) = "wrn")) OR (FnLower(_logql_level_source) = "warning")), "warn", ((FnLower(_logql_level_source) = "error") OR (FnLower(_logql_level_source) = "err")), "error", (FnLower(_logql_level_source) = "critical"), "critical", (FnLower(_logql_level_source) = "fatal"), "fatal", _logql_level_source) AS _logql_detected_level]
           Project [Body, LogAttributes, ResourceAttributes, Timestamp, _logql_labels_0_cap1, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
@@ -258,28 +262,32 @@ detail: log query `{job="api"} | pattern "<_> <level> <msg>" | level="error" | l
 [95] string = "Map(String,String)"
 [96] string = "ERR: "
 [97] string = "msg"
-[98] string = "msg"
+[98] string = ""
 [99] string = "msg"
-[100] string = "job"
-[101] string = "api"
-[102] string = "level"
-[103] string = "level"
-[104] string = "level"
-[105] string = "level"
+[100] string = "msg"
+[101] string = ""
+[102] string = "msg"
+[103] string = "msg"
+[104] string = "job"
+[105] string = "api"
 [106] string = "level"
 [107] string = "level"
-[108] string = "Map(String,String)"
+[108] string = "level"
 [109] string = "level"
 [110] string = "level"
 [111] string = "level"
-[112] string = "level"
+[112] string = "Map(String,String)"
 [113] string = "level"
 [114] string = "level"
 [115] string = "level"
-[116] string = "Map(String,String)"
+[116] string = "level"
 [117] string = "level"
 [118] string = "level"
-[119] string = "error"
+[119] string = "level"
+[120] string = "Map(String,String)"
+[121] string = "level"
+[122] string = "level"
+[123] string = "error"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -288,4 +296,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `_logql_line_2` AS `Line`, mapConcat(`_logql_labels_0`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `LogAttributes`, `Timestamp`, substring(`Body`, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?), ifNull((nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) - (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), length(`Body`))) AS `_logql_labels_0_cap1`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level`, substring(`Body`, (nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) + ?)) AS `_logql_labels_0_cap2`, mapUpdate(mapConcat(if(isNotNull(`_logql_labels_0_cap1`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), if(isNotNull(`_logql_labels_0_cap2`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap2`)), CAST(array(), ?))), `ResourceAttributes`) AS `_logql_labels_0`, concat(?, if(mapContains(`_logql_labels_0`, ?), `_logql_labels_0`[?], `LogAttributes`[?])) AS `_logql_line_2` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (if(mapContains(multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), ?), multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?))[?], `LogAttributes`[?]) = ?))
+SELECT `_logql_line_2` AS `Line`, mapConcat(`_logql_labels_0`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `LogAttributes`, `Timestamp`, substring(`Body`, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?), ifNull((nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) - (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), length(`Body`))) AS `_logql_labels_0_cap1`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level`, substring(`Body`, (nullIf(position(`Body`, ?, (nullIf(position(`Body`, ?, if(((`Body` != ?) AND startsWith(`Body`, ?)), toNullable(toUInt64(?)), NULL)), ?) + ?)), ?) + ?)) AS `_logql_labels_0_cap2`, mapUpdate(mapConcat(if(isNotNull(`_logql_labels_0_cap1`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), if(isNotNull(`_logql_labels_0_cap2`), map(if((mapContains(`ResourceAttributes`, ?) OR mapContains(`LogAttributes`, ?)), ?, ?), assumeNotNull(`_logql_labels_0_cap2`)), CAST(array(), ?))), `ResourceAttributes`) AS `_logql_labels_0`, concat(?, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], `_logql_labels_0`[?])) AS `_logql_line_2` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (if(mapContains(multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?)), ?), multiIf(has(`ResourceAttributes`.`keys`, ?), map(?, `ResourceAttributes`[?]), (not((has(`ResourceAttributes`.`keys`, ?) OR has(`LogAttributes`.`keys`, ?))) AND isNotNull(`_logql_labels_0_cap1`)), map(?, assumeNotNull(`_logql_labels_0_cap1`)), CAST(array(), ?))[?], `LogAttributes`[?]) = ?))
