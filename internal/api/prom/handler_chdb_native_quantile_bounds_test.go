@@ -60,6 +60,16 @@ func TestNativeQuantileFractionPositiveScale_ExactReference_ChDB(t *testing.T) {
 	} {
 		queries = append(queries, fmt.Sprintf(`histogram_fraction(%s, %s, %s)`, bounds[0], bounds[1], series))
 	}
+	// Buckets whose bounds underflow to 0, on both sides.
+	for _, side := range []string{"positive", "negative"} {
+		underflow := fmt.Sprintf(`edge_exp_hist{series=~"underflow_%s.*"}`, side)
+		for _, phi := range []string{"0", "0.5", "0.99", "1", "scalar(trim_point) / 2"} {
+			queries = append(queries, fmt.Sprintf(`histogram_quantile(%s, %s)`, phi, underflow))
+		}
+		for _, bounds := range [][2]string{{"-5e-324", "0"}, {"0", "5e-324"}, {"-1e-310", "-5e-324"}, {"-1", "scalar(vector(5e-324))"}} {
+			queries = append(queries, fmt.Sprintf(`histogram_fraction(%s, %s, %s)`, bounds[0], bounds[1], underflow))
+		}
+	}
 	for _, query := range queries {
 		for _, step := range []time.Duration{0, trimRangeStep} {
 			t.Run(fmt.Sprintf("%s/step=%s", query, step), func(t *testing.T) {
@@ -168,7 +178,14 @@ func ladderBound(v float64) string {
 // a float equal bit for bit.
 func assertNativeFloatExact(t *testing.T, srv *httptest.Server, query string, step time.Duration) {
 	t.Helper()
-	reference, err := oracle.Evaluate(t, trimOracleSeries(), trimOracleQuery(query, step))
+	assertNativeFloatExactOver(t, srv, trimOracleSeries(), query, step)
+}
+
+// assertNativeFloatExactOver is [assertNativeFloatExact] over the series srv
+// was seeded with.
+func assertNativeFloatExactOver(t *testing.T, srv *httptest.Server, series []oracle.Series, query string, step time.Duration) {
+	t.Helper()
+	reference, err := oracle.Evaluate(t, series, trimOracleQuery(query, step))
 	if err != nil {
 		t.Fatalf("reference: %v", err)
 	}
@@ -188,10 +205,16 @@ func assertNativeFloatExact(t *testing.T, srv *httptest.Server, query string, st
 	}
 	for i := range want {
 		if want[i].float == nil || got[i].float == nil || want[i].key() != got[i].key() ||
-			math.Float64bits(*got[i].float) != math.Float64bits(*want[i].float) {
+			!sameFloatBits(*got[i].float, *want[i].float) {
 			t.Errorf("point %d: wire=%s reference=%s (bit for bit)", i, describeTrimPoint(got[i]), describeTrimPoint(want[i]))
 		}
 	}
+}
+
+// sameFloatBits reports whether a and b are one float bit for bit, or both
+// NaN, whose bits the wire does not carry.
+func sameFloatBits(a, b float64) bool {
+	return math.Float64bits(a) == math.Float64bits(b) || (math.IsNaN(a) && math.IsNaN(b))
 }
 
 // describeTrimPoint renders a float point with its value's full precision.

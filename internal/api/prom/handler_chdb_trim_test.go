@@ -65,7 +65,7 @@ var trimHistograms = append([]trimHistogram{
 		PositiveOffset: 6, PositiveBuckets: []float64{1, 2, 3, 4, 5, 6, 7, 8},
 		NegativeOffset: 6, NegativeBuckets: []float64{2, 1},
 	}},
-}, nativeLadderHistograms()...)
+}, append(nativeLadderHistograms(), nativeEdgeHistograms()...)...)
 
 // trimFloat is one seeded float series.
 type trimFloat struct {
@@ -79,6 +79,10 @@ var trimFloats = []trimFloat{
 	{"trim_point", "p", 1.2},
 	{"trim_other", "f", 5},
 }
+
+// zeroThresholdColumn is the column a stored zero threshold is seeded in; the
+// OTel-CH exporter creates none.
+const zeroThresholdColumn = "ZeroThreshold"
 
 const trimSeedDDL = `
 CREATE TABLE otel_metrics_exponential_histogram (
@@ -99,10 +103,23 @@ CREATE TABLE otel_metrics_sum (
 ) ENGINE=MergeTree ORDER BY (MetricName,Attributes,TimeUnix);
 `
 
-func trimSeed() string {
+func trimSeed() string { return nativeHistogramSeed(trimHistograms) }
+
+// nativeHistogramSeed creates the metric tables the native-histogram tests
+// read, with a zero-threshold column where a histogram has one, and inserts
+// histograms and trimFloats.
+func nativeHistogramSeed(histograms []trimHistogram) string {
 	var b strings.Builder
 	b.WriteString(trimSeedDDL)
-	b.WriteString("INSERT INTO otel_metrics_exponential_histogram (MetricName,Attributes,TimeUnix,Count,Sum,Scale,ZeroCount,PositiveOffset,PositiveBucketCounts,NegativeOffset,NegativeBucketCounts) VALUES\n")
+	thresholds := slices.ContainsFunc(histograms, func(s trimHistogram) bool { return s.h.ZeroThreshold != 0 })
+	if thresholds {
+		b.WriteString("ALTER TABLE otel_metrics_exponential_histogram ADD COLUMN " + zeroThresholdColumn + " Float64;\n")
+	}
+	b.WriteString("INSERT INTO otel_metrics_exponential_histogram (MetricName,Attributes,TimeUnix,Count,Sum,Scale,ZeroCount,PositiveOffset,PositiveBucketCounts,NegativeOffset,NegativeBucketCounts")
+	if thresholds {
+		b.WriteString("," + zeroThresholdColumn)
+	}
+	b.WriteString(") VALUES\n")
 	ladder := func(buckets []float64) string {
 		parts := make([]string, len(buckets))
 		for i, c := range buckets {
@@ -110,13 +127,17 @@ func trimSeed() string {
 		}
 		return "[" + strings.Join(parts, ",") + "]"
 	}
-	for i, s := range trimHistograms {
+	for i, s := range histograms {
 		if i > 0 {
 			b.WriteString(",\n")
 		}
-		fmt.Fprintf(&b, "('%s', map('series','%s'), toDateTime64('%s',9), %g, %g, %d, %g, %d, %s, %d, %s)",
+		fmt.Fprintf(&b, "('%s', map('series','%s'), toDateTime64('%s',9), %g, %g, %d, %g, %d, %s, %d, %s",
 			s.name, s.series, trimSeedTime.Format(time.DateTime), s.h.Count, s.h.Sum, s.h.Scale, s.h.ZeroCount,
 			s.h.PositiveOffset, ladder(s.h.PositiveBuckets), s.h.NegativeOffset, ladder(s.h.NegativeBuckets))
+		if thresholds {
+			fmt.Fprintf(&b, ", %g", s.h.ZeroThreshold)
+		}
+		b.WriteString(")")
 	}
 	b.WriteString(";\nINSERT INTO otel_metrics_gauge (MetricName,Attributes,TimeUnix,Value) VALUES\n")
 	for i, f := range trimFloats {
@@ -129,10 +150,14 @@ func trimSeed() string {
 	return b.String()
 }
 
-func trimOracleSeries() []oracle.Series {
+func trimOracleSeries() []oracle.Series { return nativeHistogramSeries(trimHistograms) }
+
+// nativeHistogramSeries is [nativeHistogramSeed] as the reference engine
+// reads it.
+func nativeHistogramSeries(histograms []trimHistogram) []oracle.Series {
 	at := trimSeedTime.UnixMilli()
 	var out []oracle.Series
-	for _, s := range trimHistograms {
+	for _, s := range histograms {
 		h := s.h
 		out = append(out, oracle.Series{
 			Labels: map[string]string{"__name__": s.name, "series": s.series},
@@ -233,9 +258,16 @@ func TestTrimOperatorsScalarOperandsRefused_ChDB(t *testing.T) {
 
 func newTrimServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newNativeHistogramServer(t, trimHistograms, schema.DefaultOTelMetrics())
+}
+
+// newNativeHistogramServer serves histograms, seeded beside trimFloats, over
+// chDB under s.
+func newNativeHistogramServer(t *testing.T, histograms []trimHistogram, s schema.Metrics) *httptest.Server {
+	t.Helper()
 	client := chclienttest.NewChDB(t)
-	client.Seed(t, trimSeed())
-	handler := prom.New(client, schema.DefaultOTelMetrics(), nil)
+	client.Seed(t, nativeHistogramSeed(histograms))
+	handler := prom.New(client, s, nil)
 	mux := http.NewServeMux()
 	handler.Mount(mux)
 	server := httptest.NewServer(mux)
