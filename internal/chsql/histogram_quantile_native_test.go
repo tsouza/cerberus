@@ -61,13 +61,9 @@ func TestEmit_HistogramQuantileNative_NoZeroThresholdColumn(t *testing.T) {
 	if strings.Contains(sql, "ZeroThreshold") {
 		t.Errorf("emitted SQL references ZeroThreshold despite the schema persisting none:\n%s", sql)
 	}
-	// Both one-sided clamp arms collapse onto the same constant-0 edge
-	// when there is no zero_threshold to clamp, so the band is a point
-	// at zero however the distribution is shaped — which is exactly why
-	// the clamp divergence (#1836) is invisible on the default DDL.
-	const constantZeroBand = "if(if(`_cerb_hq_nlen` = 0, `_cerb_hq_plen` > 0, 0), 0., -0.)" +
-		" + (if(if(`_cerb_hq_plen` = 0, `_cerb_hq_nlen` > 0, 0), 0., 0.)" +
-		" - if(if(`_cerb_hq_nlen` = 0, `_cerb_hq_plen` > 0, 0), 0., -0.)) *"
+	// Without a zero_threshold the band is the point 0 however the
+	// distribution is shaped, so no clamp of it is rendered.
+	const constantZeroBand = "multiIf(`_cerb_hq_idx` = `_cerb_hq_nlen` + 1, 0., "
 	if !strings.Contains(sql, constantZeroBand) {
 		t.Errorf("emitted SQL does not render the constant-0 zero-bucket interpolation:\n%s", sql)
 	}

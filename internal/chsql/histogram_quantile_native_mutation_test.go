@@ -139,8 +139,7 @@ func TestMutation_HQNativeArmSelectFiniteSum_BackwardAtReverseWalkPhi(t *testing
 // histogram_quantile_native.go:`helpers.idx != nil`.
 //
 // phi is computed, so both walk directions and the phi = 0 / phi = 1
-// populated positions are reachable and the walk position is staged on its
-// own, reading the stop index as its fallback.
+// populated positions are reachable.
 func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 	t.Parallel()
 
@@ -153,23 +152,22 @@ func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 			t.Fatalf("the rank walk must render once, in the stop index's stage: expected %q once, got %d, in\n%s", walk, got, sql)
 		}
 	}
-	if got := strings.Count(sql, "SELECT *, if(isNaN("); got != 1 {
+	if got := strings.Count(sql, "SELECT *, multiIf(`_cerb_hq_phi` = 0, arrayFirstIndex(c -> c > 0, "); got != 1 {
 		t.Fatalf("the stop index must be staged once as `_cerb_hq_idx`, got %d, in\n%s", got, sql)
 	}
-	// … and READ BACK through its column: the walk position falls back to it.
+	// … and READ BACK through its column: the stop bucket's own count.
 	walk := "arrayConcat(arrayReverse(" + hqNativeField(hqFieldNegative) + "), [" + hqNativeField(hqFieldZero) + "], " + hqNativeField(hqFieldPositive) + ")"
-	position := "multiIf(`_cerb_hq_phi` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `_cerb_hq_phi` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_idx`) AS `_cerb_hq_pos`"
-	if !strings.Contains(sql, position) {
-		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", position, sql)
+	if count := walk + "[`_cerb_hq_idx`]"; !strings.Contains(sql, count) {
+		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", count, sql)
 	}
 }
 
 // TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead pins
-// hqNativeBindInterpolation's atEdge: the first/last populated positions are
+// the stop index's edges: the first/last populated positions are
 // rendered when phi is 0, 1 or computed, the only plans that read them, and
 // not for a literal phi strictly inside (0, 1), where they would be two array
-// walks per row that nothing reads. Kills the mutants of atEdge's literal-phi
-// switch and of its `h.PhiExpr == nil` test.
+// walks per row that nothing reads. Kills the mutants of w.idx's literal-phi
+// switch and of its `h.PhiExpr != nil` test.
 func TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead(t *testing.T) {
 	t.Parallel()
 
