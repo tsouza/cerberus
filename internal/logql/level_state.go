@@ -5,6 +5,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // levelState is what the pipeline stages so far did to `detected_level`.
@@ -67,14 +68,17 @@ func (l levelState) left() chplan.Expr {
 // cerberus does not scan: such a record has the level `unknown`. Every record
 // has a level either way, so a query that never names the label answers one
 // stream for each.
-func (l levelState) derived(level chplan.Expr) chplan.Expr {
+//
+// The [streamLevels] come ahead of level: the labels map holds the label's
+// value there, and level would replace it.
+func (l levelState) derived(level chplan.Expr, s schema.Logs) chplan.Expr {
 	switch {
 	case l.removed:
 		return nil
 	case l.survives == nil:
 		return level
 	}
-	return fnCall(chplan.FnIf, l.left(), chplan.CloneExpr(level), &chplan.LitString{V: ""})
+	return fnCall(chplan.FnIf, l.left(), firstHeld(append(streamLevels(s), chplan.CloneExpr(level))), &chplan.LitString{V: ""})
 }
 
 // held is what labelsMap, the labels map, holds under the label: the label

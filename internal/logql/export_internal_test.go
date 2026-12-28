@@ -45,11 +45,11 @@ func levelAfterPipeline(t *testing.T, sel syntax.Expr, level chplan.Expr) chplan
 	t.Helper()
 	pipe, ok := sel.(*syntax.PipelineExpr)
 	if !ok {
-		return levelState{}.derived(level)
+		return levelState{}.derived(level, schema.DefaultOTelLogs())
 	}
 	row, err := lowerPipelineStages(pipe, schema.DefaultOTelLogs(), lowerCtx{row: filterRow{level: level}}, newRowLayers(&chplan.Scan{}))
 	if err != nil {
 		t.Fatalf("lower %s: %v", sel, err)
 	}
-	return row.level.derived(level)
+	return row.level.derived(level, schema.DefaultOTelLogs())
 }

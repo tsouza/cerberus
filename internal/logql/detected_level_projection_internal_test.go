@@ -193,11 +193,19 @@ func TestLevelAfterPipeline_FreshValuePerUse(t *testing.T) {
 	if !ok || not.Fn != chplan.FnNot {
 		t.Fatalf("if(...) predicate = %#v, want not(...)", fc.Args[0])
 	}
-	cmp, ok := not.Args[0].(*chplan.Binary)
-	if !ok {
-		t.Fatalf("not(...) operand = %T, want *chplan.Binary", not.Args[0])
+	matches, ok := not.Args[0].(*chplan.FuncCall)
+	if !ok || matches.Fn != chplan.FnMultiIf {
+		t.Fatalf("not(...) operand = %#v, want multiIf(...)", not.Args[0])
 	}
-	if cmp.Left == fc.Args[1] {
+	cmp, ok := matches.Args[len(matches.Args)-1].(*chplan.Binary)
+	if !ok {
+		t.Fatalf("the derived level's predicate = %T, want *chplan.Binary", matches.Args[len(matches.Args)-1])
+	}
+	retained, ok := fc.Args[1].(*chplan.FuncCall)
+	if !ok || retained.Fn != chplan.FnMultiIf {
+		t.Fatalf("if(...) retained branch = %#v, want multiIf(...)", fc.Args[1])
+	}
+	if cmp.Left == retained.Args[len(retained.Args)-1] {
 		t.Error("the predicate's value node is the SAME pointer as the retained branch's")
 	}
 }

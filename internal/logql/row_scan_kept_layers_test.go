@@ -10,12 +10,12 @@ import (
 // TestLabelsMapStaysWhereTheTableIsReadUnderALevelFilterAboveIt pins that a
 // stage's labels map, which reads the table's columns alone, is defined in
 // the SELECT that reads otel_logs although the detected_level filter after
-// it runs above that SELECT: the grouping key reads the stage's structured
+// it runs above that SELECT: the filter on n reads the stage's structured
 // metadata, so the level's own key of that map does not move either.
 func TestLabelsMapStaysWhereTheTableIsReadUnderALevelFilterAboveIt(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{`drop foo`, `keep env, detected_level`, `label_format a="x"`} {
-		sql, _ := rangeAggregationSQLUnder(t, `sum by (tenant) (count_over_time({job="api"} | `+stage+` | detected_level="error" |= "err" [5m]))`, chplan.SchemaStrategies{})
+		sql, _ := rangeAggregationSQLUnder(t, `sum by (tenant) (count_over_time({job="api"} | `+stage+` | n > 1 | detected_level="error" |= "err" [5m]))`, chplan.SchemaStrategies{})
 		const filter = "lower(`_logql_level_source`)))"
 		scope := scopeAround(t, sql, "FROM `otel_logs`")
 		if strings.Contains(scope, filter) || !strings.Contains(sql, filter) {

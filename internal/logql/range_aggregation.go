@@ -125,7 +125,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// of the identity entirely. The value is a column of the row stage
 	// ([detectedLevelColumn]); several positions below read it at once
 	// (the two arms of the error bypass, one entry per `by (...)` label).
-	newLevelValue := projectedLevelColumn(rows, prow.level.derived(level))
+	newLevelValue := projectedLevelColumn(rows, prow.level.derived(level, s))
 
 	// The grouping key is computed AGAINST identityBase — the full
 	// series identity (parser-merged labels minus the unwrap target
@@ -143,7 +143,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
-	identityExpr := withDetectedLevelAndColumns(sv, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels)
+	identityExpr := withDetectedLevelAndColumns(sv, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels, prow.stagedRead)
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
 		// the per-stream identity with the group-key map so the
@@ -517,7 +517,7 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, rows *rowLayers, pr
 	if e.Left.Unwrap == nil {
 		return labelsExpr, nil, false, nil
 	}
-	row := filterRow{level: level, levelState: prow.level, read: prow.filterRead, rows: rows}
+	row := filterRow{level: level, levelState: prow.level, read: prow.stagedRead, rows: rows}
 	if e.Left.Unwrap.Identifier == "" {
 		return nil, nil, false, fmt.Errorf("logql: `| unwrap` has empty identifier")
 	}

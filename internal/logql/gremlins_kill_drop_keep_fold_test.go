@@ -108,10 +108,10 @@ func TestAnyProjectionEntryMatches_OrsEveryEntry(t *testing.T) {
 		Op: chplan.OpOr,
 		Left: &chplan.Binary{
 			Op:    chplan.OpOr,
-			Left:  keyEquals("a"),
-			Right: keyEquals("b"),
+			Left:  keyIsLabel("a"),
+			Right: keyIsLabel("b"),
 		},
-		Right: keyEquals("c"),
+		Right: keyIsLabel("c"),
 	}
 	if got == nil || !got.Equal(want) {
 		t.Errorf("anyProjectionEntryMatches = %#v; want the left-folded OR of all three entries (%#v)", got, want)

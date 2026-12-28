@@ -3,7 +3,6 @@
 package logql
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -18,9 +17,6 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/tsouza/cerberus/internal/api/format"
-	"github.com/tsouza/cerberus/internal/chsql"
-	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // labelStateRow is one stored record.
@@ -32,9 +28,7 @@ type labelStateRow struct {
 
 // labelStateRows holds records of each level, and each way a record carries
 // k8s_pod_name: under the dotted resource attribute, under its own name, in
-// the structured metadata, in the line, and not at all. The records of job
-// "both" carry it as a stream label and, with another value, in the structured
-// metadata, which the reference names k8s_pod_name_extracted.
+// the structured metadata, in the line, and not at all.
 var labelStateRows = []labelStateRow{
 	{line: `status=500 n=3 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "api", "zone": "z1", "k8s.pod.name": "p1"}},
 	{line: `status=200 n=4 msg=error k8s_pod_name=p1`, severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "zone": "z1"}},
@@ -42,17 +36,17 @@ var labelStateRows = []labelStateRow{
 	{line: `status=404 n=6 msg=debug`, severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "k8s_pod_name": "p1"}},
 	{line: `status=404 n=7 msg=d`, severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "zone": "z1", "k8s.pod.name": "7"}},
 	{line: `status=200 n=8 msg=e`, severity: "INFO", level: "info", resource: map[string]string{"job": "api"}, metadata: map[string]string{"k8s_pod_name": "p1"}},
-	{line: `status=500 n=3 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "both", "zone": "z1", "k8s.pod.name": "p1"}, metadata: map[string]string{"k8s_pod_name": "p2", "size": "5"}},
-	{line: `status=200 n=4 msg=b`, severity: "ERROR", level: "error", resource: map[string]string{"job": "both", "k8s_pod_name": "p2"}, metadata: map[string]string{"k8s.pod.name": "p1", "size": "6"}},
-	{line: `status=200 n=5 msg=c`, severity: "WARN", level: "warn", resource: map[string]string{"job": "both", "k8s_pod_name": "p2"}, metadata: map[string]string{"size": "7"}},
 }
 
 // stream is the stream labels the reference holds for the record: the
-// resource attributes as its OTLP ingestion names them.
+// resource attributes as its OTLP ingestion names them, without the empty
+// ones.
 func (r labelStateRow) stream() labels.Labels {
 	stream := map[string]string{}
 	for k, v := range r.resource {
-		stream[strings.ReplaceAll(k, ".", "_")] = v
+		if v != "" {
+			stream[strings.ReplaceAll(k, ".", "_")] = v
+		}
 	}
 	return labels.FromMap(stream)
 }
@@ -62,7 +56,9 @@ func (r labelStateRow) stream() labels.Labels {
 func (r labelStateRow) structured() labels.Labels {
 	metadata := map[string]string{DetectedLevelLabel: r.level}
 	for k, v := range r.metadata {
-		metadata[strings.ReplaceAll(k, ".", "_")] = v
+		if v != "" {
+			metadata[strings.ReplaceAll(k, ".", "_")] = v
+		}
 	}
 	return labels.FromMap(metadata)
 }
@@ -184,20 +180,6 @@ func labelStateMetricQueries() []string {
 			`sum(count_over_time({job="api"} `+stage+` | k8s_pod_name="" [5m]))`,
 		)
 	}
-	// The sums compare what the filter kept, as the renamed label is not in
-	// cerberus's answer (#4918). For want of that rename a filter ahead of every
-	// stage tests the structured metadata, so none is among the stages.
-	for _, stage := range append(dottedStages(), `| size > 4`, `| size > 4 | drop zone`) {
-		if strings.HasPrefix(stage, `| k8s_pod_name`) {
-			continue
-		}
-		for _, filter := range []string{`k8s_pod_name="p1"`, `k8s_pod_name!="p1"`, `k8s_pod_name=~"p.*"`, `k8s_pod_name=""`} {
-			queries = append(queries, `sum(count_over_time({job="both"} `+stage+` | `+filter+` [5m]))`)
-		}
-	}
-	for _, rename := range []string{`pod=k8s_pod_name`, `pod="{{.k8s_pod_name}}"`} {
-		queries = append(queries, `sum(count_over_time({job="both"} | label_format `+rename+` | pod="p1" [5m]))`)
-	}
 	return queries
 }
 
@@ -239,6 +221,28 @@ func dottedStages() []string {
 // or the series, that the reference engine's own pipeline produces: a label
 // filter sees each label as the stages before it left it.
 func TestPipelineLabelStateMatchesReference(t *testing.T) {
+	db := labelStateTable(t)
+	insertLabelStateRows(t, db, labelStateRows)
+
+	answered := 0
+	for _, q := range slices.Concat(labelStateLogQueries(), labelStateMetricQueries()) {
+		t.Run(q, func(t *testing.T) {
+			got := labelStateAnswer(t, db, q)
+			want := labelStateReference(t, q, labelStateRows)
+			answered += len(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("answers differ from the reference\n got  %s\n want %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
+			}
+		})
+	}
+	if answered == 0 {
+		t.Error("the reference answers no query; the corpus compares nothing")
+	}
+}
+
+// labelStateTable is a database with an empty table of records.
+func labelStateTable(t *testing.T) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("chdb", "")
 	if err != nil {
 		t.Fatalf("open chdb: %v", err)
@@ -248,25 +252,18 @@ func TestPipelineLabelStateMatchesReference(t *testing.T) {
 		"ResourceAttributes Map(LowCardinality(String), String), LogAttributes Map(LowCardinality(String), String)) ENGINE = MergeTree ORDER BY Timestamp"); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	for _, r := range labelStateRows {
-		if _, err := db.Exec("INSERT INTO otel_logs SELECT toDateTime64('2026-01-01 00:04:30', 9), '', '', '" + r.severity + "', 0, '" + r.line + "', " + mapLiteral(r.resource) + ", " + mapLiteral(r.metadata)); err != nil {
-			t.Fatalf("seed %s: %v", r.line, err)
-		}
-	}
+	return db
+}
 
-	answered := 0
-	for _, q := range slices.Concat(labelStateLogQueries(), labelStateMetricQueries()) {
-		t.Run(q, func(t *testing.T) {
-			got := labelStateAnswer(t, db, q)
-			want := labelStateReference(t, q)
-			answered += len(want)
-			if !slices.Equal(got, want) {
-				t.Errorf("answers differ from the reference\n got  %s\n want %s", strings.Join(got, "\n      "), strings.Join(want, "\n      "))
-			}
-		})
+// insertLabelStateRows stores rows in one part.
+func insertLabelStateRows(t *testing.T, db *sql.DB, rows []labelStateRow) {
+	t.Helper()
+	var records []string
+	for _, r := range rows {
+		records = append(records, "(toDateTime64('2026-01-01 00:04:30', 9), '', '', '"+r.severity+"', 0, '"+r.line+"', "+mapLiteral(r.resource)+", "+mapLiteral(r.metadata)+")")
 	}
-	if answered == 0 {
-		t.Error("the reference answers no query; the corpus compares nothing")
+	if _, err := db.Exec("INSERT INTO otel_logs VALUES " + strings.Join(records, ", ")); err != nil {
+		t.Fatalf("seed: %v", err)
 	}
 }
 
@@ -282,29 +279,11 @@ func mapLiteral(m map[string]string) string {
 // labelStateAnswer is the sorted lines or series ClickHouse answers q with.
 func labelStateAnswer(t *testing.T, db *sql.DB, q string) []string {
 	t.Helper()
-	end := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
-	expr, err := syntax.ParseExpr(q)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end, End: end}
 	columns := "'', toJSONString(`" + sampleAttributesCol + "`), '', toString(`" + sampleValueCol + "`)"
-	if _, isLog := expr.(syntax.LogSelectorExpr); isLog {
-		l.Start, l.LogLineLimit, l.LogLineBackward = end.Add(-5*time.Minute), 100, true
+	if strings.HasPrefix(q, "{") {
 		columns = "`" + LogLineColumn + "`, toJSONString(`" + sampleAttributesCol + "`), `Metadata`, ''"
 	}
-	plan, meta, err := l.Parse(context.Background(), q)
-	if err != nil {
-		t.Fatalf("lower: %v", err)
-	}
-	if plan, err = l.ProjectSamples(plan, meta); err != nil {
-		t.Fatalf("project: %v", err)
-	}
-	stmt, args, err := chsql.Emit(context.Background(), plan)
-	if err != nil {
-		t.Fatalf("emit: %v", err)
-	}
-	stmt = inlineOracleArgs(t, stmt, args)
+	stmt := labelStateStatement(t, q)
 	rows, err := db.Query("SELECT " + columns + " FROM (" + stmt + ")")
 	if err != nil {
 		t.Fatalf("query: %v\nsql: %s", err, stmt)
@@ -338,29 +317,47 @@ func labelStateAnswer(t *testing.T, db *sql.DB, q string) []string {
 	return out
 }
 
+// referenceTime is when every record was logged.
+var referenceTime = time.Date(2026, 1, 1, 0, 4, 30, 0, time.UTC).UnixNano()
+
+// referenceEntry is a line the reference's pipeline keeps, with its labels.
+type referenceEntry struct {
+	line   string
+	labels labels.Labels
+}
+
+// referenceEntries is what the reference's pipeline of selector keeps of rows.
+func referenceEntries(t *testing.T, selector lokisyntax.LogSelectorExpr, rows []labelStateRow) []referenceEntry {
+	t.Helper()
+	pipeline, err := selector.Pipeline()
+	if err != nil {
+		t.Fatalf("reference pipeline: %v", err)
+	}
+	var out []referenceEntry
+	for _, r := range rows {
+		stream := r.stream()
+		if !matchesAll(stream, selector.Matchers()) {
+			continue
+		}
+		if line, lbls, ok := pipeline.ForStream(stream).ProcessString(referenceTime, r.line, r.structured()); ok {
+			out = append(out, referenceEntry{line: line, labels: lbls.Labels()})
+		}
+	}
+	return out
+}
+
 // labelStateReference is the sorted lines or series the reference engine's
-// pipeline produces for q.
-func labelStateReference(t *testing.T, q string) []string {
+// pipeline produces for q over rows.
+func labelStateReference(t *testing.T, q string, rows []labelStateRow) []string {
 	t.Helper()
 	expr, err := lokisyntax.ParseExpr(q)
 	if err != nil {
 		t.Fatalf("reference parse: %v", err)
 	}
-	ts := time.Date(2026, 1, 1, 0, 4, 30, 0, time.UTC).UnixNano()
 	var out []string
 	if selector, isLog := expr.(lokisyntax.LogSelectorExpr); isLog {
-		pipeline, err := selector.Pipeline()
-		if err != nil {
-			t.Fatalf("reference pipeline: %v", err)
-		}
-		for _, r := range labelStateRows {
-			stream := r.stream()
-			if !matchesAll(stream, selector.Matchers()) {
-				continue
-			}
-			if line, lbls, ok := pipeline.ForStream(stream).ProcessString(ts, r.line, r.structured()); ok {
-				out = append(out, answerText(line, "", lbls.Labels().Map()))
-			}
+		for _, kept := range referenceEntries(t, selector, rows) {
+			out = append(out, answerText(kept.line, "", kept.labels.Map()))
 		}
 		slices.Sort(out)
 		return out
@@ -376,12 +373,12 @@ func labelStateReference(t *testing.T, q string) []string {
 		t.Fatalf("reference extractors: %v, %v", extractors, err)
 	}
 	values := map[string]*referenceSeries{}
-	for _, r := range labelStateRows {
+	for _, r := range rows {
 		stream := r.stream()
 		if !matchesAll(stream, matchers[0].Matchers) {
 			continue
 		}
-		samples, ok := extractors[0].ForStream(stream).ProcessString(ts, r.line, r.structured())
+		samples, ok := extractors[0].ForStream(stream).ProcessString(referenceTime, r.line, r.structured())
 		if !ok {
 			continue
 		}

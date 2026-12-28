@@ -1,29 +1,39 @@
 package logql
 
 import (
-	"maps"
 	"strings"
 
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
-	"github.com/tsouza/cerberus/internal/qlcommon"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// labelReads answers what a row holds under a label name, given labels, the
-// row's labels map. It reports false for a name to read in the row's maps: one
-// the last stage extracted or wrote there, or an error label, which a label
-// filter writes to the labels map.
+// labelReads answers what a row holds under a label name. The label is the
+// record's own, the first value that is not empty of those the stream and
+// then the structured metadata store under any spelling of the name, or else
+// the one a stage put in the labels map: the reference extracts a key that a
+// label of the record holds under another name ([duplicateSuffix]), as it
+// does a structured-metadata key the stream has, and a `| label_format`
+// deletes the record's label where it writes its own.
 //
-// A stage that extracts no names changes a label by its name and value
-// alone, so the label at any point follows from the one the table stores, or
-// from the one a parser left in the maps, and the stages between. A read
-// built that way holds the label's own expression once for each such stage;
-// a read of the maps the stages build holds the outcome of every stage for
-// every spelling, which ClickHouse expands at each reference.
-type labelReads func(labels chplan.Expr, name string) (keyRead, bool)
+// A stage that is not a parser changes a label by its name and value alone, so
+// the label at any point follows from the stored one, or from the one a parser
+// left in the maps, and the stages between. A read built that way holds the
+// label's own expression once for each such stage; a read of the maps the
+// stages build holds the outcome of every stage for every spelling, which
+// ClickHouse expands at each reference.
+type labelReads struct {
+	// record is what the stages left of the record's own label.
+	record func(name string) keyRead
+	// label is what the row holds, given labels, its labels map.
+	label func(labels chplan.Expr, name string) keyRead
+	// parsed reports whether a parser can have put name in the labels map.
+	parsed func(name string) bool
+	// changed is set once a stage other than a parser changed a label.
+	changed bool
+}
 
 // isErrorLabel reports whether name is one of the labels the reference keeps
 // the errors of a line under.
@@ -31,81 +41,99 @@ func isErrorLabel(name string) bool {
 	return name == syntax.ErrorLabel || name == syntax.ErrorDetailsLabel || name == syntax.PreserveErrorLabel
 }
 
-// storedReads reads the maps the table stores, under every OTel spelling of
-// the name, as a stage's own maps are read ([mapRead]): the stream label ahead
-// of structured metadata of the same name, which the reference renames with
-// [duplicateSuffix].
+// storedReads is the reads of a row no stage changed. The reference has no
+// label whose value is empty, so neither has the record.
 func storedReads(s schema.Logs) labelReads {
-	return func(_ chplan.Expr, name string) (keyRead, bool) {
-		if isErrorLabel(name) {
-			return keyRead{}, false
+	record := func(name string) keyRead {
+		values := spelledValues(&chplan.ColumnRef{Name: s.ResourceAttributesColumn}, name)
+		if s.AttributesColumn != "" {
+			values = append(values, spelledValues(&chplan.ColumnRef{Name: s.AttributesColumn}, name)...)
 		}
-		stream := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
-		present := labelPresenceOnMap(s, stream, name)
-		for _, spelling := range labelSpellings(name)[1:] {
-			present = orExpr(present, liveMapPresence(stream, spelling))
-		}
-		return keyRead{present: present, value: mapRead(s, stream, name).value}, true
+		return keyRead{present: anyHeld(values), value: firstHeld(values)}
+	}
+	return labelReads{
+		record: record,
+		label:  func(_ chplan.Expr, name string) keyRead { return record(name) },
+		parsed: func(string) bool { return false },
 	}
 }
 
-// read is what row holds under name, or false when only the row's maps tell.
+// read is what row holds under name. It reports false for an error label,
+// which a label filter writes to the labels map.
 func (r pipelineRow) read(name string) (keyRead, bool) {
-	if r.reads == nil {
-		return keyRead{}, false
-	}
-	return r.reads(r.labels, name)
-}
-
-// followed is what row holds under name for the reads of a later stage:
-// [pipelineRow.read], or else what the row's maps hold. It reports false for
-// an error label.
-func (r pipelineRow) followed(name string) (keyRead, bool) {
-	if got, ok := r.read(name); ok {
-		return got, true
-	}
 	if isErrorLabel(name) {
 		return keyRead{}, false
 	}
-	return mapRead(r.s, r.labels, name), true
+	return r.reads.label(r.labels, name), true
 }
 
-// mapRead is what labels, a map a stage built, and then the structured
-// metadata hold under name. A parser keeps a stream label under the spelling
-// the table stores it under, so every spelling is read.
-func mapRead(s schema.Logs, labelsMap chplan.Expr, name string) keyRead {
-	spellings := labelSpellings(name)
-	inLabels := liveMapPresence(labelsMap, name)
-	for _, spelling := range spellings[1:] {
-		inLabels = orExpr(inLabels, liveMapPresence(chplan.CloneExpr(labelsMap), spelling))
-	}
-	value := qlcommon.OTelDottedFallbackChain(labelsMap, spellings)
-	if s.AttributesColumn == "" {
-		return keyRead{present: inLabels, value: value}
-	}
-	return keyRead{
-		present: orExpr(inLabels, structuredMetadataPresence(s, name)),
-		value:   fnCall(chplan.FnIf, chplan.CloneExpr(inLabels), value, attributeLookupColumn(s.AttributesColumn, name)),
-	}
-}
-
-// staged is [pipelineRow.read] on a row whose labels a stage changed. It
-// reports false on any other row, whose labels [structuredOrStreamLookup] reads.
-func (r pipelineRow) staged(name string) (keyRead, bool) {
+// stagedRead is [pipelineRow.read] for a label filter and the source of an
+// unwrap. It reports false where no stage but a parser changed the label,
+// which [structuredOrStreamLookupOnMap] reads.
+func (r pipelineRow) stagedRead(name string) (keyRead, bool) {
 	if col, ok := r.labels.(*chplan.ColumnRef); ok && col.Name == r.s.ResourceAttributesColumn {
+		return keyRead{}, false
+	}
+	if r.reads.parsed(name) && !r.reads.changed {
 		return keyRead{}, false
 	}
 	return r.read(name)
 }
 
-// filterRead is [pipelineRow.staged] for a label filter, which reads which map
-// holds the label as the stage's own maps do ([presenceFromKeys]).
-func (r pipelineRow) filterRead(name string) (keyRead, bool) {
-	got, ok := r.staged(name)
-	if ok && r.keyed != nil {
-		got.value = presenceFromKeys(got.value, r.keyed)
+// orInMap is k, or what labelsMap holds under name on a row that k is absent
+// from.
+func (k keyRead) orInMap(labelsMap chplan.Expr, name string) keyRead {
+	inMap := liveMapPresence(chplan.CloneExpr(labelsMap), name)
+	value := &chplan.MapAccess{Map: chplan.CloneExpr(labelsMap), Key: &chplan.LitString{V: name}}
+	if lit, ok := k.value.(*chplan.LitString); ok && lit.V == "" {
+		return keyRead{present: inMap, value: value}
 	}
-	return got, ok
+	values := []chplan.Expr{k.value}
+	if chain, ok := k.value.(*chplan.FuncCall); ok && chain.Fn == chplan.FnMultiIf {
+		// The record's values stay one chain of [firstHeld].
+		values = nil
+		for i := 1; i < len(chain.Args); i += 2 {
+			values = append(values, chain.Args[i])
+		}
+		values = append(values, chain.Args[len(chain.Args)-1])
+	}
+	return keyRead{present: orExpr(k.present, inMap), value: firstHeld(append(values, value))}
+}
+
+// spelledValues are the values m holds under each spelling of name.
+func spelledValues(m chplan.Expr, name string) []chplan.Expr {
+	var values []chplan.Expr
+	for _, spelling := range labelSpellings(name) {
+		values = append(values, &chplan.MapAccess{Map: chplan.CloneExpr(m), Key: &chplan.LitString{V: spelling}})
+	}
+	return values
+}
+
+// firstHeld is the first of values that is not empty, or empty.
+func firstHeld(values []chplan.Expr) chplan.Expr {
+	last := len(values) - 1
+	if last == 0 {
+		return values[0]
+	}
+	var args []chplan.Expr
+	for _, value := range values[:last] {
+		args = append(args, isHeld(value), value)
+	}
+	return fnCall(chplan.FnMultiIf, append(args, values[last])...)
+}
+
+// anyHeld is the predicate that one of values is not empty.
+func anyHeld(values []chplan.Expr) chplan.Expr {
+	var held chplan.Expr
+	for _, value := range values {
+		held = orExpr(held, isHeld(value))
+	}
+	return held
+}
+
+// isHeld is the predicate that value is not empty.
+func isHeld(value chplan.Expr) chplan.Expr {
+	return &chplan.Binary{Op: chplan.OpNe, Left: chplan.CloneExpr(value), Right: &chplan.LitString{V: ""}}
 }
 
 // holdsWhere is k on the rows for which kept holds, and absent elsewhere.
@@ -116,20 +144,25 @@ func (k keyRead) holdsWhere(kept chplan.Expr) keyRead {
 	}
 }
 
-// through is row's reads after a stage that changes what the row holds under
-// a name, before, to after(name, before).
-func (r pipelineRow) through(after func(name string, before keyRead) keyRead) labelReads {
-	return func(_ chplan.Expr, name string) (keyRead, bool) {
-		before, ok := r.followed(name)
-		if !ok {
-			return keyRead{}, false
-		}
-		return after(name, before), true
+// through is row's reads after a stage that is no parser and changes what a
+// name holds, before, to after(name, before).
+func (r pipelineRow) through(after func(name string, before keyRead) keyRead) *labelReads {
+	return &labelReads{
+		record:  func(name string) keyRead { return after(name, r.reads.record(name)) },
+		label:   func(_ chplan.Expr, name string) keyRead { return after(name, r.reads.label(r.labels, name)) },
+		parsed:  r.reads.parsed,
+		changed: true,
 	}
 }
 
+// incoming is row's reads for a stage that defines more than one labels map:
+// what it does not change is read as row holds it.
+func (r pipelineRow) incoming() labelReads {
+	return *r.through(func(_ string, before keyRead) keyRead { return before })
+}
+
 // droppedReads is row's reads after a `| drop` with entries.
-func (r pipelineRow) droppedReads(entries []syntax.NamedLabelMatcher) labelReads {
+func (r pipelineRow) droppedReads(entries []syntax.NamedLabelMatcher) *labelReads {
 	return r.through(func(name string, before keyRead) keyRead {
 		var dropped chplan.Expr
 		for _, e := range entries {
@@ -148,7 +181,7 @@ func (r pipelineRow) droppedReads(entries []syntax.NamedLabelMatcher) labelReads
 }
 
 // keptReads is row's reads after a `| keep` with entries.
-func (r pipelineRow) keptReads(entries []syntax.NamedLabelMatcher) labelReads {
+func (r pipelineRow) keptReads(entries []syntax.NamedLabelMatcher) *labelReads {
 	return r.through(func(name string, before keyRead) keyRead {
 		kept, unconditional := keepPredicateForKey(entries, name, func(m *labels.Matcher) chplan.Expr {
 			return matcherOn(chplan.CloneExpr(before.value), m)
@@ -163,67 +196,73 @@ func (r pipelineRow) keptReads(entries []syntax.NamedLabelMatcher) labelReads {
 	})
 }
 
-// extractedReads is row's reads after a stage that extracts names: each goes
-// to the labels map under its own name, or under its name with
-// [duplicateSuffix] when the record has a label of that name.
-func (r pipelineRow) extractedReads(names map[string]chplan.Expr) labelReads {
-	if r.reads == nil {
-		return nil
-	}
-	return func(_ chplan.Expr, name string) (keyRead, bool) {
-		if _, extracted := names[strings.TrimSuffix(name, duplicateSuffix)]; extracted {
-			return keyRead{}, false
+// written is r, the reads a `| label_format` has left so far, after a format
+// wrote name to the labels map on the rows for which where holds, or on every
+// row when it is nil.
+func (r labelReads) written(name string, where chplan.Expr) labelReads {
+	out := r.without(name)
+	if where != nil {
+		out.record = func(read string) keyRead {
+			if read != name {
+				return r.record(read)
+			}
+			return r.record(name).holdsWhere(notExpr(chplan.CloneExpr(where)))
 		}
-		return r.read(name)
 	}
-}
-
-// formattedLabels are the labels a `| label_format` changes, by name: what a
-// row holds under the name where the stage did not write it, nil when the
-// stage only deleted it.
-type formattedLabels map[string]func(name string) (keyRead, bool)
-
-// written is f after the stage wrote name, on some rows or on all, over
-// before, the reads of the row it runs on.
-func (f formattedLabels) written(name string, before func(string) (keyRead, bool)) formattedLabels {
-	out := maps.Clone(f)
-	switch unwritten, changed := f[name]; {
-	case !changed:
-		out[name] = before
-	case unwritten == nil:
-		out[name] = func(string) (keyRead, bool) { return *absentKey(), true }
-	}
-	return out
-}
-
-// deleted is f after the stage deleted name.
-func (f formattedLabels) deleted(name string) formattedLabels {
-	out := maps.Clone(f)
-	out[name] = nil
-	return out
-}
-
-// reads is what the stage leaves of row, the row it runs on. A label it
-// writes is in the labels map under its own name; over a label that is read
-// in row's maps, it is read in the maps the stage leaves.
-func (f formattedLabels) reads(row pipelineRow) labelReads {
-	return func(labelsMap chplan.Expr, name string) (keyRead, bool) {
-		unwritten, changed := f[name]
-		switch {
-		case !changed:
-			return row.followed(name)
-		case unwritten == nil:
-			return *absentKey(), true
+	out.label = func(labelsMap chplan.Expr, read string) keyRead {
+		before := r.label(labelsMap, read)
+		if read != name {
+			return before
 		}
-		was, ok := unwritten(name)
-		if !ok {
-			return keyRead{}, false
+		value := &chplan.MapAccess{Map: chplan.CloneExpr(labelsMap), Key: &chplan.LitString{V: name}}
+		if where == nil {
+			return keyRead{present: &chplan.LitBool{V: true}, value: value}
 		}
-		inMap := liveMapPresence(labelsMap, name)
 		return keyRead{
-			present: orExpr(inMap, was.present),
-			value: fnCall(chplan.FnIf, chplan.CloneExpr(inMap),
-				&chplan.MapAccess{Map: chplan.CloneExpr(labelsMap), Key: &chplan.LitString{V: name}}, was.value),
-		}, true
+			present: orExpr(chplan.CloneExpr(where), before.present),
+			value:   fnCall(chplan.FnIf, chplan.CloneExpr(where), value, before.value),
+		}
+	}
+	return out
+}
+
+// without is r after a format deleted name.
+func (r labelReads) without(name string) labelReads {
+	return labelReads{
+		record: func(read string) keyRead {
+			if read == name {
+				return *absentKey()
+			}
+			return r.record(read)
+		},
+		label: func(labelsMap chplan.Expr, read string) keyRead {
+			if read == name {
+				return *absentKey()
+			}
+			return r.label(labelsMap, read)
+		},
+		parsed:  r.parsed,
+		changed: true,
+	}
+}
+
+// parsedReads is row's reads after a parser that writes names to the labels
+// map, or names known only per row when names is nil. A name the record has a
+// label of is written with [duplicateSuffix].
+func (r pipelineRow) parsedReads(names map[string]chplan.Expr) *labelReads {
+	writes := func(name string) bool {
+		_, extracted := names[strings.TrimSuffix(name, duplicateSuffix)]
+		return names == nil || extracted
+	}
+	return &labelReads{
+		record: r.reads.record,
+		label: func(labelsMap chplan.Expr, name string) keyRead {
+			if !writes(name) {
+				return r.reads.label(r.labels, name)
+			}
+			return r.reads.record(name).orInMap(labelsMap, name)
+		},
+		parsed:  func(name string) bool { return writes(name) || r.reads.parsed(name) },
+		changed: r.reads.changed,
 	}
 }

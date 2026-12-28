@@ -163,13 +163,30 @@ type filterRow struct {
 	// levelState is what the stages before the filter did to
 	// `detected_level`.
 	levelState levelState
-	// read is [pipelineRow.filterRead] of the row the filter is on, or nil.
+	// read is [pipelineRow.stagedRead] of the row the filter is on, or nil.
 	read func(name string) (keyRead, bool)
 	rows *rowLayers
 }
 
 // derivedLevelMatches is the predicate that m, a `detected_level` matcher,
 // matches the level the record gives the row.
+func (f filterRow) recordLevelMatches(m *labels.Matcher, s schema.Logs) chplan.Expr {
+	var args []chplan.Expr
+	for _, value := range streamLevels(s) {
+		args = append(args, isHeld(value), matcherOn(value, m))
+	}
+	return fnCall(chplan.FnMultiIf, append(args, f.derivedLevelMatches(m, s))...)
+}
+
+// streamLevels are the values the record's stream has `detected_level` under.
+// The first that is not empty is the label's value, ahead of the derived
+// level: the reference stores that one with the record under another name
+// where the stream has the label ([labelReads]).
+func streamLevels(s schema.Logs) []chplan.Expr {
+	return spelledValues(&chplan.ColumnRef{Name: s.ResourceAttributesColumn}, DetectedLevelLabel)
+}
+
+// derivedLevelMatches is the predicate that m matches the derived level.
 func (f filterRow) derivedLevelMatches(m *labels.Matcher, s schema.Logs) chplan.Expr {
 	switch {
 	case f.levelSource != nil:
@@ -1588,7 +1605,7 @@ func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chp
 	switch {
 	case !isDetectedLevelLabel(m.Name):
 	case !f.levelState.asDerived():
-		derived := func() chplan.Expr { return f.derivedLevelMatches(m, s) }
+		derived := func() chplan.Expr { return f.recordLevelMatches(m, s) }
 		return andExpr(f.levelState.settles(m, derived), f.levelState.matches(m, derived(), labelsExpr))
 	case f.levelSource != nil:
 		return levelSourceMatches(f.levelSource, m)

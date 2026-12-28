@@ -546,7 +546,7 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // the augmented identity drives the RangeWindow GROUP BY to emit one
 // series per detected_level).
 func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan.Expr {
-	return withDetectedLevelAndColumns(s, baseLabels, levelValue, nil, nil)
+	return withDetectedLevelAndColumns(s, baseLabels, levelValue, nil, nil, nil)
 }
 
 // withDetectedLevelAndColumns is the column-aware companion of
@@ -584,7 +584,7 @@ func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan
 // the label on every row — see [levelState.derived]). When that
 // leaves nothing to synthesize at all, the base labels are returned
 // untouched so the plan carries no vestigial `mapConcat(base, map())`.
-func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr) chplan.Expr {
+func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr, read func(name string) (keyRead, bool)) chplan.Expr {
 	var args []chplan.Expr
 	if levelValue != nil {
 		args = append(args, &chplan.LitString{V: DetectedLevelLabel}, levelValue)
@@ -622,10 +622,18 @@ func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Ex
 	// lambdas and ClickHouse rejects a lambda whose source map is built
 	// by another lambda. A nil value means the pipeline has no parser
 	// stage to consult, and the two raw columns are the whole story.
+	//
+	// `read` is [pipelineRow.stagedRead] of the row: once a stage changed the
+	// labels, the grouping reads a label the way a filter after it does.
 	for _, key := range structuredOuterByKeys(outerByLabels, s) {
 		value := structuredOrStreamLookup(s, key)
 		if parsedLabels != nil {
 			value = structuredOrStreamLookupOnMap(s, parsedLabels, key)
+		}
+		if read != nil {
+			if got, ok := read(key); ok {
+				value = foldConditions(got.value)
+			}
 		}
 		args = append(args, &chplan.LitString{V: key}, value)
 	}

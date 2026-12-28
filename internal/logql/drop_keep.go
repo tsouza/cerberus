@@ -27,7 +27,8 @@ const (
 // distinguishing two streams has to erase it BEFORE the group-by, or
 // ClickHouse aggregates the streams separately and the caller gets two
 // series where Loki returns one (issue #1491). The rules, as a ClickHouse
-// `mapFilter` predicate:
+// `mapFilter` predicate, over every spelling a key can store the label under
+// ([keyIsLabel]):
 //
 //   - `| drop`: a bare entry removes the named key; a matcher entry
 //     (`| drop x="v"`) removes it only when the value also matches.
@@ -58,9 +59,9 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 			// enclosing `by (...)` reads it from there.
 			var names []string
 			for _, f := range st.Formats {
-				names = append(names, f.Name)
+				names = append(names, labelSpellings(f.Name)...)
 				if f.Rename {
-					names = append(names, f.Value)
+					names = append(names, labelSpellings(f.Value)...)
 				}
 			}
 			identity = mapFilterExpr(identity, &chplan.FuncCall{
@@ -177,24 +178,16 @@ func projectionEntryMatches(e syntax.NamedLabelMatcher) chplan.Expr {
 		if e.Name == "" {
 			return nil
 		}
-		return keyEquals(e.Name)
+		return keyIsLabel(e.Name)
 	}
 	return &chplan.Binary{
 		Op:   chplan.OpAnd,
-		Left: keyEquals(e.Matcher.Name),
+		Left: keyIsLabel(e.Matcher.Name),
 		Right: &chplan.Binary{
 			Op:    matchOp(e.Matcher.Type),
 			Left:  &chplan.BareIdent{Name: projectionValueParam},
 			Right: &chplan.LitString{V: e.Matcher.Value},
 		},
-	}
-}
-
-func keyEquals(name string) chplan.Expr {
-	return &chplan.Binary{
-		Op:    chplan.OpEq,
-		Left:  &chplan.BareIdent{Name: projectionKeyParam},
-		Right: &chplan.LitString{V: name},
 	}
 }
 
