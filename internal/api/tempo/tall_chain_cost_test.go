@@ -16,14 +16,11 @@ import (
 // a given number of operators: the arithmetic chain, the spanset `||` and
 // `>>` chains, and a chain of `&&` with one pair of parentheses around each
 // operation, as many levels of parentheses deep as it has operators. Every
-// shape's length is linear in its operators (tallestUnderSizeCap).
+// shape's length is linear in its operators (tallestUnder).
 //
-// growth is how many times more operators the taller of the two chains whose
-// costs are compared has. The further apart the two are, the more a
-// measurement may be off before a linear cost passes the ceiling
-// (tallChainGrowthExponentCeiling): 4x at a growth of 16, 2x at a growth of
-// 4, which shared runners exceed. The arithmetic chain stays at 4, because at
-// a sixteenth of its tallest it is short enough to be lowered another way
+// sizeCap is the query size cap the shape is measured under. The arithmetic
+// chain is measured under four times the default, because at a sixteenth of
+// the default's tallest chain it is short enough to be lowered another way
 // (maxRegionedArithmeticOperations).
 //
 // #4688 measured the parenthesised chain as levels of 100 `&&` each. A pass
@@ -34,35 +31,42 @@ import (
 // ceiling. One operator per level makes the same walk the operators squared,
 // and it grows 15.4x.
 var tallChainShapes = map[string]struct {
-	query  func(operators int) string
-	growth int
+	query   func(operators int) string
+	sizeCap int
 }{
 	"arithmetic": {
-		query:  func(n int) string { return "{ .a" + strings.Repeat(" + 1", n) + " = 1 }" },
-		growth: 4,
+		query:   func(n int) string { return "{ .a" + strings.Repeat(" + 1", n) + " = 1 }" },
+		sizeCap: 4 * schema.DefaultMaxQueryExpressionSizeBytes,
 	},
 	"spanset ||": {
-		query:  func(n int) string { return "{ }" + strings.Repeat("||{ }", n) },
-		growth: 16,
+		query:   func(n int) string { return "{ }" + strings.Repeat("||{ }", n) },
+		sizeCap: schema.DefaultMaxQueryExpressionSizeBytes,
 	},
 	"structural >>": {
-		query:  func(n int) string { return "{ }" + strings.Repeat(">>{ }", n) },
-		growth: 16,
+		query:   func(n int) string { return "{ }" + strings.Repeat(">>{ }", n) },
+		sizeCap: schema.DefaultMaxQueryExpressionSizeBytes,
 	},
 	"parenthesised &&": {
 		query: func(n int) string {
 			return "{ } | " + strings.Repeat("(", n) + "{ }" + strings.Repeat("&&{ })", n)
 		},
-		growth: 16,
+		sizeCap: schema.DefaultMaxQueryExpressionSizeBytes,
 	},
 }
 
+// tallChainGrowth is how many times more operators the taller of the two
+// chains whose costs are compared has. The further apart the two are, the
+// more a measurement may be off before a linear cost passes the ceiling
+// (tallChainGrowthExponentCeiling): 4x at a growth of 16, 2x at a growth of
+// 4, which shared runners exceed.
+const tallChainGrowth = 16
+
 // tallChainGrowthExponentCeiling is the largest exponent k for which the
 // cost may grow as a power of the chain's operators: the cost may grow at
-// most growth^k-fold when the operators grow growth-fold. A linear cost grows
-// by exponent 1 and a pass that walks the chain beneath every level of it by
-// exponent 2; the ceiling sits halfway between them, at 64x for a chain
-// sixteen times taller against the 16x of a linear cost and the 256x of a
+// most tallChainGrowth^k-fold. A linear cost grows by exponent 1 and a pass
+// that walks the chain beneath every level of it by exponent 2; the ceiling
+// sits halfway between them, at 64x for a chain sixteen times taller against
+// the 16x of a linear cost and the 256x of a
 // quadratic one.
 const tallChainGrowthExponentCeiling = 1.5
 
@@ -74,17 +78,17 @@ const tallChainGrowthExponentCeiling = 1.5
 // 4x the operators that way, and 4x run after run.
 const tallChainRuns = 5
 
-// tallestUnderSizeCap is the most operators a chain of the shape may have
-// under the default query size cap (Traces.MaxQueryExpressionSizeBytes).
-func tallestUnderSizeCap(shape func(operators int) string) int {
+// tallestUnder is the most operators a chain of the shape may have under
+// sizeCap, a query size cap (Traces.MaxQueryExpressionSizeBytes).
+func tallestUnder(sizeCap int, shape func(operators int) string) int {
 	head, perOperator := len(shape(0)), len(shape(1))-len(shape(0))
-	return (schema.DefaultMaxQueryExpressionSizeBytes - head) / perOperator
+	return (sizeCap - head) / perOperator
 }
 
 // TestTallChainCostIsLinear pins #4688: parsing, validating, lowering and
 // emitting a tall chain, as /api/search does, costs CPU time linear in its
-// operators. Each shape is measured at the most operators the default size
-// cap admits and at a growth-th of that, and the cost may grow by an
+// operators. Each shape is measured at the most operators its size
+// cap admits and at a tallChainGrowth-th of that, and the cost may grow by an
 // exponent of at most tallChainGrowthExponentCeiling between them. The
 // arithmetic chain is longer than the lowering's
 // maxRegionedArithmeticOperations at both heights, so both costs are of its
@@ -93,13 +97,12 @@ func tallestUnderSizeCap(shape func(operators int) string) int {
 // nor the goroutines other tests leave behind, which the process's CPU time
 // counts. Not parallel: the measurement stops the collector.
 func TestTallChainCostIsLinear(t *testing.T) {
-	h := New(pipelineStubQuerier{}, schema.DefaultOTelTraces(), "v1.0.0-test", nil)
 	// The least of tallChainRuns measurements of the query's cost. The
 	// collector runs between the measurements, not during them: its cost
 	// scanning the stack of a deep recursion grows with the heap the query
 	// builds, apart from the passes'. Nothing on the search path starts a
 	// goroutine, so the query's whole cost is spent on the measured thread.
-	cost := func(query string) time.Duration {
+	cost := func(h *Handler, query string) time.Duration {
 		vals := url.Values{}
 		vals.Set("q", query)
 		return costtest.Least(tallChainRuns, func() time.Duration {
@@ -114,18 +117,21 @@ func TestTallChainCostIsLinear(t *testing.T) {
 			return elapsed
 		})
 	}
+	ceiling := math.Pow(tallChainGrowth, tallChainGrowthExponentCeiling)
 	for name, shape := range tallChainShapes {
 		t.Run(name, func(t *testing.T) {
-			ceiling := math.Pow(float64(shape.growth), tallChainGrowthExponentCeiling)
-			short := tallestUnderSizeCap(shape.query) / shape.growth
-			tall := short * shape.growth
-			shortCost, tallCost := cost(shape.query(short)), cost(shape.query(tall))
+			traces := schema.DefaultOTelTraces()
+			traces.MaxQueryExpressionSizeBytes = shape.sizeCap
+			h := New(pipelineStubQuerier{}, traces, "v1.0.0-test", nil)
+			short := tallestUnder(shape.sizeCap, shape.query) / tallChainGrowth
+			tall := short * tallChainGrowth
+			shortCost, tallCost := cost(h, shape.query(short)), cost(h, shape.query(tall))
 			growth := float64(tallCost) / float64(shortCost)
 			t.Logf("%v at %d operators, %v at %d: %.2fx", shortCost, short, tallCost, tall, growth)
 			if growth > ceiling {
 				t.Errorf("%v at %d operators, %v at %d: %.1fx for %dx the operators, exponent %.2f, past %.1fx (exponent %.1f)",
-					shortCost, short, tallCost, tall, growth, shape.growth,
-					math.Log(growth)/math.Log(float64(shape.growth)), ceiling, tallChainGrowthExponentCeiling)
+					shortCost, short, tallCost, tall, growth, tallChainGrowth,
+					math.Log(growth)/math.Log(tallChainGrowth), ceiling, tallChainGrowthExponentCeiling)
 			}
 		})
 	}
