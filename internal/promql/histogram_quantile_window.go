@@ -884,9 +884,18 @@ func firstInTimeExpr(values, order chplan.Expr) chplan.Expr {
 // chsql.Frag and so cannot call it directly. Any other temporality
 // reading (CUMULATIVE, or the legacy zero/UNSPECIFIED default, or a nil
 // temporality) keeps the reset-rule sum. See issue #1628.
-// The time-ordered values are read three times below — the two ends of
-// the consecutive-pair map and, on the DELTA branch, the leading sample —
-// so they are bound once with hqLet rather than re-rendered per read.
+//
+// The DELTA branch adds the values in TIME order, not in the order `values`
+// holds them: that is a groupArray's, the order ClickHouse read the rows
+// in, and float addition answers a different last digit for a different
+// order (issue #5088). In time order the branch is `running(last) -
+// running(first)` to the bit: what reference Prometheus computes over the
+// same series stored as the running total.
+//
+// The time-ordered values are read several times below — the two ends of
+// the consecutive-pair map and, on the DELTA branch, the sum and the
+// leading sample — so they are bound once with hqLet rather than
+// re-rendered per read.
 func counterIncreaseFold(values, order, temporality, resets chplan.Expr) chplan.Expr {
 	inTimeOrder := &chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{
 		&chplan.Lambda{
@@ -941,7 +950,7 @@ func counterIncreaseFold(values, order, temporality, resets chplan.Expr) chplan.
 		earliest := &chplan.Subscript{Container: sorted, Key: &chplan.LitInt{V: 1}}
 		delta := &chplan.Binary{
 			Op:    chplan.OpSub,
-			Left:  &chplan.FuncCall{Fn: chplan.FnArraySum, Args: []chplan.Expr{values}},
+			Left:  &chplan.FuncCall{Fn: chplan.FnArraySum, Args: []chplan.Expr{sorted}},
 			Right: earliest,
 		}
 		return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{

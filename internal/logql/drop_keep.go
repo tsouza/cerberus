@@ -1,8 +1,6 @@
 package logql
 
 import (
-	"github.com/prometheus/prometheus/model/labels"
-
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 )
@@ -42,12 +40,7 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 	if !ok {
 		return identity
 	}
-	return narrowIdentityByStages(identity, pipe.MultiStages)
-}
-
-// narrowIdentityByStages is [narrowIdentityByProjection] over stages.
-func narrowIdentityByStages(identity chplan.Expr, stages []syntax.StageExpr) chplan.Expr {
-	for _, stage := range stages {
+	for _, stage := range pipe.MultiStages {
 		switch st := stage.(type) {
 		case *syntax.DropLabelsExpr:
 			if pred := anyProjectionEntryMatches(st.Matchers()); pred != nil {
@@ -88,35 +81,84 @@ func narrowIdentityByStages(identity chplan.Expr, stages []syntax.StageExpr) chp
 	return identity
 }
 
-// stagesParsedOver returns the `| drop`, `| keep` and `| label_format` stages
-// of sel whose outcome a later parser, one that extracts whatever the line
-// holds, can undo by extracting a label again. The reference extracts no label
-// twice, so the label stays as the stage left it; the labels map does not
-// record that (#5118), and a series identity taken from it is narrowed by
-// these stages. A `| drop` or `| keep` ahead of every parser decides nothing
-// about the labels the parsers extract.
-func stagesParsedOver(sel syntax.LogSelectorExpr) []syntax.StageExpr {
-	pipe, ok := sel.(*syntax.PipelineExpr)
+// projectSyntheticLabelValue applies a pipeline's `| drop` / `| keep`
+// stages, in pipeline order, to ONE SYNTHETIC label — a key cerberus
+// splices into the series identity after [narrowIdentityByProjection]
+// has already filtered the real map entries, so the `mapFilter`
+// predicate never sees it. Today the only such key is the synthesized
+// `detected_level` (see [detectedLevelIdentityExpr]).
+//
+// The projection is expressed on the synthetic key's VALUE instead of
+// on the map: callers splice the result into a `map(<key>, <value>)`
+// that an enclosing `mapFilter((k, v) -> v != ”)` already prunes, so a
+// value of `”` removes the entry exactly like a filtered-out map key.
+// `newValue` is called once per use site rather than taking a single
+// expression, so the predicate and the retained value are independent
+// trees (no shared node aliased into two positions of the plan).
+//
+// The three outcomes:
+//
+//   - nil — the pipeline removes the key on EVERY row: a bare
+//     `| drop <key>`, a non-empty `| keep` list no entry of which can
+//     ever match the key, or a `| label_format` that writes the key or
+//     renames it away.
+//   - `newValue()` — no stage touches the key.
+//   - `if(<survives>, newValue(), ”)` — value-matcher entries
+//     (`| drop detected_level="info"`, `| keep detected_level=~"e.*"`)
+//     decide per row, so the retention rides as a row predicate.
+//
+// A non-pipeline selector has no projection stages and returns the
+// value untouched.
+func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() chplan.Expr) chplan.Expr {
+	pipe, ok := expr.(*syntax.PipelineExpr)
 	if !ok {
-		return nil
+		return newValue()
 	}
-	var undone, since []syntax.StageExpr
-	parsed := false
+	var survives chplan.Expr
 	for _, stage := range pipe.MultiStages {
-		switch stage.(type) {
-		case *syntax.LabelFmtExpr:
-			since = append(since, stage)
-		case *syntax.DropLabelsExpr, *syntax.KeepLabelsExpr:
-			if parsed {
-				since = append(since, stage)
+		switch st := stage.(type) {
+		case *syntax.DropLabelsExpr:
+			for _, e := range st.Matchers() {
+				if e.Matcher == nil {
+					if e.Name == key {
+						return nil
+					}
+					continue
+				}
+				if e.Matcher.Name != key {
+					continue
+				}
+				survives = andExpr(survives, &chplan.FuncCall{
+					Fn:   chplan.FnNot,
+					Args: []chplan.Expr{syntheticValueMatches(e, newValue())},
+				})
 			}
-		case *syntax.LineParserExpr, *syntax.LogfmtParserExpr:
-			undone, since, parsed = append(undone, since...), nil, true
-		case *syntax.LogfmtExpressionParserExpr, *syntax.JSONExpressionParserExpr:
-			parsed = true
+		case *syntax.LabelFmtExpr:
+			// A `| label_format` that writes the key, or renames it to
+			// another name, leaves the synthetic value behind: the labels
+			// map carries whatever the stage wrote.
+			for _, f := range st.Formats {
+				if f.Name == key || (f.Rename && f.Value == key) {
+					return nil
+				}
+			}
+		case *syntax.KeepLabelsExpr:
+			kept, unconditional := keepPredicateForKey(st.Matchers(), key, newValue)
+			if !unconditional {
+				if kept == nil {
+					return nil
+				}
+				survives = andExpr(survives, kept)
+			}
 		}
 	}
-	return undone
+	if survives == nil {
+		return newValue()
+	}
+	return &chplan.FuncCall{
+		Fn:   chplan.FnIf,
+		Args: []chplan.Expr{survives, newValue(), &chplan.LitString{V: ""}},
+	}
 }
 
 // keepPredicateForKey reduces a `| keep` stage's entries to the
@@ -130,7 +172,7 @@ func stagesParsedOver(sel syntax.LogSelectorExpr) []syntax.StageExpr {
 // Reserved error labels are not consulted: [specialLabelKeyPredicate]'s
 // always-kept set is real map keys, and no synthetic identity key is a
 // member of it.
-func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches func(*labels.Matcher) chplan.Expr) (chplan.Expr, bool) {
+func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, newValue func() chplan.Expr) (chplan.Expr, bool) {
 	if len(entries) == 0 {
 		return nil, true
 	}
@@ -145,7 +187,7 @@ func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches
 		if e.Matcher.Name != key {
 			continue
 		}
-		next := matches(e.Matcher)
+		next := syntheticValueMatches(e, newValue())
 		if pred == nil {
 			pred = next
 			continue
@@ -153,6 +195,18 @@ func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches
 		pred = &chplan.Binary{Op: chplan.OpOr, Left: pred, Right: next}
 	}
 	return pred, false
+}
+
+// syntheticValueMatches builds the `<value> <op> '<literal>'`
+// comparison a drop/keep VALUE matcher tests. The synthetic key's value
+// is an expression rather than a `mapFilter` lambda parameter, so this
+// is [projectionEntryMatches]'s value half with `v` substituted.
+func syntheticValueMatches(e syntax.NamedLabelMatcher, value chplan.Expr) chplan.Expr {
+	return &chplan.Binary{
+		Op:    matchOp(e.Matcher.Type),
+		Left:  value,
+		Right: &chplan.LitString{V: e.Matcher.Value},
+	}
 }
 
 // andExpr AND-folds `next` onto `pred`, treating a nil `pred` as "no
@@ -208,35 +262,45 @@ func projectionEntryMatches(e syntax.NamedLabelMatcher) chplan.Expr {
 		if e.Name == "" {
 			return nil
 		}
-		return keyIsLabel(e.Name)
+		return keyEquals(e.Name)
 	}
 	return &chplan.Binary{
-		Op:    chplan.OpAnd,
-		Left:  keyIsLabel(e.Matcher.Name),
-		Right: matcherOn(&chplan.BareIdent{Name: projectionValueParam}, e.Matcher),
+		Op:   chplan.OpAnd,
+		Left: keyEquals(e.Matcher.Name),
+		Right: &chplan.Binary{
+			Op:    matchOp(e.Matcher.Type),
+			Left:  &chplan.BareIdent{Name: projectionValueParam},
+			Right: &chplan.LitString{V: e.Matcher.Value},
+		},
+	}
+}
+
+func keyEquals(name string) chplan.Expr {
+	return &chplan.Binary{
+		Op:    chplan.OpEq,
+		Left:  &chplan.BareIdent{Name: projectionKeyParam},
+		Right: &chplan.LitString{V: name},
 	}
 }
 
 // specialLabelKeyPredicate matches the reserved error labels `| keep`
 // always retains.
 func specialLabelKeyPredicate() chplan.Expr {
-	list := make([]chplan.Expr, len(specialLabels))
-	for i, name := range specialLabels {
-		list[i] = &chplan.LitString{V: name}
+	return &chplan.InList{
+		Left: &chplan.BareIdent{Name: projectionKeyParam},
+		List: []chplan.Expr{
+			&chplan.LitString{V: syntax.ErrorLabel},
+			&chplan.LitString{V: syntax.ErrorDetailsLabel},
+			&chplan.LitString{V: syntax.PreserveErrorLabel},
+		},
 	}
-	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}
 }
 
-// specialLabels are the reserved error labels.
-var specialLabels = []string{syntax.ErrorLabel, syntax.ErrorDetailsLabel, syntax.PreserveErrorLabel}
-
-// keyIn matches a map entry whose key is one of names, in any spelling.
+// keyIn matches a map entry whose key is one of names.
 func keyIn(names []string) chplan.Expr {
-	var list []chplan.Expr
-	for _, n := range names {
-		for _, c := range labelSpellings(n) {
-			list = append(list, &chplan.LitString{V: c})
-		}
+	list := make([]chplan.Expr, len(names))
+	for i, n := range names {
+		list[i] = &chplan.LitString{V: n}
 	}
 	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}
 }

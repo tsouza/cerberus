@@ -194,7 +194,7 @@ func rangeWindowIdentityExpr(t *testing.T, n chplan.Node) chplan.Expr {
 
 // The two tests below pin both mutant halves of the
 // [applyUnwrapPostFilters] hasMarks return
-// range_aggregation.go:`return rows.define(unwrapPostLabelsAlias, wrapLabelsWithMarks(row.labels, marks)), len(marks) > 0, nil`.
+// range_aggregation.go:`return labelsExpr, len(marks) > 0, nil`.
 //
 // They call applyUnwrapPostFilters DIRECTLY rather than observing the
 // lowered plan's series identity, because the plan-level observation
@@ -204,6 +204,8 @@ func rangeWindowIdentityExpr(t *testing.T, n chplan.Node) chplan.Expr {
 // convertBytes's — cerberus issue #3183), so `unwrapHasErrorMarks` is
 // true for an unwrap query whatever the POST-filters do, and an
 // assertion on the identity wrapper would pass under either mutant.
+// The return expression itself is unchanged and still the mutation
+// target; only where the tests observe it moved.
 
 // TestUnwrapPostFilterMarksGateErrorBypass_Negation pins the
 // CONDITIONALS_NEGATION half. `| status > 100` is a NumericLabelFilter,
@@ -257,11 +259,11 @@ func unwrapPostFilterHasMarks(t *testing.T, query string) bool {
 	}
 
 	innerLc := lc.withMatcherWindowExtension(ra.Left.Interval + ra.Left.Offset)
-	rows, prow, err := lowerLogRange(ra.Left, s, innerLc, nil, nil)
+	rows, prow, level, err := lowerLogRange(ra.Left, s, innerLc)
 	if err != nil {
 		t.Fatalf("lowerLogRange: %v", err)
 	}
-	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, prow)
+	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, s, prow.labels, level)
 	if err != nil {
 		t.Fatalf("applyUnwrapPostFilters: %v", err)
 	}

@@ -13,7 +13,7 @@
           "if len(named) == 0"
         ],
         "callers": [
-          "lowerParserStage"
+          "lowerStage"
         ]
       }
     },
@@ -29,7 +29,7 @@
           "if err != nil"
         ],
         "callers": [
-          "lowerParserStage"
+          "lowerStage"
         ]
       }
     },
@@ -46,7 +46,7 @@
           "if _, dup := seen[n]; dup"
         ],
         "callers": [
-          "lowerParserStage"
+          "lowerStage"
         ]
       }
     },
@@ -61,7 +61,7 @@
           "if pattern == \"\""
         ],
         "callers": [
-          "lowerParserStage"
+          "lowerStage"
         ]
       }
     }

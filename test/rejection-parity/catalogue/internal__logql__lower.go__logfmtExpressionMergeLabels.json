@@ -12,7 +12,7 @@
           "if ext.Identifier == \"\""
         ],
         "callers": [
-          "lowerParserStage"
+          "lowerStage"
         ]
       }
     }

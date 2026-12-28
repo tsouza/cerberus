@@ -37,7 +37,7 @@ import (
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
-// (see [detectedLevelSourceExpr]'s doc comment for the upstream
+// (see [detectedLevelIdentityExpr]'s doc comment for the upstream
 // detection sources cerberus mirrors, and for how a `| drop` / `| keep`
 // stage projects the label away again). It stores the level as each
 // entry's structured metadata. A response without `categorize-labels`
@@ -52,8 +52,7 @@ import (
 // Every pipeline stage runs in the SQL ([lowerPipelineStages]): the line
 // column is the line the last stage leaves, the Attributes column the
 // labels map it leaves — the bare `ResourceAttributes` column when no
-// stage changes the labels and the selector matched none through a
-// top-level column ([selectorMatchedLabels]) — so each row carries the union of
+// stage changes the labels — so each row carries the union of
 // stream-selector labels and every label a stage extracted or wrote, and
 // the metadata column the structured metadata it leaves. [toStreamsWithTransform] groups by the projected
 // label set, so unique (resource-label, extracted-key) tuples land in
@@ -72,19 +71,19 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		return nil, fmt.Errorf("logql: log query is %T (not MatchersExpr or PipelineExpr)", sel)
 	}
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
-	source, level := defineDetectedLevel(rows, s)
-	row := newPipelineRow(s, selectorMatchedLabels(stream, s), source, level)
-	row.line = &chplan.ColumnRef{Name: s.BodyColumn}
+	_, level := defineDetectedLevel(rows, s)
+	row := newPipelineRow(s)
 	if pipeline != nil {
+		lc.row.level = level
 		var err error
-		if row, err = lowerPipelineStages(pipeline, row, lc, rows); err != nil {
+		if row, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
 			return nil, err
 		}
 	}
-	levelValue := row.synthetic.level.projected()
-	attrs := row.withMatchedLabels(row.labels)
-	if !lc.CategorizeLabels {
-		attrs = row.withDetectedLevel(row.labels)
+	attrs := row.labels
+	levelValue := detectedLevelIdentityExpr(sel, level)
+	if !lc.CategorizeLabels && levelValue != nil {
+		attrs = withDetectedLevel(s, attrs, levelValue)
 	}
 	projections := []chplan.Projection{
 		{Expr: row.line, Alias: LogLineColumn},

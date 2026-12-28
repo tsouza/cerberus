@@ -64,8 +64,13 @@ func startServer(ctx context.Context, t *testing.T, image string, extra ...testc
 	opts := append([]testcontainers.ContainerCustomizer{
 		tcclickhouse.WithUsername(adminUser),
 		tcclickhouse.WithPassword(adminPassword),
-		tcclickhouse.WithDatabase(serverDB),
-		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"}),
+		testcontainers.WithEnv(map[string]string{
+			"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1",
+			// Every server has serverDB. Naming a database here makes the
+			// image's entrypoint start a first server to create it, stop
+			// that server, and only then start the one the test uses.
+			"CLICKHOUSE_DB": "",
+		}),
 		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
 			hc.NanoCPUs = serverNanoCPUs
 			hc.Memory = serverMemoryBytes
@@ -75,7 +80,9 @@ func startServer(ctx context.Context, t *testing.T, image string, extra ...testc
 	if err != nil {
 		t.Fatalf("start %s: %v", image, err)
 	}
-	t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
+	// Nothing reads the server's data after the test, so it is killed rather
+	// than given time to shut down.
+	t.Cleanup(func() { _ = ctr.Terminate(context.Background(), testcontainers.StopTimeout(0)) })
 
 	host, err := ctr.Host(bootCtx)
 	if err != nil {
@@ -96,6 +103,9 @@ func startServer(ctx context.Context, t *testing.T, image string, extra ...testc
 		t.Fatalf("%s: probe version: %v", image, err)
 	}
 	t.Logf("%s: server version %s", image, s.version)
+	// ClickHouse creates a system log table at its first flush; without this a
+	// probe that reads system.query_log fails on a server that has none yet.
+	s.flushLogs(ctx, t)
 	return s
 }
 

@@ -27,10 +27,8 @@ import (
 // expression, which the production callers supply as a closure.
 const dropKeepValueColumn = "SyntheticValue"
 
-// dropKeepMatches is the per-entry predicate the folds are given.
-func dropKeepMatches(m *labels.Matcher) chplan.Expr {
-	return matcherOn(&chplan.ColumnRef{Name: dropKeepValueColumn}, m)
-}
+// dropKeepNewValue is the newValue closure the folds call once per entry.
+func dropKeepNewValue() chplan.Expr { return &chplan.ColumnRef{Name: dropKeepValueColumn} }
 
 // dropKeepMatcherEntry builds a `| keep foo="bar"`-shaped entry.
 func dropKeepMatcherEntry(t *testing.T, name, value string) syntax.NamedLabelMatcher {
@@ -56,11 +54,11 @@ func TestKeepPredicateForKey_FoldsEveryEntryNamingTheKey(t *testing.T) {
 		dropKeepMatcherEntry(t, key, "a"),
 	}
 
-	pred, unconditional := keepPredicateForKey(entries, key, dropKeepMatches)
+	pred, unconditional := keepPredicateForKey(entries, key, dropKeepNewValue)
 	if unconditional {
 		t.Fatalf("keepPredicateForKey(%q) reported unconditional; want a value predicate", key)
 	}
-	want := dropKeepMatches(entries[1].Matcher)
+	want := syntheticValueMatches(entries[1], dropKeepNewValue())
 	if pred == nil || !pred.Equal(want) {
 		t.Errorf("keepPredicateForKey(%q) = %#v; want %#v — the entry for %q must be skipped, not treated as the end of the list", key, pred, want, "other")
 	}
@@ -77,14 +75,14 @@ func TestKeepPredicateForKey_OrsEveryMatcherOnTheSameKey(t *testing.T) {
 		dropKeepMatcherEntry(t, key, "b"),
 	}
 
-	pred, unconditional := keepPredicateForKey(entries, key, dropKeepMatches)
+	pred, unconditional := keepPredicateForKey(entries, key, dropKeepNewValue)
 	if unconditional {
 		t.Fatalf("keepPredicateForKey(%q) reported unconditional; want a value predicate", key)
 	}
 	want := &chplan.Binary{
 		Op:    chplan.OpOr,
-		Left:  dropKeepMatches(entries[0].Matcher),
-		Right: dropKeepMatches(entries[1].Matcher),
+		Left:  syntheticValueMatches(entries[0], dropKeepNewValue()),
+		Right: syntheticValueMatches(entries[1], dropKeepNewValue()),
 	}
 	if pred == nil || !pred.Equal(want) {
 		t.Errorf("keepPredicateForKey(%q) = %#v; want the OR of both entries (%#v)", key, pred, want)
@@ -108,10 +106,10 @@ func TestAnyProjectionEntryMatches_OrsEveryEntry(t *testing.T) {
 		Op: chplan.OpOr,
 		Left: &chplan.Binary{
 			Op:    chplan.OpOr,
-			Left:  keyIsLabel("a"),
-			Right: keyIsLabel("b"),
+			Left:  keyEquals("a"),
+			Right: keyEquals("b"),
 		},
-		Right: keyIsLabel("c"),
+		Right: keyEquals("c"),
 	}
 	if got == nil || !got.Equal(want) {
 		t.Errorf("anyProjectionEntryMatches = %#v; want the left-folded OR of all three entries (%#v)", got, want)

@@ -110,20 +110,13 @@ const (
 // peak memory, which chDB keeps no query log of.
 func peakMemory(t *testing.T, sess *chdb.Session, query string) int64 {
 	t.Helper()
-	return leastPassing(t, query, func(bytes int64) error { return runWithin(sess, query, bytes) })
-}
-
-// leastPassing is the least memory limit, to within a peakMemoryPrecision-th,
-// under which run succeeds. run must succeed under maxPeakMemory.
-func leastPassing(t *testing.T, name string, run func(bytes int64) error) int64 {
-	t.Helper()
 	lo, hi := int64(minPeakMemory), int64(maxPeakMemory)
-	if err := run(hi); err != nil {
-		t.Fatalf("%s: %v", name, err)
+	if err := runWithin(sess, query, hi); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
 	for hi-lo > hi/peakMemoryPrecision {
 		mid := lo + (hi-lo)/2
-		if run(mid) != nil {
+		if runWithin(sess, query, mid) != nil {
 			lo = mid
 		} else {
 			hi = mid

@@ -265,24 +265,19 @@ func TestLineFormatFailureKeepsTheLineAndMarksTheRow(t *testing.T) {
 }
 
 // TestTemplateReadsTheRowsDetectedLevel pins that a template and a rename
-// read detected_level from the row's normalised level rather than from the
-// stored labels: every row has one, except where an earlier stage dropped it,
-// and there the rename writes nothing.
+// read detected_level from the row's normalised level, which exists when it
+// is not empty, rather than from the stored labels alone.
 func TestTemplateReadsTheRowsDetectedLevel(t *testing.T) {
 	t.Parallel()
 	const level = "`_logql_detected_level`"
 	if got := emittedColumn(t, logPlan(t, `{job="j"} | line_format "[{{ .detected_level }}]"`, LowerOpts{}), "_logql_line_0"); got != "concat('[', "+level+", ']')" {
 		t.Errorf("the line is %s, want the row's level between brackets", got)
 	}
-	const withoutTheOldName = "mapFilter((k, v) -> not((((k = 'detected_level') OR (k = 'detected.level')) OR (k = 'detected/level'))), "
 	renamed := emittedColumn(t, logPlan(t, `{job="j"} | label_format dst=detected_level`, LowerOpts{}), "_logql_labels_0")
-	if want := withoutTheOldName + "mapUpdate(`ResourceAttributes`, map('dst', " + level + ")))"; renamed != want {
-		t.Errorf("the renamed labels are\n%s\nwant\n%s", renamed, want)
-	}
-	const kept = "not(has(array('info', 'inf', 'information'), lower(`_logql_level_source`)))"
-	renamed = emittedColumn(t, logPlan(t, `{job="j"} | drop detected_level="info" | label_format dst=detected_level`, LowerOpts{}), "_logql_labels_1")
-	if want := withoutTheOldName + "mapUpdate(`_logql_labels_0`, if(" + kept + ", map('dst', if(" + kept + ", " + level + ", '')), CAST(array(), 'Map(String,String)'))))"; renamed != want {
-		t.Errorf("the labels renamed after a drop are\n%s\nwant\n%s", renamed, want)
+	for _, want := range []string{"map('dst', " + level + ")", " OR (" + level + " != ''))"} {
+		if !strings.Contains(renamed, want) {
+			t.Errorf("the renamed labels %s do not contain %s", renamed, want)
+		}
 	}
 	other := emittedColumn(t, logPlan(t, `{job="j"} | label_format dst=env`, LowerOpts{}), "_logql_labels_0")
 	if strings.Contains(other, level) {
