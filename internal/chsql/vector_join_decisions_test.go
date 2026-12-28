@@ -43,6 +43,88 @@ func TestJoinGuardRoles(t *testing.T) {
 	}
 }
 
+// TestUnpairedGuard pins the join a VectorJoin that refuses unpaired
+// duplicates emits: the outer join that keeps the "one" operand, matched on
+// the label match alone, whose guard drops the rows nothing pairs with. The
+// same join without the flag is an INNER JOIN pairing duplicated groups, and
+// the flag changes nothing in a join whose "one" side cannot hold one.
+func TestUnpairedGuard(t *testing.T) {
+	t.Parallel()
+	const (
+		leftKept  = "LEFT JOIN"
+		rightKept = "RIGHT JOIN"
+		inner     = "INNER JOIN"
+	)
+	onJob := chplan.VectorMatch{On: true, Labels: []string{"job"}}
+	onNothing := chplan.VectorMatch{On: true}
+	cases := []struct {
+		name     string
+		card     chplan.VectorCard
+		match    chplan.VectorMatch
+		wantJoin string
+		wantOn   string
+		wantWhen string
+	}{
+		{
+			"one-to-one keeps the right operand", chplan.CardOneToOne, onJob, rightKept,
+			"ON L.`Attributes`[?] = R.`Attributes`[?] WHERE",
+			"throwIf(ifNull(L.`_join_n`, 0) + throwIf(R.`_join_n` > 1, '" + chplan.ManyToManyMatchMessage + "') > 1, '" +
+				chplan.MultipleMatchesMessage + "') < ifNull(L.`_join_n`, 0)",
+		},
+		{
+			"group_left keeps the right operand", chplan.CardManyToOne, onNothing, rightKept,
+			"ON L.`_join_mark` = R.`_join_one` WHERE",
+			"throwIf(ifNull(L.`_join_n`, 0) + throwIf(R.`_join_n` > 1, '" + chplan.ManyToManyMatchMessage + "') > 1, '" +
+				chplan.GroupingLabelsMessage + "') < ifNull(L.`_join_n`, 0)",
+		},
+		{
+			"group_right keeps the left operand", chplan.CardOneToMany, onNothing, leftKept,
+			"ON R.`_join_mark` = L.`_join_one` WHERE",
+			"throwIf(ifNull(R.`_join_n`, 0) + throwIf(L.`_join_n` > 1, '" + chplan.ManyToManyMatchLeftMessage + "') > 1, '" +
+				chplan.GroupingLabelsMessage + "') < ifNull(R.`_join_n`, 0)",
+		},
+		{"default matching has no duplicate to refuse", chplan.CardOneToOne, chplan.VectorMatch{}, inner, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			join := &chplan.VectorJoin{
+				Left: joinDecisionOperand(), Right: joinDecisionOperand(),
+				Op: chplan.OpAdd, Card: c.card, Match: c.match,
+				MetricNameColumn: "MetricName", AttributesColumn: "Attributes",
+				TimestampColumn: "TimeUnix", ValueColumn: "Value",
+			}
+			paired, _, err := Emit(context.Background(), join)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(paired, inner) {
+				t.Errorf("without the flag: want an %s; SQL:\n%s", inner, paired)
+			}
+			flagged := *join
+			flagged.RefuseUnpairedDuplicates = true
+			if join.Equal(&flagged) {
+				t.Error("Equal ignores RefuseUnpairedDuplicates")
+			}
+			unpaired, _, err := Emit(context.Background(), &flagged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.wantJoin == inner {
+				if unpaired != paired {
+					t.Errorf("the flag changed the SQL:\n%s\nwithout it:\n%s", unpaired, paired)
+				}
+				return
+			}
+			for _, want := range []string{c.wantJoin, c.wantOn, c.wantWhen} {
+				if !strings.Contains(unpaired, want) {
+					t.Errorf("want %q in the SQL:\n%s", want, unpaired)
+				}
+			}
+		})
+	}
+}
+
 // joinDecisionCols are the sample columns of the plain operand the
 // side-name tests read.
 var joinDecisionCols = chplan.SampleColumns{MetricName: "MetricName", Attributes: "Attributes", Timestamp: "TimeUnix"}

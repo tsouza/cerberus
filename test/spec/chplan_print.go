@@ -537,6 +537,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.ArgAndMaxFusion {
 			b.WriteString(" argAndMaxFusion")
 		}
+		if v.RefuseUnpairedDuplicates {
+			b.WriteString(" refuseUnpairedDuplicates")
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Left, depth+1)
 		printChild(b, visited, v.Right, depth+1)

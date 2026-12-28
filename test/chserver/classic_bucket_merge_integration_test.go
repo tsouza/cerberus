@@ -22,9 +22,7 @@ import (
 )
 
 // classicBuild268 is the bundled 26.8 LTS build, one of the two builds the
-// classic-histogram quantile's memory behaviour is pinned on. Each build is
-// its own single-line constant, the form ch-server-safety-shards.mjs resolves
-// a family shard's images from.
+// classic-histogram quantile's memory behaviour is pinned on.
 const classicBuild268 = "clickhouse/clickhouse-server:26.8.36.3-alpine"
 
 // classicBuild266 is a 26.6 build, the oldest supported line, the other build

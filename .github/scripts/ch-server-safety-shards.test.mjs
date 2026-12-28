@@ -1,38 +1,40 @@
 // ch-server-safety-shards.test.mjs — node:test guard for the ch-server-safety
-// shard plan: the shards cover every test of test/chserver, each cancellation
-// shard selects exactly its build, each family shard exactly its family, and
-// neither a shard that runs nothing nor a failed or skipped shard job can pass.
+// shard plan: every test of test/chserver runs in exactly one shard, a test the
+// planner cannot see still runs, no shard plans past its seconds, and neither a
+// shard that runs nothing nor a failed or skipped shard job can pass.
 
 import { test } from 'node:test';
 import process from 'node:process';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   CANCELLATION_TEST,
-  FAMILY_SHARDS,
-  KIND_CANCELLATION,
-  KIND_FAMILY,
-  KIND_REST,
-  PACKAGE_DIR,
+  DEFAULT_SECONDS,
+  MAX_OVERRUN,
   SHARD_ALL,
-  SHARD_REST,
+  SHARD_SECONDS,
   aggregate,
   builtUnderIntegration,
   cancellationImages,
   cancellationShardId,
+  declarations,
   exactNamePattern,
-  familyImages,
-  familyPattern,
-  familyTests,
-  namedImages,
+  overruns,
+  pack,
   plan,
+  plannedSeconds,
   readPackage,
-  restImages,
   selection,
   selectionArgs,
   shardImages,
+  shards,
+  testImages,
+  testSeconds,
   topLevelTests,
   verdict,
 } from './ch-server-safety-shards.mjs';
@@ -55,31 +57,41 @@ func TestCancellation_CPUBoundEmittedShapesAcrossBuilds(t *testing.T) {
 `;
 const a = 'clickhouse/clickhouse-server:26.6.1.1193-alpine';
 const b = 'clickhouse/clickhouse-server:26.8.10.6-alpine';
-const [family, ...otherFamilies] = FAMILY_SHARDS;
-const familyA = `${family.prefix}_A`;
-const familyB = `${family.prefix}_B`;
-// One test of every other family, so the fixture package leaves no family of
-// FAMILY_SHARDS without a test.
-const otherFamilyTests = otherFamilies.map((f) => `${f.prefix}_A`);
-const tests = [familyA, familyB, ...otherFamilyTests, 'TestUngrouped_X', CANCELLATION_TEST];
 const floor = 'clickhouse/clickhouse-server:25.3.14.14-alpine';
 const pinned = [floor, a, b];
+
+// A package of two tests that fill a shard each and two that share the third.
+const recorded = { TestLongA: SHARD_SECONDS, TestLongB: SHARD_SECONDS };
 const pkg = {
   cancellation: [a, b],
-  tests,
-  rest: [a, floor],
-  families: Object.fromEntries(FAMILY_SHARDS.map((f) => [f.id, [b]])),
+  tests: [CANCELLATION_TEST, 'TestLongA', 'TestLongB', 'TestShort', 'TestShortToo'],
+  images: { [CANCELLATION_TEST]: [a, b], TestLongA: [a], TestLongB: [b], TestShort: [floor], TestShortToo: [floor, a] },
 };
 
-// A condition-cache source naming the floor and a build the cancellation table
-// also names, plus a commented-out image that names nothing.
-const conditionCacheFixture = `
-var conditionCacheBuilds = []struct{ image string }{
-	{"${floor}"},
-	{"${a}"},
-	// {"clickhouse/clickhouse-server:24.8.14.39-alpine"},
+// goTestRuns — whether `go test` with a selection's flags runs the test at
+// `path`. It mirrors testing's matcher: a pattern is alternatives split on the
+// `|` outside parentheses, each split into levels on `/`; -run reaches every
+// parent and child of what it names, -skip only what it names and its children.
+function goTestRuns({ run, skip }, path) {
+  const alternatives = (pattern) => pattern.split(/\|(?![^(]*\))/).map((alt) => alt.split('/'));
+  const levels = path.split('/');
+  const matches = (alt) => alt.slice(0, levels.length).every((level, i) => new RegExp(level).test(levels[i]));
+  if (run !== '' && !alternatives(run).some(matches)) return false;
+  return skip === '' || !alternatives(skip).some((alt) => alt.length <= levels.length && matches(alt));
 }
-`;
+
+// leaves — what the lane must run: every top-level test but the cancellation
+// test, and each build of that one.
+const leaves = ({ tests, cancellation }) => [
+  ...tests.filter((name) => name !== CANCELLATION_TEST),
+  ...cancellation.map((image) => `${CANCELLATION_TEST}/${image}`),
+];
+
+// timesRun — how many of selections run each of paths.
+const timesRun = (selections, paths) =>
+  Object.fromEntries(paths.map((path) => [path, selections.filter((sel) => goTestRuns(sel, path)).length]));
+
+const once = (paths) => Object.fromEntries(paths.map((path) => [path, 1]));
 
 test('the cancellation table is read row by row, in order, and nothing past it', () => {
   assert.deepEqual(cancellationImages(fixture), [a, b]);
@@ -107,126 +119,136 @@ test('an exact name pattern anchors every level, including the levels of an imag
   );
 });
 
-test('the plan is one shard per cancellation build, one per family, plus rest', () => {
-  assert.deepEqual(plan([a, b]).include, [
-    { id: 'cancellation-26.6.1.1193-alpine', name: 'cancellation 26.6.1.1193-alpine', kind: KIND_CANCELLATION },
-    { id: 'cancellation-26.8.10.6-alpine', name: 'cancellation 26.8.10.6-alpine', kind: KIND_CANCELLATION },
-    ...FAMILY_SHARDS.map((f) => ({ id: f.id, name: f.id, kind: KIND_FAMILY })),
-    { id: SHARD_REST, name: SHARD_REST, kind: KIND_REST },
+test('packing fills the fewest shards that hold their planned seconds, the same way every time', () => {
+  const tests = ['TestD', 'TestC', 'TestB', 'TestA'];
+  const half = Object.fromEntries(tests.map((name) => [name, SHARD_SECONDS / 2]));
+  assert.deepEqual(pack(tests, half), [
+    ['TestA', 'TestC'],
+    ['TestB', 'TestD'],
+  ]);
+  assert.deepEqual(pack([...tests].reverse(), half), pack(tests, half));
+  // Three tests of 60% of a shard total under two shards, and need three.
+  const long = { TestA: 0.6 * SHARD_SECONDS, TestB: 0.6 * SHARD_SECONDS, TestC: 0.6 * SHARD_SECONDS };
+  assert.equal(pack(Object.keys(long), long).length, 3);
+  assert.deepEqual(pack([], {}), [[]]);
+});
+
+test('tests added to the package add shards instead of filling one', () => {
+  const perShard = Math.floor(SHARD_SECONDS / DEFAULT_SECONDS);
+  const added = Array.from({ length: 5 * perShard }, (_, i) => `TestAdded${i}`);
+  const groups = pack(added, {});
+  assert.equal(groups.length, 5);
+  for (const group of groups) assert.ok(group.length * DEFAULT_SECONDS <= SHARD_SECONDS);
+});
+
+test('a test longer than a whole shard is an error, never a shard past its limit', () => {
+  assert.throws(() => pack(['TestLong'], { TestLong: SHARD_SECONDS + 1 }), /TestLong plans .* split it/);
+});
+
+test('the plan is one shard per cancellation build, then the packed tests', () => {
+  assert.deepEqual(plan(pkg, recorded).include, [
+    { id: 'cancellation-26.6.1.1193-alpine', name: 'cancellation 26.6.1.1193-alpine' },
+    { id: 'cancellation-26.8.10.6-alpine', name: 'cancellation 26.8.10.6-alpine' },
+    { id: 'tests-1', name: 'tests 1' },
+    { id: 'tests-2', name: 'tests 2' },
+    { id: 'tests-3', name: 'tests 3' },
   ]);
 });
 
-test('a family shard runs and owns exactly the tests its prefix names and pulls its sources\' images', () => {
-  const sel = selection(family.id, pkg);
-  assert.equal(sel.run, familyPattern(family));
-  assert.equal(sel.skip, '');
-  assert.deepEqual(sel.expect, [familyA, familyB]);
-  assert.deepEqual(shardImages(sel, pinned), [b]);
-  // The pattern anchors the prefix at the start of the top-level name only.
-  const re = new RegExp(familyPattern(family));
-  assert.ok(re.test(familyA));
-  assert.ok(!re.test(`TestX${family.prefix}`));
-  assert.deepEqual(familyTests(family, ['TestX', familyB, familyA]), [familyB, familyA]);
-  assert.deepEqual(familyTests(family, [`TestX${family.prefix}`]), []);
+test('every test and every cancellation build runs in exactly one shard', () => {
+  assert.deepEqual(timesRun(shards(pkg, recorded), leaves(pkg)), once(leaves(pkg)));
+  // The names one is a prefix of another keep apart.
+  assert.deepEqual(selection('tests-3', pkg, recorded).expect, ['TestShort', 'TestShortToo']);
+  const prefixed = { ...pkg, tests: [...pkg.tests, 'TestLong'], images: { ...pkg.images, TestLong: [a] } };
+  assert.deepEqual(timesRun(shards(prefixed, recorded), leaves(prefixed)), once(leaves(prefixed)));
 });
 
-// A family's membership is computed twice: familyTests decides which tests
-// the shard owns, and familyPattern is what `go test -run` / `-skip` match.
-// They must agree on every name, or a test is owned by one shard and run by
-// another.
-test("a family's -run pattern selects exactly the tests familyTests assigns it", () => {
-  const names = [...tests, `TestX${family.prefix}`, ...readPackage(process.cwd()).tests];
-  for (const f of [family, ...FAMILY_SHARDS]) {
-    const re = new RegExp(familyPattern(f));
-    for (const name of names) {
-      assert.equal(re.test(name), familyTests(f, [name]).length > 0, `${f.id} disagrees on ${name}`);
-    }
+test('the exactly-once check sees a test no shard runs and a test two shards run', () => {
+  const planned = shards(pkg, recorded);
+  const edit = (id, change) => planned.map((shard) => (shard.id === id ? { ...shard, ...change(shard) } : shard));
+  // tests-2 loses its test, which tests-1 still skips.
+  const dropped = edit('tests-2', () => ({ run: '^(TestOther)$' }));
+  assert.equal(timesRun(dropped, leaves(pkg)).TestLongB, 0);
+  // tests-1 no longer skips what tests-2 runs.
+  const doubled = edit('tests-1', (shard) => ({ skip: shard.skip.replace('|^(TestLongB)$', '') }));
+  assert.equal(timesRun(doubled, leaves(pkg)).TestLongB, 2);
+  // tests-1 no longer skips a cancellation build that has its own shard.
+  const build = `${CANCELLATION_TEST}/${a}`;
+  const doubledBuild = edit('tests-1', (shard) => ({ skip: shard.skip.replace(`${exactNamePattern(build)}|`, '') }));
+  assert.equal(timesRun(doubledBuild, leaves(pkg))[build], 2);
+});
+
+test('a test the planner cannot see runs in tests-1 and nowhere else', () => {
+  const unseen = ['TestUnseen', 'TestLongAUnseen', `${CANCELLATION_TEST}/clickhouse/clickhouse-server:1.2.3`];
+  for (const shard of shards(pkg, recorded)) {
+    for (const path of unseen) assert.equal(goTestRuns(shard, path), shard.id === 'tests-1', `${path} in ${shard.id}`);
   }
 });
 
-test("a family's images are the ones its defining sources name, and no other source's", () => {
-  const familySource = `func ${familyA}(t *testing.T) {\n\t_ = "${b}"\n}\n`;
-  assert.deepEqual(familyImages([familySource, conditionCacheFixture])[family.id], [b]);
+test('a packed shard owns its tests and pulls exactly their images', () => {
+  const sel = selection('tests-3', pkg, recorded);
+  assert.equal(sel.run, '^(TestShort|TestShortToo)$');
+  assert.equal(sel.skip, '');
+  assert.deepEqual(shardImages(sel, pinned), [floor, a]);
+  const first = selection('tests-1', pkg, recorded);
+  // The cancellation test itself, whose builds tests-1 skips, boots nothing.
+  assert.deepEqual(first.expect, ['TestLongA', CANCELLATION_TEST]);
+  assert.deepEqual(shardImages(first, pinned), [a]);
 });
 
-test("a family's images include an image constant its source uses and another source defines", () => {
-  const familySource = `func ${familyA}(t *testing.T) {\n\tstart(t, sharedImage)\n}\n`;
-  const definingSource = `const sharedImage = "${b}"\n\nconst unusedImage = "${a}"\n`;
-  assert.deepEqual(familyImages([familySource, definingSource])[family.id], [b]);
-});
-
-test("a family's image constant named only in a comment, or inside a longer name, is not one it boots", () => {
-  const familySource =
-    `func ${familyA}(t *testing.T) {\n\t// was sharedImage\n\tstart(t, sharedImageOld)\n\t_ = "${a}"\n}\n`;
-  const definingSource = `const sharedImage = "${b}"\n`;
-  assert.deepEqual(familyImages([familySource, definingSource])[family.id], [a]);
-});
-
-test('only a single-line const declares an image constant, never a var or an assignment', () => {
-  const familySource = `func ${familyA}(t *testing.T) {\n\tstart(t, varImage, assigned)\n\t_ = "${a}"\n}\n`;
-  const definingSource = `var varImage = "${b}"\n\nfunc f() {\n\tassigned = "${b}"\n}\n`;
-  assert.deepEqual(familyImages([familySource, definingSource])[family.id], [a]);
-});
-
-test('a family whose tests name no image is an error, never a shard that pulls nothing', () => {
-  const familySource = `func ${familyA}(t *testing.T) {\n\tstart(t)\n}\n`;
-  assert.throws(() => familyImages([familySource, conditionCacheFixture]), /names no image/);
-});
-
-test('a family no test belongs to is an error, never an empty shard', () => {
-  assert.throws(
-    () => selection(SHARD_REST, { ...pkg, tests: ['TestUngrouped_X', CANCELLATION_TEST] }),
-    /FAMILY_SHARDS is stale/,
-  );
+test("a test's images are those its declaration reaches, through constants, tables and helpers", () => {
+  const texts = declarations([
+    `const direct = "${a}"\n\nvar table = []string{direct}\n\nfunc TestTable(t *testing.T) {\n\tfor range table {\n\t}\n}\n`,
+    `const (\n\tgrouped = "${b}"\n\tother = 1\n)\n\nfunc (h *helper) boot() {\n\tstart(grouped)\n}\n\nfunc TestHelper(t *testing.T) {\n\th.boot()\n}\n`,
+    `func TestLiteral(t *testing.T) {\n\t// not "${a}", nor grouped\n\tstart("${floor}", directly)\n}\n`,
+  ]);
+  assert.deepEqual(testImages('TestTable', texts), [a]);
+  assert.deepEqual(testImages('TestHelper', texts), [b]);
+  assert.deepEqual(testImages('TestLiteral', texts), [floor]);
 });
 
 test('a cancellation shard runs and owns exactly its build and pulls only its image', () => {
-  const sel = selection(cancellationShardId(a), pkg);
+  const sel = selection(cancellationShardId(a), pkg, recorded);
   assert.equal(sel.run, exactNamePattern(`${CANCELLATION_TEST}/${a}`));
   assert.equal(sel.skip, '');
   assert.deepEqual(sel.expect, [`${CANCELLATION_TEST}/${a}`]);
   assert.deepEqual(shardImages(sel, pinned), [a]);
 });
 
-test('an image is named only by code, once, in order of first appearance', () => {
-  assert.deepEqual(namedImages(conditionCacheFixture), [floor, a]);
-  assert.deepEqual(namedImages(`x := "${b}"\ny := "${b}"\n`), [b]);
-});
-
-test('rest boots the images named outside the cancellation table, and only those', () => {
-  // b appears only in the cancellation table, so rest never boots it; a is
-  // named by the condition-cache source too, so rest keeps it.
-  assert.deepEqual(restImages([fixture, conditionCacheFixture], fixture).sort(), [a, floor].sort());
-  assert.throws(() => restImages([fixture], fixture), /rest would boot none/);
-});
-
-test('rest skips exactly the sharded builds and families and owns every other top-level test', () => {
-  const sel = selection(SHARD_REST, pkg);
-  assert.equal(sel.run, '');
-  // Each cancellation alternative is anchored on the cancellation test, so a
-  // condition-cache subtest of the same build is never skipped.
-  assert.deepEqual(sel.skip.split('|'), [
-    exactNamePattern(`${CANCELLATION_TEST}/${a}`),
-    exactNamePattern(`${CANCELLATION_TEST}/${b}`),
-    ...FAMILY_SHARDS.map(familyPattern),
-  ]);
-  assert.deepEqual(sel.expect, ['TestUngrouped_X', CANCELLATION_TEST]);
-  assert.deepEqual(shardImages(sel, pinned), [floor, a]);
-});
-
 test('all runs everything and owns every top-level test', () => {
-  const sel = selection(SHARD_ALL, pkg);
-  assert.deepEqual(sel, { run: '', skip: '', expect: tests });
+  const sel = selection(SHARD_ALL, pkg, recorded);
+  assert.deepEqual(sel, { run: '', skip: '', expect: pkg.tests });
   assert.deepEqual(shardImages(sel, pinned), pinned);
 });
 
-test('an unknown shard, an unpinned build, or a renamed cancellation test is an error', () => {
-  assert.throws(() => selection('cancellation-1.2.3', pkg), /unknown shard/);
-  assert.throws(() => shardImages(selection(cancellationShardId(a), pkg), [b]), /not among the pinned images/);
-  assert.throws(() => shardImages(selection(SHARD_REST, pkg), [a, b]), /not among the pinned images/);
-  assert.throws(
-    () => selection(SHARD_REST, { ...pkg, tests: [familyA, ...otherFamilyTests, 'TestUngrouped_X'] }),
-    /shard table is stale/,
+test('an unknown shard, an unpinned build, a renamed cancellation test or a stale record is an error', () => {
+  assert.throws(() => selection('cancellation-1.2.3', pkg, recorded), /unknown shard/);
+  assert.throws(() => shardImages(selection('tests-3', pkg, recorded), [a, b]), /not among the pinned images/);
+  assert.throws(() => shards({ ...pkg, tests: ['TestShort'] }, {}), /shard table is stale/);
+  assert.throws(() => shards(pkg, { TestGone: 40 }), /has no TestGone; RECORDED_SECONDS is stale/);
+});
+
+test("a test's seconds run from its start to its result, parallel subtests included", () => {
+  const events = [
+    { Time: '2026-01-01T00:00:00.5Z', Action: 'run', Test: 'TestA' },
+    { Time: '2026-01-01T00:00:01Z', Action: 'run', Test: 'TestA/x' },
+    { Time: '2026-01-01T00:01:30.5Z', Action: 'pass', Test: 'TestA', Elapsed: 0 },
+    { Time: '2026-01-01T00:02:00Z', Action: 'pass', Elapsed: 120 },
+  ];
+  assert.deepEqual([...testSeconds(events)], [['TestA', 90]]);
+});
+
+test('a test past its overrun fails its shard, whether its seconds are recorded or not', () => {
+  const build = `${CANCELLATION_TEST}/${a}`;
+  const records = { TestRecorded: 100, [CANCELLATION_TEST]: 200 };
+  const at = (factor, extra = 0) =>
+    new Map(['TestRecorded', 'TestNew', build].map((name) => [name, factor * plannedSeconds(name, records) + extra]));
+  const expect = ['TestRecorded', 'TestNew', build];
+  assert.equal(plannedSeconds('TestNew', records), DEFAULT_SECONDS);
+  assert.deepEqual(overruns(at(MAX_OVERRUN), expect, records), []);
+  assert.deepEqual(
+    overruns(at(MAX_OVERRUN, 1), expect, records).map((problem) => problem.split(' ')[0]),
+    expect,
   );
 });
 
@@ -271,13 +293,82 @@ test('the aggregate passes only when changes, setup and every shard succeeded', 
   }
 });
 
+// runScript — the script's own command line, run on the live package.
+const runScript = (args, env) =>
+  spawnSync(process.execPath, [fileURLToPath(new URL('./ch-server-safety-shards.mjs', import.meta.url)), ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+
+// runShardWith — `go test` for shard through a fake `go` that prints one start
+// and one `action` for each of tests, `factor` times its planned seconds apart,
+// and exits with `status`. Returns the run and the arguments the fake was given.
+function runShardWith(shard, { tests, action = 'pass', factor = 1, status = 0 }) {
+  const dir = mkdtempSync(join(tmpdir(), 'ch-server-safety-shards-'));
+  try {
+    const event = (seconds, fields) => JSON.stringify({ Time: new Date(seconds * 1000).toISOString(), ...fields });
+    const events = tests.flatMap((name) => [
+      event(0, { Action: 'run', Test: name }),
+      event(factor * plannedSeconds(name), { Action: action, Test: name }),
+    ]);
+    const argsFile = join(dir, 'args.json');
+    writeFileSync(
+      join(dir, 'go'),
+      `#!${process.execPath}\n` +
+        `require('node:fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));\n` +
+        `process.stdout.write(${JSON.stringify(`${events.join('\n')}\n`)});\n` +
+        `process.exitCode = ${status};\n`,
+      { mode: 0o755 },
+    );
+    const { status: exit, stdout } = runScript(['go', 'test', './test/chserver'], {
+      CH_SERVER_SAFETY_SHARD: shard,
+      PATH: `${dir}${delimiter}${process.env.PATH}`,
+    });
+    return { exit, stdout, args: JSON.parse(readFileSync(argsFile, 'utf8')) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a shard run passes its selection to go test and fails on every problem go test shows', () => {
+  const live = readPackage(process.cwd());
+  const shard = 'tests-2';
+  const sel = selection(shard, live);
+  const tests = sel.expect;
+
+  const passed = runShardWith(shard, { tests });
+  assert.equal(passed.exit, 0, passed.stdout);
+  assert.deepEqual(passed.args, ['test', './test/chserver', ...selectionArgs(sel)]);
+
+  const overrun = 2 * MAX_OVERRUN;
+  for (const [run, problem] of [
+    [{ tests, factor: overrun }, `${tests[0]} took `],
+    [{ tests: tests.slice(1) }, `${tests[0]} did not run`],
+    [{ tests, action: 'skip' }, `${tests[0]} did not run`],
+    [{ tests, action: 'fail' }, `${tests[0]} failed`],
+    [{ tests, status: 1 }, 'go test exited 1'],
+  ]) {
+    const { exit, stdout } = runShardWith(shard, run);
+    assert.equal(exit, 1, problem);
+    assert.ok(stdout.includes(`ch-server-safety shard ${shard}: ${problem}`), stdout);
+  }
+
+  // The unsharded local run has no planned seconds to hold to.
+  const all = runShardWith(SHARD_ALL, { tests: live.tests, factor: overrun });
+  assert.equal(all.exit, 0, all.stdout);
+});
+
+test('the aggregate command exits by its verdict', () => {
+  const env = { CHANGES_RESULT: 'success', DOCS_ONLY: 'false', SETUP_RESULT: 'success', SHARDS_RESULT: 'success' };
+  assert.equal(runScript(['aggregate'], env).status, 0);
+  assert.equal(runScript(['aggregate'], { ...env, SHARDS_RESULT: 'failure' }).status, 1);
+});
+
 test('a docs-only change passes with its shards skipped, but never when changes failed', () => {
   assert.deepEqual(aggregate({ changes: 'success', docsOnly: 'true', setup: 'success', shards: 'skipped' }), []);
   assert.equal(aggregate({ changes: 'failure', docsOnly: 'true', setup: 'success', shards: 'skipped' }).length, 2);
 });
 
-// The live package: the table parses, the cancellation test exists, and every
-// planned shard resolves against the images the recipe pins.
 test('only sources -tags=integration compiles contribute tests', () => {
   assert.equal(builtUnderIntegration('package chserver\n'), true);
   assert.equal(builtUnderIntegration('//go:build integration\n\npackage chserver\n'), true);
@@ -285,52 +376,29 @@ test('only sources -tags=integration compiles contribute tests', () => {
   assert.equal(builtUnderIntegration('//go:build integration && chdb\n\npackage chserver\n'), false);
 });
 
-// The live package: the table parses, the cancellation test exists, and every
-// planned shard resolves against the images the recipe pins.
-test('live tree: every planned shard resolves against test/chserver and the pinned images', () => {
+test('live tree: every test and cancellation build runs in exactly one shard, on pinned images', () => {
   const live = readPackage(process.cwd());
-  assert.ok(live.cancellation.length > 0);
+  const planned = shards(live);
+  assert.deepEqual(timesRun(planned, leaves(live)), once(leaves(live)));
+  // Each shard owns exactly what its flags run.
+  for (const shard of planned) {
+    const run = leaves(live).filter((path) => goTestRuns(shard, path));
+    assert.deepEqual(run.sort(), shard.expect.filter((path) => path !== CANCELLATION_TEST).sort(), shard.id);
+  }
   const common = readFileSync('just/common.just', 'utf8');
-  const pinned = [...common.matchAll(/^CH_(?:SERVER_SAFETY_IMAGES|HISTOGRAM_REPORT_IMAGE) := "([^"]+)"/gm)].flatMap(
+  const livePinned = [...common.matchAll(/^CH_(?:SERVER_SAFETY_IMAGES|HISTOGRAM_REPORT_IMAGE) := "([^"]+)"/gm)].flatMap(
     (m) => m[1].split(/\s+/),
   );
-  for (const shard of plan(live.cancellation).include) {
-    const sel = selection(shard.id, live);
-    assert.ok(sel.expect.length > 0, `${shard.id} owns no test`);
-    assert.ok(shardImages(sel, pinned).length > 0, `${shard.id} boots no image`);
-  }
-  // Every top-level test is owned by exactly one shard other than the
-  // cancellation builds' (whose parent test rest owns).
-  const owners = plan(live.cancellation)
-    .include.filter((shard) => shard.kind !== KIND_CANCELLATION)
-    .flatMap((shard) => selection(shard.id, live).expect);
-  assert.deepEqual([...owners].sort(), [...live.tests].sort());
-  // Every pinned image is booted by some shard, and rest boots fewer than all.
-  const booted = new Set(
-    plan(live.cancellation).include.flatMap((shard) => shardImages(selection(shard.id, live), pinned)),
+  const booted = new Set(planned.flatMap((shard) => shardImages(shard, livePinned)));
+  assert.deepEqual([...booted].sort(), [...livePinned].sort());
+});
+
+// The bound the overrun check gives a shard must leave go test's own timeout
+// the time to act on a hang.
+test("live tree: a shard's bound is at most three quarters of the recipe's go test timeout", () => {
+  const minutes = readFileSync('just/test.just', 'utf8').match(
+    /ch-server-safety-shards\.mjs go test -timeout (\d+)m .*\.\/test\/chserver/,
   );
-  assert.deepEqual([...booted].sort(), [...pinned].sort());
-  assert.ok(shardImages(selection(SHARD_REST, live), pinned).length < pinned.length, 'rest boots every image');
-  // Every top-level test of a classic_bucket_* source runs in one of the
-  // classic-histogram family shards, never in rest.
-  const classicTests = topLevelTests(
-    readdirSync(PACKAGE_DIR)
-      .filter((file) => file.startsWith('classic_bucket_') && file.endsWith('_test.go'))
-      .map((file) => readFileSync(join(PACKAGE_DIR, file), 'utf8'))
-      .filter(builtUnderIntegration),
-  );
-  assert.ok(classicTests.length > 0, 'test/chserver has no classic_bucket_* test');
-  const classicShards = ['classic-histogram', 'classic-histogram-window'].flatMap(
-    (id) => selection(id, live).expect,
-  );
-  assert.deepEqual(
-    classicTests.filter((name) => !classicShards.includes(name)),
-    [],
-    'a classic_bucket_* test runs outside the classic-histogram family shards',
-  );
-  assert.deepEqual(
-    classicTests.filter((name) => selection(SHARD_REST, live).expect.includes(name)),
-    [],
-    'a classic_bucket_* test runs in rest',
-  );
+  assert.ok(minutes, 'no ch-server-safety go test command with a -timeout in just/test.just');
+  assert.ok(MAX_OVERRUN * SHARD_SECONDS <= 0.75 * Number(minutes[1]) * 60);
 });
