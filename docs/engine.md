@@ -621,10 +621,11 @@ The emitter is also CH-native rather than ANSI-ish:
   by `and`, `or` or `not` that reads no stage stays in the filter ahead
   of the run's flags, so ClickHouse computes the run only for the rows
   that part leaves undecided. A metric query leaves out a `| label_format`
-  whose labels neither a later stage nor the grouping reads. `| logfmt`,
-  `| json` and `| unpack` find the names they share with the stream's
-  labels in one column of the stream's label names, `_logql_stream_keys`,
-  with plain String elements.
+  behind a parser whose labels neither a later stage nor the grouping
+  reads, and a log query with a limit computes such a format for the rows
+  it returns, not for its filters. `| logfmt`, `| json` and `| unpack`
+  look the names they share with the stream up in a list of the stream's
+  label names cast to plain Strings.
 - **`WITH RECURSIVE`** for label-set / trace-graph traversal.
 - **Streaming `clickhouse-go/v2` cursor** — bounded RSS, no row buffer
   on the hot path; the engine's `QueryCursor` opens a streaming
