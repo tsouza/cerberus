@@ -81,6 +81,7 @@ func lowerMultiVariant(e *syntax.MultiVariantExpr, s schema.Logs, lc lowerCtx) (
 	}
 
 	armCtx := lc
+	armCtx.variantArm = true
 	for _, v := range variants {
 		armCtx.variantArmsReadLine = armCtx.variantArmsReadLine || readsLogLine(v)
 	}

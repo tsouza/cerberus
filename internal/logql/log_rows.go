@@ -99,6 +99,12 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(logRowMetadata(row, levelValue, lc.CategorizeLabels)), Alias: logMetadataCol})
 	}
 	order, limit := logLineLimit(s, lc)
+	if pipeline != nil && limit != nil && rows.hasFilter() {
+		var err error
+		if rows, err = filteredApart(rows, stream, pipeline, s, lc); err != nil {
+			return nil, err
+		}
+	}
 	rows.hoist(logMapColumns(s), order, limit)
 	out := &chplan.Project{
 		Roles:       logSampleRoles(),
@@ -110,6 +116,28 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	}
 	rows.seal(out)
 	return out, nil
+}
+
+// filteredApart returns the stack that filters the rows of pipeline over
+// stream: rows, which computes every stage, or, when no filter reads the
+// labels of some `| label_format`, a stack without those stages, with the
+// layers of rows computing the rows it returns ([rowLayers.returned]). The
+// limit lets few rows through, so the stages a filter reads are what a query
+// computes for each line.
+func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *syntax.PipelineExpr, s schema.Logs, lc lowerCtx) (*rowLayers, error) {
+	lc.labelsRead = labelNames{}
+	if len(withoutUnreadFormats(pipeline.MultiStages, lc.labelsRead, s, lc)) == len(pipeline.MultiStages) {
+		return rows, nil
+	}
+	filters := newRowLayers(lowerMatchers(stream, s, lc))
+	filters.maps = rows.maps
+	defineDetectedLevel(filters, s)
+	lc.labelsRead = labelNames{}
+	if _, err := lowerPipelineStages(pipeline, s, lc, filters); err != nil {
+		return nil, err
+	}
+	filters.returned = rows.layers
+	return filters, nil
 }
 
 // logRowMetadata is the structured metadata a log row returns: what the

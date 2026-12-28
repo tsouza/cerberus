@@ -141,6 +141,13 @@ type lowerCtx struct {
 	// one range on the same row stage.
 	variantArmsReadLine bool
 
+	// variantArm marks the lowering of an arm of a `variants(...)` query.
+	variantArm bool
+
+	// labelsRead are the labels anything reads of those the pipeline
+	// leaves ([labelsReadAfterPipeline]); nil when that can be any label.
+	labelsRead labelNames
+
 	// row is the row stage the pipeline's label filters are lowered
 	// onto; see [filterRow].
 	row filterRow

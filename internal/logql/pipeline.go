@@ -115,7 +115,7 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	lc.row.rows = rows
 	row := newPipelineRow(s)
-	for i, stage := range reorderLineFilters(e.MultiStages) {
+	for i, stage := range withoutUnreadFormats(reorderLineFilters(e.MultiStages), lc.labelsRead, s, lc) {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
 		}

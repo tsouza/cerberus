@@ -54,6 +54,10 @@ type rowLayers struct {
 	passes []chplan.Node
 	// wide are the layers [rowLayers.defineWide] added.
 	wide []*chplan.Project
+	// returned, when set, are the layers of another stack over the same rows
+	// that [rowLayers.hoist] puts above the limit in place of this stack's
+	// own ([filteredApart]).
+	returned []*chplan.Project
 	// atScan are the nodes [rowLayers.gatherAtScan] moved into the stream
 	// scan's scope; seal marks the Project that reads them.
 	atScan []chplan.Node
@@ -240,6 +244,9 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // the filters see and once for the rows returned. Any other value that
 // stays and that the consumer reads is passed through the sort.
 //
+// With [rowLayers.returned] set, its layers are the ones above the limit, and
+// this stack's layers serve its filters alone.
+//
 // A filter conjunct that reads no layer is folded into the stream scan's
 // own filter when [foldScanConjuncts] finds it reads no column for more
 // rows there; any other keeps its place in the pipeline's order. A
@@ -291,7 +298,7 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 			} else {
 				n.Input = node
 				node = n
-				if limit != nil && slices.Contains(r.wide, n) {
+				if limit != nil && r.returned == nil && slices.Contains(r.wide, n) {
 					again := chplan.CloneNode(&chplan.Project{Projections: n.Projections}).(*chplan.Project)
 					r.layers = append(r.layers, again)
 					r.wide = append(r.wide, again)
@@ -299,6 +306,13 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 				}
 			}
 		}
+	}
+
+	if r.returned != nil {
+		// A filter's own layers come last: their values are what its
+		// condition expands to.
+		r.layers = append(slices.Clone(r.returned), r.layers...)
+		above = r.returned
 	}
 
 	top := node
