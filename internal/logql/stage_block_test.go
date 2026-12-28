@@ -1,23 +1,30 @@
 package logql
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
 
+// maxPaths is what [pathCounter.of] answers for any larger count.
+const maxPaths = 1 << 30
+
 // conditionPaths is the number of nodes ClickHouse visits in the largest
 // filter condition of plan once it has merged the projections below the
 // filter into it: a read of a projected value counts what the value does, on
 // every path to it, and a lambda counts the columns its body reads, once
-// each, and none of its body.
+// each, and none of its body. It is at most [maxPaths].
 func conditionPaths(t *testing.T, plan chplan.Node) int {
 	t.Helper()
 	largest := 0
+	counter := pathCounter{}
 	chplan.Walk(plan, func(n chplan.Node) bool {
 		if f, ok := n.(*chplan.Filter); ok {
-			largest = max(largest, exprPaths(f.Predicate, f.Input))
+			largest = max(largest, counter.of(f.Predicate, f.Input))
 		}
 		return true
 	})
@@ -27,39 +34,58 @@ func conditionPaths(t *testing.T, plan chplan.Node) int {
 	return largest
 }
 
-// exprPaths is [conditionPaths] of e over input's columns.
-func exprPaths(e chplan.Expr, input chplan.Node) int {
-	switch v := e.(type) {
-	case *chplan.ColumnRef:
-		for ; input != nil; input = inputOf(input) {
-			p, ok := input.(*chplan.Project)
-			if !ok {
-				continue
-			}
-			for _, column := range p.Projections {
-				if ref, passes := column.Expr.(*chplan.ColumnRef); column.Alias == v.Name && (!passes || ref.Name != v.Name) {
-					return exprPaths(column.Expr, p.Input)
-				}
-			}
-		}
-		return 1
-	case *chplan.Lambda:
-		read := map[string]bool{}
-		addColumnsRead(read, v.Body)
-		paths := 1
-		for name := range read {
-			paths += exprPaths(&chplan.ColumnRef{Name: name}, input)
-		}
+// columnOf is a column of a node's rows.
+type columnOf struct {
+	input chplan.Node
+	name  string
+}
+
+// pathCounter holds the paths of the columns counted so far.
+type pathCounter map[columnOf]int
+
+// column is [conditionPaths] of a read of c.
+func (p pathCounter) column(c columnOf) int {
+	if paths, done := p[c]; done {
 		return paths
 	}
-	paths, root := 1, true
-	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
-		if root {
-			root = false
-			return true
+	paths := 1
+	for input := c.input; input != nil; input = inputOf(input) {
+		project, ok := input.(*chplan.Project)
+		if !ok {
+			continue
 		}
-		paths += exprPaths(sub, input)
-		return false
+		i := slices.IndexFunc(project.Projections, func(column chplan.Projection) bool {
+			ref, passes := column.Expr.(*chplan.ColumnRef)
+			return column.Alias == c.name && (!passes || ref.Name != c.name)
+		})
+		if i >= 0 {
+			paths = p.of(project.Projections[i].Expr, project.Input)
+			break
+		}
+	}
+	p[c] = paths
+	return paths
+}
+
+// of is [conditionPaths] of e over input's columns.
+func (p pathCounter) of(e chplan.Expr, input chplan.Node) int {
+	paths := 0
+	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
+		switch v := sub.(type) {
+		case *chplan.ColumnRef:
+			paths = min(paths+p.column(columnOf{input, v.Name}), maxPaths)
+			return false
+		case *chplan.Lambda:
+			paths++
+			read := map[string]bool{}
+			addColumnsRead(read, v.Body)
+			for name := range read {
+				paths = min(paths+p.column(columnOf{input, name}), maxPaths)
+			}
+			return false
+		}
+		paths++
+		return true
 	})
 	return paths
 }
@@ -94,6 +120,7 @@ func TestFilterConditionGrowsLinearlyWithStages(t *testing.T) {
 		"keep with a matcher":      ` | keep n, a="1"`,
 		"decolorize":               ` | label_format m1=a | decolorize | logfmt`,
 		"filter after each rename": ` | label_format m1=a | m1!="1" | logfmt`,
+		"filter after each stage":  ` | label_format m1=a | m1!="1" | logfmt | n!="2"`,
 		"numeric filter":           ` | label_format m1=a | m1>1 | logfmt`,
 		"duration filter":          ` | label_format m1=a | m1>1s | logfmt`,
 		"line filter":              ` | label_format m1=a |= "x" | logfmt`,
@@ -136,22 +163,113 @@ var nestedStageQueries = []string{
 	`{job="j"} | logfmt | label_format a=num, env=tenant | logfmt | a > 10 | env="t2"`,
 }
 
+// nestsStages reports whether a filter of plan reads a condition
+// [rowLayers.nestStages] computed.
+func nestsStages(plan chplan.Node) bool {
+	nested := false
+	chplan.Walk(plan, func(n chplan.Node) bool {
+		if p, ok := n.(*chplan.Project); ok {
+			for _, column := range p.Projections {
+				nested = nested || strings.HasPrefix(column.Alias, stageConditionAliasPrefix)
+			}
+		}
+		return !nested
+	})
+	return nested
+}
+
+// longChainPathsPerStage bounds [conditionPaths] of a chain of
+// [TestLongChainsStayLinear], for each of its stages.
+const longChainPathsPerStage = 100
+
+// TestLongChainsStayLinear pins that a filter behind dozens of stages stays
+// linear in them. The expanded size of these chains passes an int64 at a few
+// dozen stages, and a size that wrapped to a small one left the layers
+// ClickHouse cannot plan.
+func TestLongChainsStayLinear(t *testing.T) {
+	t.Parallel()
+	const shortest, longest = 20, 64
+	oneStage := func(stages int) string {
+		renames := make([]string, stages)
+		for i := range renames {
+			renames[i] = fmt.Sprintf("m%d=a%d", i, i)
+		}
+		return " | label_format " + strings.Join(renames, ", ")
+	}
+	each := func(stage string) func(int) string {
+		return func(stages int) string {
+			var chain strings.Builder
+			for i := range stages {
+				chain.WriteString(strings.ReplaceAll(stage, "#", strconv.Itoa(i)))
+			}
+			return chain.String()
+		}
+	}
+	for name, chain := range map[string]func(stages int) string{
+		"parser and rename":    each(` | logfmt | label_format m#=a#`),
+		"rename":               each(` | label_format m#=a#`),
+		"conditional drop":     each(` | drop a#="1"`),
+		"template":             each(` | label_format m#="{{.a#}}-{{.b}}"`),
+		"renames in one stage": oneStage,
+	} {
+		for kind, wrap := range map[string][2]string{
+			"log query":    {`{job="lf"} | logfmt`, ` | n!="3"`},
+			"metric query": {`sum by (n) (count_over_time({job="lf"} | logfmt`, ` | n!="3" [5m]))`},
+		} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				t.Parallel()
+				for stages := shortest; stages <= longest; stages++ {
+					paths := conditionPaths(t, logPlan(t, wrap[0]+chain(stages)+wrap[1], LowerOpts{LogLineLimit: 100}))
+					if limit := longChainPathsPerStage * stages; paths > limit {
+						t.Errorf("%d stages: the condition has %d paths, want at most %d", stages, paths, limit)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestNestedStageQueriesNest pins that each of [nestedStageQueries] takes the
 // path its comparison with the reference is there for.
 func TestNestedStageQueriesNest(t *testing.T) {
 	t.Parallel()
 	for _, query := range nestedStageQueries {
-		nested := false
-		chplan.Walk(logPlan(t, query, LowerOpts{LogLineLimit: 100}), func(n chplan.Node) bool {
-			if p, ok := n.(*chplan.Project); ok {
-				for _, column := range p.Projections {
-					nested = nested || strings.HasPrefix(column.Alias, stageConditionAliasPrefix)
-				}
-			}
-			return true
-		})
-		if !nested {
+		if !nestsStages(logPlan(t, query, LowerOpts{LogLineLimit: 100})) {
 			t.Errorf("%s: no stage nests", query)
 		}
+	}
+}
+
+// TestBlockComputesAValueOnceForALambda pins that a value the block's only
+// reader of reads inside a lambda is bound outside it: written in the
+// lambda's body it would be computed for each element.
+func TestBlockComputesAValueOnceForALambda(t *testing.T) {
+	t.Parallel()
+	layer := func(alias string, value chplan.Expr) *chplan.Project {
+		return &chplan.Project{Projections: []chplan.Projection{{Expr: value, Alias: alias}}}
+	}
+	call := func(fn chplan.Fn, args ...chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: fn, Args: args} }
+	parsed := call(chplan.FnLower, &chplan.ColumnRef{Name: "Body"})
+	run := &stageRun{
+		nested: []*chplan.Project{
+			layer("parsed", parsed),
+			layer("kept", call(chplan.FnArrayFilter,
+				&chplan.Lambda{Params: []string{"k"}, Body: &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: "k"}, Right: &chplan.ColumnRef{Name: "parsed"}}},
+				&chplan.ColumnRef{Name: "Keys"})),
+		},
+		read: map[string]bool{"kept": true},
+	}
+	inLambda := false
+	chplan.InspectExpr(run.block("block", nil, nil).value, func(e chplan.Expr) bool {
+		if l, ok := e.(*chplan.Lambda); ok {
+			chplan.InspectExpr(l.Body, func(sub chplan.Expr) bool {
+				inLambda = inLambda || sub.Equal(parsed)
+				return true
+			})
+		}
+		return true
+	})
+	if inLambda {
+		t.Error("the value is computed inside the lambda that reads it")
 	}
 }

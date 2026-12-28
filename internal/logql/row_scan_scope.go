@@ -923,8 +923,14 @@ func (s *scanScope) add(e chplan.Expr) {
 	s.expandedTotal += s.expandedSize(e)
 }
 
+// maxExpandedSize is what [scanScope.expandedSize] answers for any larger
+// size: a stage that reads the labels before it several times multiplies the
+// size, so a few dozen stages pass every integer's range. It is far past
+// each bound a size is held against, and a sum of them stays in range.
+const maxExpandedSize = 1 << 30
+
 // expandedSize is e's size with every read of a scope alias replaced by
-// the alias's own expanded size.
+// the alias's own expanded size, at most [maxExpandedSize].
 func (s *scanScope) expandedSize(e chplan.Expr) int {
 	n := 0
 	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
@@ -941,7 +947,7 @@ func (s *scanScope) expandedSize(e chplan.Expr) int {
 		if _, done := s.expanded[ref.Name]; !done {
 			s.expanded[ref.Name] = s.expandedSize(def)
 		}
-		n += s.expanded[ref.Name]
+		n = min(n+s.expanded[ref.Name], maxExpandedSize)
 		return true
 	})
 	return n

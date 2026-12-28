@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 )
 
 // maxConditionExpansion bounds the expanded size, in expression nodes, of a
@@ -363,17 +364,13 @@ func (s stageBinding) readBy(e chplan.Expr) bool {
 	return slices.ContainsFunc(s.params, func(param string) bool { return readsParam(e, param) })
 }
 
-// over binds s's values for body: `arrayMap((p, …) -> body, [v], …)[1]`. A
-// body that is the one parameter of s is its value.
+// over binds s's values for body ([qlcommon.LetAll]). A body that is the one
+// parameter of s is its value.
 func (s stageBinding) over(body chplan.Expr) chplan.Expr {
 	if ref, ok := body.(*chplan.BareIdent); ok && len(s.params) == 1 && ref.Name == s.params[0] {
 		return s.values[0]
 	}
-	args := []chplan.Expr{&chplan.Lambda{Params: s.params, Body: body}}
-	for _, value := range s.values {
-		args = append(args, fnCall(chplan.FnArray, value))
-	}
-	return &chplan.Subscript{Container: fnCall(chplan.FnArrayMap, args...), Key: &chplan.LitInt{V: 1}}
+	return qlcommon.LetAll(s.params, s.values, body)
 }
 
 // layers returns the layers that define b's column and, under their own
