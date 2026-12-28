@@ -797,7 +797,8 @@ func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) 
 	}
 	starts := append(forwarded(histogram...),
 		chplan.Projection{Expr: hvCall(chplan.FnArray, start(lowerE), start(upperE)), Alias: fractionWindowStartsAlias})
-	columns := append(forwarded(scalars...),
+	columns := append(
+		forwarded(scalars...),
 		chplan.Projection{Expr: arrays.positiveLen(), Alias: fractionPositiveLenAlias},
 		chplan.Projection{Expr: arrays.negativeLen(), Alias: fractionNegativeLenAlias},
 		chplan.Projection{Expr: arrays.negativeTotal(), Alias: fractionNegativeTotalAlias},
