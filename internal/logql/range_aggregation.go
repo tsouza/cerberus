@@ -69,7 +69,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// [pipelineRow]. Every label lookup below goes through it.
 	sv := prow.s
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.filterRead, rows: rows})
+	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, rows, prow, level)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lower
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.filterRead, rows: rows}); err != nil {
+	if _, _, _, err = applyUnwrapRowSemantics(e, rows, prow, level); err != nil {
 		return nil, err
 	}
 
@@ -512,10 +512,12 @@ func filtersDetectedLevel(lf syntax.LabelFilterer) bool {
 //
 // No-op (and mark-free) for range aggregations without an unwrap
 // clause.
-func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows *rowLayers, labelsExpr chplan.Expr, row filterRow) (labels, value chplan.Expr, hasErrorMarks bool, err error) {
+func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, rows *rowLayers, prow pipelineRow, level chplan.Expr) (labels, value chplan.Expr, hasErrorMarks bool, err error) {
+	s, labelsExpr := prow.s, prow.labels
 	if e.Left.Unwrap == nil {
 		return labelsExpr, nil, false, nil
 	}
+	row := filterRow{level: level, levelState: prow.level, read: prow.filterRead, rows: rows}
 	if e.Left.Unwrap.Identifier == "" {
 		return nil, nil, false, fmt.Errorf("logql: `| unwrap` has empty identifier")
 	}
