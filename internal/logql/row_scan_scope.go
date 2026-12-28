@@ -1013,8 +1013,9 @@ func constantKeyOf(m, key chplan.Expr, maps []string) (string, string, bool) {
 
 // logMapColumns names the map columns of the logs table s.
 func logMapColumns(s schema.Logs) []string {
-	var maps []string
-	for _, name := range []string{s.ResourceAttributesColumn, s.AttributesColumn, s.ScopeAttributesColumn} {
+	columns := [...]string{s.ResourceAttributesColumn, s.AttributesColumn, s.ScopeAttributesColumn}
+	maps := make([]string, 0, len(columns))
+	for _, name := range columns {
 		if name != "" {
 			maps = append(maps, name)
 		}
