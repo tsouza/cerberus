@@ -155,6 +155,8 @@ func labelStateMetricQueries() []string {
 		`sum(sum_over_time({job="api"} | logfmt | drop detected_level | unwrap n | detected_level="error" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | drop detected_level | unwrap n | detected_level!="error" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | label_format detected_level="debug" | unwrap n | detected_level="debug" [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level=missing [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level="info" | label_format detected_level=missing [5m]))`,
 		`sum(sum_over_time({job="api"} | drop zone | unwrap k8s_pod_name | __error__="" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | drop detected_level="error" | drop zone | unwrap n | detected_level="" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | keep n, detected_level | unwrap n | detected_level="error" [5m]))`,
@@ -178,7 +180,7 @@ func labelStateMetricQueries() []string {
 	return queries
 }
 
-// dottedStages are pipelines without a parser that leave, delete, move or
+// dottedStages are pipelines that extract no name known only per row and leave, delete, move or
 // write k8s_pod_name, which most of [labelStateRows] store in
 // ResourceAttributes under its dotted spelling.
 func dottedStages() []string {
@@ -200,6 +202,9 @@ func dottedStages() []string {
 		`| label_format k8s_pod_name="p1"`,
 		`| label_format k8s_pod_name=zone`,
 		`| k8s_pod_name="p1" | drop zone`,
+		`| drop zone | k8s_pod_name!="p2" | drop k8s_pod_name="p1" | drop job`,
+		"| pattern `status=<status> <_>`",
+		"| pattern `status=<status> <_>` | drop k8s_pod_name=\"p1\" | label_format zone=status",
 	}
 }
 

@@ -38,3 +38,18 @@ func pipelineLabelsForTest(t *testing.T, expr syntax.Expr, s schema.Logs) chplan
 	}
 	return row.labels
 }
+
+// levelAfterPipeline is what [levelState.derived] leaves of level after the
+// stages of sel.
+func levelAfterPipeline(t *testing.T, sel syntax.Expr, level chplan.Expr) chplan.Expr {
+	t.Helper()
+	pipe, ok := sel.(*syntax.PipelineExpr)
+	if !ok {
+		return levelState{}.derived(level)
+	}
+	row, err := lowerPipelineStages(pipe, schema.DefaultOTelLogs(), lowerCtx{row: filterRow{level: level}}, newRowLayers(&chplan.Scan{}))
+	if err != nil {
+		t.Fatalf("lower %s: %v", sel, err)
+	}
+	return row.level.derived(level)
+}

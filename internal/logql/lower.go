@@ -177,7 +177,7 @@ func (f filterRow) derivedLevelMatches(m *labels.Matcher, s schema.Logs) chplan.
 	case f.levelState.source != nil:
 		return levelSourceMatches(f.levelState.source, m)
 	case f.level != nil:
-		return matcherOn(f.level, m)
+		return matcherOn(chplan.CloneExpr(f.level), m)
 	}
 	return matcherOn(detectedLevelExpr(s), m)
 }

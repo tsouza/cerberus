@@ -5,8 +5,6 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 
-	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
-
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/schema"
 )
@@ -537,7 +535,7 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // on rows that don't populate the column.
 //
 // `levelValue` is the projected value expression the caller obtained
-// from [detectedLevelIdentityExpr]; a nil value means the query's
+// from [levelState.derived]; a nil value means the query's
 // pipeline removes `detected_level` from the output label set on every
 // row, and the key is left out of the synthesized map entirely.
 //
@@ -583,7 +581,7 @@ func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan
 //
 // A nil `levelValue` drops the `detected_level` pair from the
 // synthesized map (the query's `| drop` / `| keep` projection removes
-// the label on every row — see [detectedLevelIdentityExpr]). When that
+// the label on every row — see [levelState.derived]). When that
 // leaves nothing to synthesize at all, the base labels are returned
 // untouched so the plan carries no vestigial `mapConcat(base, map())`.
 func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr) chplan.Expr {
@@ -702,56 +700,6 @@ func structuredMetadataExpr(metadata chplan.Expr) chplan.Expr {
 	}
 }
 
-// detectedLevelIdentityExpr returns the value expression the
-// synthesized `detected_level` identity key carries for `expr`, given
-// level, the row's detected level, or nil when the query must not
-// surface the label at all.
-//
-// Reference Loki stamps `detected_level` as STRUCTURED METADATA at
-// ingest (`pkg/distributor/field_detection.go::extractLogLevel`, default-on
-// via the `discover_log_levels` limit), so by the time a query's
-// pipeline runs the label is an ordinary member of the record's label
-// set — one a `| drop` / `| keep` stage projects exactly like any
-// other. Cerberus synthesizes the key instead of reading it off a
-// column, and splices it into the identity map AFTER
-// [narrowIdentityByProjection] has filtered the real map entries, so
-// the projection is applied to the synthesized VALUE — see
-// [projectSyntheticLabelValue] for the three outcomes and why an empty
-// value is equivalent to a filtered-out key.
-//
-// The detection sources cerberus mirrors (from the same upstream
-// function) are:
-//
-//  1. Stream / structured-metadata label named `detected_level` /
-//     `level` / `severity` / `severity_text` / …
-//  2. Parser-stage extraction (`| logfmt`, `| json`, `| regexp ...`,
-//     `| pattern ...`, `| unpack`) that surfaces a `level` key from the
-//     log line's structured payload.
-//  3. Content scan over the log line (JSON / logfmt / keyword scan
-//     for ERROR / WARN / INFO / DEBUG / TRACE / FATAL / CRITICAL).
-//
-// Cerberus's [detectedLevelSourceExpr] covers (1) and (2); (3) stays
-// out of scope (see this file's package comment), resolving to
-// `unknown`. Every log row therefore carries a non-empty derived value,
-// which is why the gate is otherwise permissive: a query that never
-// names the label still gets it, because reference Loki splits the
-// response into one Stream per detected_level even for bare selectors,
-// line filters, and label filters on unrelated keys. The earlier
-// restrictive gate (surface only when the user named
-// `detected_level` / `level`) is what caused the loki-compat
-// `fast/basic-selectors.yaml` stream-identity regressions.
-//
-// Pipe stages with parser-extracted `level` keys (`| logfmt`,
-// `| json`, `| regexp ...`, `| pattern ...`, `| label_format ...`)
-// keep going through their existing label-filter-context lookups —
-// see [isDetectedLevelLabel] vs [isDetectedLevelGroupingLabel] for
-// the matcher / grouping split. The synthesized key coexists with any
-// parser-derived keys in the output label map (Loki's reference
-// response carries both when applicable).
-func detectedLevelIdentityExpr(expr syntax.Expr, level chplan.Expr) chplan.Expr {
-	return projectSyntheticLabelValue(expr, DetectedLevelLabel, func() chplan.Expr { return level })
-}
-
 // Column aliases a range aggregation's row stage defines for the
 // synthesized level: the raw source [detectedLevelSourceExpr] resolves,
 // the normalised value, and the normalised value with the pipeline's
@@ -787,13 +735,11 @@ func defineDetectedLevel(rows *rowLayers, s schema.Logs) (source, level chplan.E
 	return source, rows.defineWide(detectedLevelAlias, normaliseLevelExpr(source))
 }
 
-// projectedLevelColumn applies the pipeline's `| drop` / `| keep`
-// projection to level, the column [defineDetectedLevel] returned, and
-// returns a function yielding the value the series identity reads, or
-// nil when the pipeline removes the label on every row. A projection
-// that changes the value is defined as a column of rows of its own.
-func projectedLevelColumn(rows *rowLayers, level chplan.Expr, pipeline syntax.Expr) func() chplan.Expr {
-	value := detectedLevelIdentityExpr(pipeline, level)
+// projectedLevelColumn defines value, the level the pipeline leaves
+// ([levelState.derived]), as a column of rows and returns a function yielding
+// the value the series identity reads, or nil when the pipeline removes the
+// label on every row.
+func projectedLevelColumn(rows *rowLayers, value chplan.Expr) func() chplan.Expr {
 	if value == nil {
 		return func() chplan.Expr { return nil }
 	}

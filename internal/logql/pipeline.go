@@ -45,7 +45,7 @@ type pipelineRow struct {
 	// not hold.
 	level levelState
 	// reads answers a label lookup from the stored maps and the stages so
-	// far, nil once a parser stage ran.
+	// far, nil once a stage extracted names known only per row.
 	reads labelReads
 	// captures are the values the last stage captured when it was a
 	// `| pattern` and no stage has changed the labels since: a label
@@ -93,7 +93,8 @@ type stageResult struct {
 	// reads are the row's label reads after the stage, or nil when this one
 	// leaves them as they were.
 	reads labelReads
-	// parsed is set when the stage is a parser.
+	// parsed is set when the stage is a parser: without reads, only the
+	// row's maps then tell what it holds.
 	parsed bool
 }
 
@@ -163,10 +164,10 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		if out.level != nil {
 			row.level = *out.level
 		}
-		if out.reads != nil {
+		switch {
+		case out.reads != nil:
 			row.reads = out.reads.afterStage(s)
-		}
-		if out.parsed {
+		case out.parsed:
 			row.reads = nil
 		}
 	}
@@ -280,7 +281,10 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		switch st.Op {
 		case syntax.OpParserTypePattern:
 			labels, caps, err := patternMergeLabels(row, st.Param, define)
-			return stageResult{labels: labels, captures: caps}, err
+			if err != nil {
+				return stageResult{}, err
+			}
+			return stageResult{labels: labels, captures: caps, reads: row.extractedReads(caps.values)}, nil
 		case syntax.OpParserTypeUnpack:
 			// The labels are read from the packed payload, before the
 			// stage replaces the line with its `_entry` member.

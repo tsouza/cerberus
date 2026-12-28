@@ -37,7 +37,7 @@ import (
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
-// (see [detectedLevelIdentityExpr]'s doc comment for the upstream
+// (see [levelState.derived]'s doc comment for the upstream
 // detection sources cerberus mirrors, and for how a `| drop` / `| keep`
 // stage projects the label away again). It stores the level as each
 // entry's structured metadata. A response without `categorize-labels`

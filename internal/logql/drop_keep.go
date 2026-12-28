@@ -83,86 +83,6 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 	return identity
 }
 
-// projectSyntheticLabelValue applies a pipeline's `| drop` / `| keep`
-// stages, in pipeline order, to ONE SYNTHETIC label — a key cerberus
-// splices into the series identity after [narrowIdentityByProjection]
-// has already filtered the real map entries, so the `mapFilter`
-// predicate never sees it. Today the only such key is the synthesized
-// `detected_level` (see [detectedLevelIdentityExpr]).
-//
-// The projection is expressed on the synthetic key's VALUE instead of
-// on the map: callers splice the result into a `map(<key>, <value>)`
-// that an enclosing `mapFilter((k, v) -> v != ”)` already prunes, so a
-// value of `”` removes the entry exactly like a filtered-out map key.
-// `newValue` is called once per use site rather than taking a single
-// expression, so the predicate and the retained value are independent
-// trees (no shared node aliased into two positions of the plan).
-//
-// The three outcomes:
-//
-//   - nil — the pipeline removes the key on EVERY row: a bare
-//     `| drop <key>`, a non-empty `| keep` list no entry of which can
-//     ever match the key, or a `| label_format` that writes the key or
-//     renames it away.
-//   - `newValue()` — no stage touches the key.
-//   - `if(<survives>, newValue(), ”)` — value-matcher entries
-//     (`| drop detected_level="info"`, `| keep detected_level=~"e.*"`)
-//     decide per row, so the retention rides as a row predicate.
-//
-// A non-pipeline selector has no projection stages and returns the
-// value untouched.
-func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() chplan.Expr) chplan.Expr {
-	pipe, ok := expr.(*syntax.PipelineExpr)
-	if !ok {
-		return newValue()
-	}
-	var survives chplan.Expr
-	for _, stage := range pipe.MultiStages {
-		switch st := stage.(type) {
-		case *syntax.DropLabelsExpr:
-			for _, e := range st.Matchers() {
-				if e.Matcher == nil {
-					if e.Name == key {
-						return nil
-					}
-					continue
-				}
-				if e.Matcher.Name != key {
-					continue
-				}
-				survives = andExpr(survives, &chplan.FuncCall{
-					Fn:   chplan.FnNot,
-					Args: []chplan.Expr{matcherOn(newValue(), e.Matcher)},
-				})
-			}
-		case *syntax.LabelFmtExpr:
-			// A `| label_format` that writes the key, or renames it to
-			// another name, leaves the synthetic value behind: the labels
-			// map carries whatever the stage wrote.
-			for _, f := range st.Formats {
-				if f.Name == key || (f.Rename && f.Value == key) {
-					return nil
-				}
-			}
-		case *syntax.KeepLabelsExpr:
-			kept, unconditional := keepPredicateForKey(st.Matchers(), key, func(m *labels.Matcher) chplan.Expr { return matcherOn(newValue(), m) })
-			if !unconditional {
-				if kept == nil {
-					return nil
-				}
-				survives = andExpr(survives, kept)
-			}
-		}
-	}
-	if survives == nil {
-		return newValue()
-	}
-	return &chplan.FuncCall{
-		Fn:   chplan.FnIf,
-		Args: []chplan.Expr{survives, newValue(), &chplan.LitString{V: ""}},
-	}
-}
-
 // keepPredicateForKey reduces a `| keep` stage's entries to the
 // condition under which `key` survives it. The second return reports an
 // UNCONDITIONAL survival — a bare entry naming the key, or an empty list,
@@ -171,9 +91,9 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 // A nil predicate with `false` means no entry can ever match, i.e. the
 // stage drops the key on every row.
 //
-// Reserved error labels are not consulted: [specialLabelKeyPredicate]'s
-// always-kept set is real map keys, and no synthetic identity key is a
-// member of it.
+// matches is the predicate that a matcher of key matches its value. Reserved
+// error labels, which `| keep` always retains ([specialLabelKeyPredicate]),
+// are not consulted: the callers never ask for one.
 func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches func(*labels.Matcher) chplan.Expr) (chplan.Expr, bool) {
 	if len(entries) == 0 {
 		return nil, true

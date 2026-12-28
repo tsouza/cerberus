@@ -125,7 +125,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// of the identity entirely. The value is a column of the row stage
 	// ([detectedLevelColumn]); several positions below read it at once
 	// (the two arms of the error bypass, one entry per `by (...)` label).
-	newLevelValue := projectedLevelColumn(rows, level, e.Left.Left)
+	newLevelValue := projectedLevelColumn(rows, prow.level.derived(level))
 
 	// The grouping key is computed AGAINST identityBase — the full
 	// series identity (parser-merged labels minus the unwrap target
@@ -936,7 +936,7 @@ func hasParserMergedLabels(labelsExpr chplan.Expr, s schema.Logs) bool {
 // the vector-aggregation alias surface so the two grouping layers
 // behave consistently. `newLevelValue` yields that normalisation with
 // the pipeline's `| drop` / `| keep` projection already applied
-// ([detectedLevelIdentityExpr]); a nil value means the pipeline removed
+// ([levelState.derived]); a nil value means the pipeline removed
 // the label, so `without` has nothing to inject and a `by` clause
 // naming the level family groups on the empty string — the same
 // collapse reference Loki produces once the projection has deleted the

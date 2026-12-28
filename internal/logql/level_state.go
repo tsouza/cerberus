@@ -45,8 +45,18 @@ func (l levelState) left() chplan.Expr {
 	return chplan.CloneExpr(l.survives)
 }
 
-// derived is level, the derived level, on the rows that still have it and
-// empty on the others, or nil when no row has it.
+// derived is what the output holds as the label's derived value: level, the
+// derived level, on the rows that still have it and empty on the others, or
+// nil when no row has it. The label is put on the output beside the labels
+// map, without its empty values, so a row a stage wrote the label on shows
+// what the map holds.
+//
+// The reference detects a level from a label of the record named after it
+// (`detected_level`, `level`, `severity` and the others
+// [detectedLevelSourceExpr] reads) and otherwise from the line, which
+// cerberus does not scan: such a record has the level `unknown`. Every record
+// has a level either way, so a query that never names the label answers one
+// stream for each.
 func (l levelState) derived(level chplan.Expr) chplan.Expr {
 	switch {
 	case l.removed:
@@ -54,7 +64,7 @@ func (l levelState) derived(level chplan.Expr) chplan.Expr {
 	case l.survives == nil:
 		return level
 	}
-	return fnCall(chplan.FnIf, l.left(), level, &chplan.LitString{V: ""})
+	return fnCall(chplan.FnIf, l.left(), chplan.CloneExpr(level), &chplan.LitString{V: ""})
 }
 
 // written is the label's value in labels, the labels map: the value of a row
