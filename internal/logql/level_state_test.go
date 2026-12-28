@@ -69,14 +69,85 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		`| drop detected_level="info" | label_format detected_level="{{.pod}}" | detected_level="error"`: {
 			"(if(has(`LogAttributes`.`keys`, 'pod'), `LogAttributes`['pod'], `ResourceAttributes`['pod']) = 'error')",
 		},
+		// Extracted: a parser writes the label itself on a row that lost it.
+		`| drop detected_level | logfmt | detected_level="error"`: {"(`_logql_labels_1`['detected_level'] = 'error')"},
+		`| logfmt | drop detected_level="error" | detected_level="info"`: {
+			"not(" + fromError + ")", fromInfo,
+		},
+		// Moved to another name, from the level or from what a stage wrote.
+		`| drop detected_level="error" | label_format zone=detected_level | drop job | zone=""`: {
+			"(if((if(not(" + fromError + "), true, false) OR has(`ResourceAttributes`.`keys`, 'zone')), " +
+				"if(if(not(" + fromError + "), true, false), " +
+				"if(not(" + fromError + "), if(not(" + fromError + "), `_logql_detected_level`, ''), ''), " +
+				"`ResourceAttributes`['zone']), " + storedZone + ") = '')",
+		},
+	} {
+		t.Run(pipeline, func(t *testing.T) {
+			t.Parallel()
+			assertFilters(t, `{job="j"} `+pipeline, want)
+		})
+	}
+}
+
+// storedZone is the value the table stores under zone: structured metadata,
+// then the stream label.
+const storedZone = "if(has(`LogAttributes`.`keys`, 'zone'), `LogAttributes`['zone'], `ResourceAttributes`['zone'])"
+
+// assertFilters asserts that query filters on want, whatever the order.
+func assertFilters(t *testing.T, query string, want []string) {
+	t.Helper()
+	got := slices.Sorted(slices.Values(filtersAfterSelector(t, query)))
+	want = slices.Sorted(slices.Values(want))
+	if !slices.Equal(got, want) {
+		t.Errorf("the filters are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestLabelFilterFollowsTheLabelByName pins the predicate of a filter on a
+// label the table can store under a dotted spelling, after stages that
+// delete, keep, move or write it: every spelling is read, once, in the maps
+// the table stores, and what the stages did is applied to that value.
+func TestLabelFilterFollowsTheLabelByName(t *testing.T) {
+	t.Parallel()
+	const (
+		stored = "if(((has(`LogAttributes`.`keys`, 'k8s_pod') OR has(`LogAttributes`.`keys`, 'k8s.pod')) OR has(`LogAttributes`.`keys`, 'k8s/pod')), " +
+			"if(has(`LogAttributes`.`keys`, 'k8s_pod'), `LogAttributes`['k8s_pod'], if(has(`LogAttributes`.`keys`, 'k8s.pod'), `LogAttributes`['k8s.pod'], `LogAttributes`['k8s/pod'])), " +
+			"if(has(`ResourceAttributes`.`keys`, 'k8s_pod'), `ResourceAttributes`['k8s_pod'], if(has(`ResourceAttributes`.`keys`, 'k8s.pod'), `ResourceAttributes`['k8s.pod'], `ResourceAttributes`['k8s/pod'])))"
+		is     = "(" + stored + " = 'p')"
+		hasJob = "(has(`ResourceAttributes`.`keys`, 'job') OR has(`LogAttributes`.`keys`, 'job'))"
+		job    = "if(has(`LogAttributes`.`keys`, 'job'), `LogAttributes`['job'], `ResourceAttributes`['job'])"
+		// written is the label a rename wrote over a deleted one.
+		written = "(if(if(" + hasJob + ", true, false), if(if(" + hasJob + ", true, false), if(" + hasJob + ", " + job + ", ''), ''), '') = 'p')"
+		// extracted is the start of a read of the map the parser built.
+		extracted = "(if(mapContains(`_logql_labels_0`, "
+	)
+	for pipeline, want := range map[string]string{
+		`| drop zone | k8s_pod="p"`:           is,
+		`| keep zone, k8s_pod | k8s_pod="p"`:  is,
+		`| label_format x="y" | k8s_pod="p"`:  is,
+		"| pattern `<x> <_>` | k8s_pod=\"p\"": is,
+		// Deleted.
+		`| drop k8s_pod | k8s_pod="p"`:                            "false",
+		`| keep zone | k8s_pod="p"`:                               "false",
+		`| label_format x=k8s_pod | k8s_pod="p"`:                  "false",
+		`| label_format x=k8s_pod | drop zone | k8s_pod="p"`:      "false",
+		`| drop k8s_pod="q" | k8s_pod="p"`:                        "(if(not((" + stored + " = 'q')), " + stored + ", '') = 'p')",
+		`| drop zone="q", k8s_pod="q" | k8s_pod="p"`:              "(if(not((" + stored + " = 'q')), " + stored + ", '') = 'p')",
+		`| keep k8s_pod="q" | k8s_pod="p"`:                        "(if((" + stored + " = 'q'), " + stored + ", '') = 'p')",
+		`| label_format k8s_pod="v" | k8s_pod="p"`:                "false",
+		`| label_format x=k8s_pod, k8s_pod=job | k8s_pod="p"`:     written,
+		`| drop k8s_pod | label_format k8s_pod=job | k8s_pod="p"`: written,
+		// Known only from the row's maps.
+		"| pattern `<k8s_pod> <_>` | drop zone | k8s_pod=\"p\"":           extracted + "'k8s_pod')",
+		"| pattern `<k8s_pod> <_>` | drop zone | k8s_pod_extracted=\"p\"": extracted + "'k8s_pod_extracted')",
+		`| logfmt | k8s_pod="p"`:                                          extracted + "'k8s_pod')",
+		`| drop zone | __error__="p"`:                                     "(if(has(`ResourceAttributes`.`keys`, '__error__'), `ResourceAttributes`['__error__'], `LogAttributes`['__error__']) = 'p')",
 	} {
 		t.Run(pipeline, func(t *testing.T) {
 			t.Parallel()
 			got := filtersAfterSelector(t, `{job="j"} `+pipeline)
-			slices.Sort(got)
-			want := slices.Sorted(slices.Values(want))
-			if !slices.Equal(got, want) {
-				t.Errorf("the filters are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			if len(got) != 1 || (got[0] != want && (!strings.HasPrefix(want, extracted) || !strings.HasPrefix(got[0], want))) {
+				t.Errorf("the filters are\n%s\nwant\n%s", strings.Join(got, "\n"), want)
 			}
 		})
 	}
