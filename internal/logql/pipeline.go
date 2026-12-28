@@ -39,6 +39,12 @@ type pipelineRow struct {
 	line   chplan.Expr
 	labels chplan.Expr
 	s      schema.Logs
+	// level is what the stages did to `detected_level`, which labels does
+	// not hold.
+	level levelState
+	// parsed is set once a parser stage ran: labels then holds parsed keys
+	// too ([pipelineRow.labelSchema]).
+	parsed bool
 	// captures are the values the last stage captured when it was a
 	// `| pattern` and no stage has changed the labels since: a label
 	// filter on those names reads them instead of the labels map.
@@ -63,6 +69,21 @@ func newPipelineRow(s schema.Logs) pipelineRow {
 	}
 }
 
+// labelSchema is the schema a label lookup in the row's maps goes through.
+//
+// Until a parser stage runs, labels holds the stream labels under the
+// spellings ResourceAttributes stores, less what a stage deleted, and what a
+// `| label_format` wrote under the label's own name. A lookup there is the
+// one [structuredOrStreamLookup] makes on the stored maps, so the schema
+// names labels as the ResourceAttributes column.
+func (r pipelineRow) labelSchema() schema.Logs {
+	s := r.s
+	if col, ok := r.labels.(*chplan.ColumnRef); ok && !r.parsed {
+		s.ResourceAttributesColumn = col.Name
+	}
+	return s
+}
+
 // lineIsStored reports whether the row's line is still the stored body.
 func (r pipelineRow) lineIsStored() bool {
 	col, ok := r.line.(*chplan.ColumnRef)
@@ -78,6 +99,11 @@ type stageResult struct {
 	labels   chplan.Expr
 	metadata chplan.Expr
 	captures *patternCaptures
+	// level is what the row's stages did to `detected_level`, this one
+	// included, or nil when this one leaves it as it was.
+	level *levelState
+	// parsed is set when the stage is a parser.
+	parsed bool
 }
 
 // checksKeyPresence reports whether stage defines its line, its labels map
@@ -142,6 +168,10 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 			}
 			row.s.AttributesColumn = ref.Name
 		}
+		if out.level != nil {
+			row.level = *out.level
+		}
+		row.parsed = row.parsed || out.parsed
 	}
 	return row, nil
 }
@@ -188,7 +218,13 @@ type stageDefine func(part string, expr chplan.Expr) chplan.Expr
 
 // lowerStage lowers one pipeline stage against row.
 func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define stageDefine) (stageResult, error) {
-	s := row.s
+	switch stage.(type) {
+	case *syntax.LineParserExpr, *syntax.LogfmtParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr:
+		out, err := lowerParserStage(stage, row, define)
+		level := row.level.parsed()
+		out.level, out.parsed = &level, true
+		return out, err
+	}
 	switch st := stage.(type) {
 	case *syntax.LineFilterExpr:
 		if !row.lineIsStored() {
@@ -198,7 +234,8 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		p, err := lowerLineFilter(st, row.line, lc)
 		return stageResult{pred: p}, err
 	case *syntax.LabelFilterExpr:
-		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, filterLabels(row, st.LabelFilterer), lc.row)
+		lc.row.levelState = row.level
+		pred, marks, err := labelFiltererLower(st.LabelFilterer, row.labelSchema(), filterLabels(row, st.LabelFilterer), lc.row)
 		if err != nil {
 			return stageResult{}, err
 		}
@@ -229,6 +266,18 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		return stageResult{line: decolorizeExpr(row.line)}, nil
 	case *syntax.LabelFmtExpr:
 		return lowerLabelFormat(st.Formats, row, lc, define)
+	case *syntax.DropLabelsExpr:
+		return lowerDropLabels(st.Matchers(), row, lc), nil
+	case *syntax.KeepLabelsExpr:
+		return lowerKeepLabels(st.Matchers(), row, lc), nil
+	}
+	return stageResult{}, fmt.Errorf("logql: pipeline stage %T is not yet supported", stage)
+}
+
+// lowerParserStage lowers one parser stage against row.
+func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefine) (stageResult, error) {
+	s := row.s
+	switch st := stage.(type) {
 	case *syntax.LineParserExpr:
 		switch st.Op {
 		case syntax.OpParserTypePattern:
@@ -268,32 +317,42 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		// local names to specific logfmt keys.
 		merged, err := logfmtExpressionMergeLabels(row.labels, s, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
-	case *syntax.DropLabelsExpr:
-		return lowerDropLabels(st.Matchers(), row, lc), nil
-	case *syntax.KeepLabelsExpr:
-		return lowerKeepLabels(st.Matchers(), row), nil
 	}
 	return stageResult{}, fmt.Errorf("logql: pipeline stage %T is not yet supported", stage)
 }
 
+// derivedLevel is the `detected_level` the record gives row, whatever the
+// stages did to the label.
+func derivedLevel(row pipelineRow, lc lowerCtx) chplan.Expr {
+	if lc.row.level != nil {
+		return chplan.CloneExpr(lc.row.level)
+	}
+	return detectedLevelExpr(row.s)
+}
+
 // labelValueOf resolves the value of label name for row the way a label
-// filter does: the synthesized detected_level from the row's level, any
-// other name from the labels map, then the structured metadata.
+// filter does: detected_level from the row's level as the stages left it,
+// any other name from the row's maps.
 func labelValueOf(row pipelineRow, lc lowerCtx, name string) chplan.Expr {
 	if isDetectedLevelLabel(name) {
-		if lc.row.level != nil {
-			return chplan.CloneExpr(lc.row.level)
-		}
-		return detectedLevelExpr(row.s)
+		return row.level.lookup(derivedLevel(row, lc), row.labels)
 	}
-	return structuredOrStreamLookupOnMap(row.s, row.labels, name)
+	return structuredOrStreamLookupOnMap(row.labelSchema(), row.labels, name)
 }
 
 // labelPresenceOf reports whether label name exists for row, with the
 // coverage of [labelValueOf]: the synthesized detected_level exists when
 // the row's level is not empty.
 func labelPresenceOf(row pipelineRow, lc lowerCtx, name string) chplan.Expr {
+	if isDetectedLevelLabel(name) && !row.level.asDerived() {
+		return row.level.presence(row.labels)
+	}
 	present := labelPresenceOnMap(row.s, row.labels, name)
+	if !row.parsed {
+		for _, spelling := range labelSpellings(name)[1:] {
+			present = orExpr(present, liveMapPresence(row.labels, spelling))
+		}
+	}
 	if isDetectedLevelLabel(name) && lc.row.level != nil {
 		return &chplan.Binary{
 			Op: chplan.OpOr, Left: present,
@@ -322,17 +381,23 @@ func decolorizeExpr(line chplan.Expr) chplan.Expr {
 	return fnCall(chplan.FnRegexReplaceAll, chplan.CloneExpr(line), &chplan.LitString{V: ansiEscapePattern}, &chplan.LitString{V: ""})
 }
 
+// labelSpellings is every key a map of OTel attributes can hold label name
+// under: the name itself, then the dotted OTel spellings of a name with an
+// underscore.
+func labelSpellings(name string) []string {
+	if format.PromLabelNeedsDottedFallback(name) {
+		return format.PromLabelToOTelCandidates(name)
+	}
+	return []string{name}
+}
+
 // keyIsLabel is the predicate, over a map lambda's key, that the key is
 // label name: the name itself or one of the dotted OTel spellings a
 // structured-metadata or stream key of that label can be stored under
 // (the same candidates [attributeLookupExpr] reads).
 func keyIsLabel(name string) chplan.Expr {
-	candidates := []string{name}
-	if format.PromLabelNeedsDottedFallback(name) {
-		candidates = format.PromLabelToOTelCandidates(name)
-	}
 	var out chplan.Expr
-	for _, c := range candidates {
+	for _, c := range labelSpellings(name) {
 		eq := &chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: c}}
 		if out == nil {
 			out = eq
@@ -430,7 +495,7 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 			metadataChanged = true
 		}
 	}
-	out := stageResult{labels: cur.labels}
+	out := stageResult{labels: cur.labels, level: &cur.level}
 	if metadataChanged {
 		out.metadata = &chplan.ColumnRef{Name: cur.s.AttributesColumn}
 		if removed != nil {
@@ -449,8 +514,17 @@ func renameLabel(cur *pipelineRow, lc lowerCtx, f syntax.LabelFmt) chplan.Expr {
 		fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value),
 		emptyLabelMap())
 	// Set, then delete the source: `label_format a=a` deletes a.
-	cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set),
-		&chplan.Binary{Op: chplan.OpEq, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: f.Value}})
+	source := keyEquals(f.Value)
+	if !cur.parsed {
+		source = keyIsLabel(f.Value)
+	}
+	cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set), source)
+	if isDetectedLevelLabel(f.Name) {
+		cur.level = cur.level.set(chplan.CloneExpr(found))
+	}
+	if isDetectedLevelLabel(f.Value) {
+		cur.level = cur.level.deleted()
+	}
 	return &chplan.Binary{
 		Op:    chplan.OpOr,
 		Left:  keyIsLabel(f.Value),
@@ -474,6 +548,13 @@ func templateLabel(cur *pipelineRow, snapshot pipelineRow, lc lowerCtx, f syntax
 		failure = defineFailure(failure)
 		set = fnCall(chplan.FnIf, templateSucceeded(failure), set, templateFailureLabels(failure))
 		drop = chplan.AllOf(templateSucceeded(failure), drop)
+	}
+	if isDetectedLevelLabel(f.Name) {
+		var written chplan.Expr
+		if failure != nil {
+			written = templateSucceeded(failure)
+		}
+		cur.level = cur.level.set(written)
 	}
 	cur.labels = fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set)
 	return drop, nil
@@ -539,7 +620,8 @@ func lowerDropLabels(entries []syntax.NamedLabelMatcher, row pipelineRow, lc low
 	if drop == nil {
 		return stageResult{}
 	}
-	out := stageResult{labels: mapWithout(row.labels, drop)}
+	level := row.level.drop(entries, derivedLevel(row, lc))
+	out := stageResult{labels: mapWithout(row.labels, drop), level: &level}
 	if row.s.AttributesColumn != "" {
 		out.metadata = mapWithout(&chplan.ColumnRef{Name: row.s.AttributesColumn}, chplan.CloneExpr(drop))
 	}
@@ -550,7 +632,7 @@ func lowerDropLabels(entries []syntax.NamedLabelMatcher, row pipelineRow, lc low
 // otherwise a label stays when an entry names it, or a matcher entry
 // names it and matches its value, and the reserved error labels always
 // stay.
-func lowerKeepLabels(entries []syntax.NamedLabelMatcher, row pipelineRow) stageResult {
+func lowerKeepLabels(entries []syntax.NamedLabelMatcher, row pipelineRow, lc lowerCtx) stageResult {
 	if len(entries) == 0 {
 		return stageResult{}
 	}
@@ -567,7 +649,8 @@ func lowerKeepLabels(entries []syntax.NamedLabelMatcher, row pipelineRow) stageR
 		})
 	}
 	labels := mapWithout(row.labels, notExpr(&chplan.Binary{Op: chplan.OpOr, Left: specialLabelKeyPredicate(), Right: keep}))
-	out := stageResult{labels: labels}
+	level := row.level.keep(entries, derivedLevel(row, lc))
+	out := stageResult{labels: labels, level: &level}
 	if row.s.AttributesColumn != "" {
 		out.metadata = mapWithout(&chplan.ColumnRef{Name: row.s.AttributesColumn}, notExpr(chplan.CloneExpr(keep)))
 	}

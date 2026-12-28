@@ -14,7 +14,7 @@ import (
 // metadata, so the level's own key of that map does not move either.
 func TestLabelsMapStaysWhereTheTableIsReadUnderALevelFilterAboveIt(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []string{`drop foo`, `keep env`, `label_format a="x"`} {
+	for _, stage := range []string{`drop foo`, `keep env, detected_level`, `label_format a="x"`} {
 		sql, _ := rangeAggregationSQLUnder(t, `sum by (tenant) (count_over_time({job="api"} | `+stage+` | detected_level="error" |= "err" [5m]))`, chplan.SchemaStrategies{})
 		const filter = "lower(`_logql_level_source`)))"
 		scope := scopeAround(t, sql, "FROM `otel_logs`")

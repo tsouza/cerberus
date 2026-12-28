@@ -69,7 +69,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// [pipelineRow]. Every label lookup below goes through it.
 	sv := prow.s
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, level)
+	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, prow.labelSchema(), rows, prow.labels, filterRow{level: level, levelState: prow.level, rows: rows})
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lower
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, level); err != nil {
+	if _, _, _, err = applyUnwrapRowSemantics(e, prow.labelSchema(), rows, prow.labels, filterRow{level: level, levelState: prow.level, rows: rows}); err != nil {
 		return nil, err
 	}
 
@@ -512,7 +512,7 @@ func filtersDetectedLevel(lf syntax.LabelFilterer) bool {
 //
 // No-op (and mark-free) for range aggregations without an unwrap
 // clause.
-func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows *rowLayers, labelsExpr, level chplan.Expr) (labels, value chplan.Expr, hasErrorMarks bool, err error) {
+func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows *rowLayers, labelsExpr chplan.Expr, row filterRow) (labels, value chplan.Expr, hasErrorMarks bool, err error) {
 	if e.Left.Unwrap == nil {
 		return labelsExpr, nil, false, nil
 	}
@@ -560,7 +560,7 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows
 	}}))
 	hasErrorMarks = true
 
-	labelsExpr, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, s, labelsExpr, level)
+	labelsExpr, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, s, labelsExpr, row)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -619,10 +619,10 @@ func errorBypassIdentityExpr(s schema.Logs, fullLabels, identity, levelValue chp
 // postFilter stage runs against the extractor's LabelsBuilder, so its
 // error stamps surface on the sample's labels exactly like pipeline-
 // stage filters). hasMarks reports whether any mark was folded in.
-func applyUnwrapPostFilters(rows *rowLayers, filters []syntax.LabelFilterer, s schema.Logs, labelsExpr, level chplan.Expr) (chplan.Expr, bool, error) {
+func applyUnwrapPostFilters(rows *rowLayers, filters []syntax.LabelFilterer, s schema.Logs, labelsExpr chplan.Expr, row filterRow) (chplan.Expr, bool, error) {
 	var marks []labelFilterMark
 	for _, lf := range filters {
-		extra, lfMarks, err := labelFiltererLower(lf, s, labelsExpr, filterRow{level: level, rows: rows})
+		extra, lfMarks, err := labelFiltererLower(lf, s, labelsExpr, row)
 		if err != nil {
 			return nil, false, err
 		}

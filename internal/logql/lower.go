@@ -160,7 +160,18 @@ type filterRow struct {
 	// instead of level, so the filter reads only the table's columns and
 	// can run where the table is read.
 	levelSource chplan.Expr
-	rows        *rowLayers
+	// levelState is what the stages before the filter did to
+	// `detected_level`.
+	levelState levelState
+	rows       *rowLayers
+}
+
+// levelMatches is the predicate that a `detected_level` matcher holds at the
+// filter's point of the pipeline, where a stage before it changed the label.
+func (f filterRow) levelMatches(m *labels.Matcher, s schema.Logs, labelsExpr chplan.Expr) chplan.Expr {
+	derived := f
+	derived.levelState = levelState{}
+	return f.levelState.matches(m, derived.stringFilter(m, s, labelsExpr), labelsExpr)
 }
 
 // definer returns the [defineFunc] one filter defines its values with.
@@ -1517,18 +1528,9 @@ func regexpMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, patter
 func labelFiltererLower(lf syntax.LabelFilterer, s schema.Logs, labelsExpr chplan.Expr, row filterRow) (chplan.Expr, []labelFilterMark, error) {
 	switch v := lf.(type) {
 	case *syntax.StringLabelFilter:
-		if m := v.Matcher; isDetectedLevelLabel(m.Name) && row.levelSource != nil && m.Type == labels.MatchNotEqual {
-			return notExpr(levelEqualsExpr(row.levelSource, m.Value)), nil, nil
-		}
-		if m := v.Matcher; isDetectedLevelLabel(m.Name) && row.levelSource != nil && (m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp) {
-			return levelMatchesExpr(row.levelSource, m), nil, nil
-		}
-		if levels, ok := detectedLevelEqualities(lf); ok && row.levelSource != nil {
-			return levelEqualsExpr(row.levelSource, levels...), nil, nil
-		}
-		return labelMatcherToExpr(v.Matcher, s, labelsExpr, row.level), nil, nil
+		return row.stringFilter(v.Matcher, s, labelsExpr), nil, nil
 	case *syntax.BinaryLabelFilter:
-		if levels, ok := detectedLevelEqualities(lf); ok && row.levelSource != nil {
+		if levels, ok := detectedLevelEqualities(lf); ok && row.levelSource != nil && row.levelState.asDerived() {
 			return levelEqualsExpr(row.levelSource, levels...), nil, nil
 		}
 		left, leftMarks, err := labelFiltererLower(v.Left, s, labelsExpr, row)
@@ -1571,6 +1573,23 @@ func labelFiltererLower(lf syntax.LabelFilterer, s schema.Logs, labelsExpr chpla
 		return pred, nil, err
 	}
 	return nil, nil, fmt.Errorf("logql: unsupported label filterer %T", lf)
+}
+
+// stringFilter is the predicate that m matches the row's label of its name.
+func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chplan.Expr) chplan.Expr {
+	switch {
+	case !isDetectedLevelLabel(m.Name):
+	case !f.levelState.asDerived():
+		return f.levelMatches(m, s, labelsExpr)
+	case f.levelSource == nil:
+	case m.Type == labels.MatchEqual:
+		return levelEqualsExpr(f.levelSource, m.Value)
+	case m.Type == labels.MatchNotEqual:
+		return notExpr(levelEqualsExpr(f.levelSource, m.Value))
+	default:
+		return levelMatchesExpr(f.levelSource, m)
+	}
+	return labelMatcherToExpr(m, s, labelsExpr, f.level)
 }
 
 // detectedLevelEqualities returns the levels lf compares `detected_level`
@@ -1828,7 +1847,7 @@ func attributeLookupExpr(labelsMap chplan.Expr, key string) chplan.Expr {
 // form aggregation group-by where the labels map is always the
 // schema's ResourceAttributes column.
 func attributeLookupColumn(col, key string) chplan.Expr {
-	return attributeLookupExpr(&chplan.ColumnRef{Name: col}, key)
+	return qlcommon.OTelDottedFallbackChain(&chplan.ColumnRef{Name: col}, labelSpellings(key))
 }
 
 // structuredOrStreamLookup resolves a bare LogQL label `key` for the

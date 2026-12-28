@@ -81,7 +81,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		}
 	}
 	attrs := row.labels
-	levelValue := detectedLevelIdentityExpr(sel, level)
+	levelValue := row.level.derived(level)
 	if !lc.CategorizeLabels && levelValue != nil {
 		attrs = withDetectedLevel(s, attrs, levelValue)
 	}

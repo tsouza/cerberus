@@ -781,7 +781,7 @@ func defineDetectedLevel(rows *rowLayers, s schema.Logs) (source, level chplan.E
 // nil when the pipeline removes the label on every row. A projection
 // that changes the value is defined as a column of rows of its own.
 func projectedLevelColumn(rows *rowLayers, level chplan.Expr, pipeline syntax.Expr) func() chplan.Expr {
-	value := projectSyntheticLabelValue(pipeline, DetectedLevelLabel, func() chplan.Expr { return level })
+	value := detectedLevelIdentityExpr(pipeline, level)
 	if value == nil {
 		return func() chplan.Expr { return nil }
 	}
