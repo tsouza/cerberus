@@ -26,6 +26,10 @@ const maxConditionExpansion = 1000
 // [rowLayers.nestStages] defines; the columns are numbered from the scan up.
 const stageBlockAliasPrefix = "_logql_stages_"
 
+// stageConditionAliasPrefix starts the alias of the condition a run computes
+// for the filter above it ([stageRun.nestCondition]).
+const stageConditionAliasPrefix = "_logql_kept_"
+
 // nestStages rewrites the stack below consumer when a filter's condition
 // expands past [maxConditionExpansion]. The values up to that filter that a
 // filter reads, directly or through other layers, become one column per run
@@ -78,6 +82,9 @@ func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 	}
 
 	runs := splitRuns(items, nested)
+	for i, run := range runs {
+		run.nestCondition(stageConditionAliasPrefix + strconv.Itoa(i))
+	}
 	markReads(runs, consumer, carry)
 	node := base
 	var below *stageBlock
@@ -160,6 +167,35 @@ func splitRuns(items []chplan.Node, nested map[*chplan.Project]bool) []*stageRun
 	return runs
 }
 
+// nestCondition makes what the filter above run reads of run's nested values
+// one more of them, alias: the filter then reads a flag, and the values
+// themselves leave the run only for what else reads them. ClickHouse's
+// analyzer visits the run's column once per read of a value it holds, and a
+// condition on a converted value reads several of them several times.
+func (run *stageRun) nestCondition(alias string) {
+	filter, ok := run.end.(*chplan.Filter)
+	if !ok {
+		return
+	}
+	values := map[string]bool{}
+	for _, layer := range run.nested {
+		values[layer.Projections[0].Alias] = true
+	}
+	var inside, outside []chplan.Expr
+	for _, conjunct := range conjuncts(filter.Predicate) {
+		if chplan.ReadsAnyColumn(conjunct, values) {
+			inside = append(inside, conjunct)
+		} else {
+			outside = append(outside, conjunct)
+		}
+	}
+	if len(inside) == 0 {
+		return
+	}
+	run.nested = append(run.nested, &chplan.Project{Projections: []chplan.Projection{{Expr: conjunction(inside), Alias: alias}}})
+	filter.Predicate = conjunction(append(outside, &chplan.ColumnRef{Name: alias}))
+}
+
 // markReads records in runs, which sit below consumer, what is read above
 // each.
 func markReads(runs []*stageRun, consumer *chplan.Project, carry []string) {
@@ -219,8 +255,8 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 	for _, layer := range run.nested {
 		countReads(reads, layer.Projections[0].Expr)
 	}
-	// Each binding is a lambda of its own. A value read once is written where
-	// it is read, and consecutive values that do not read each other share
+	// Each binding is a lambda of its own. A value read in one place is
+	// written there, and consecutive values that do not read each other share
 	// one; a value ahead of the stages is bound first when they read it more
 	// than once.
 	var bindings []stageBinding
@@ -237,10 +273,12 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 	for _, layer := range run.nested {
 		value := layer.Projections[0]
 		expr := chplan.BindColumns(value.Expr, bound)
-		switch {
-		case run.read[value.Alias]:
+		places := reads[value.Alias]
+		if run.read[value.Alias] {
 			b.names = append(b.names, value.Alias)
-		case reads[value.Alias] == 1:
+			places++
+		}
+		if places == 1 {
 			bound[value.Alias] = expr
 			continue
 		}

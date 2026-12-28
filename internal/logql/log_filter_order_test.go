@@ -94,7 +94,7 @@ func TestLogQueryFilterConjunctOrder(t *testing.T) {
 func TestNestedLogQueryRunsLineFilterAtScan(t *testing.T) {
 	t.Parallel()
 	const request = "(position(`Body`, ?) > 0)"
-	sql := logQuerySQL(t, `{service_name="tempo"} | detected_level="error" | json | status >= 400 | duration > 10ms | size > 1KB |= "request"`)
+	sql := logQuerySQL(t, `{service_name="tempo"} | detected_level="error" | json | status >= 400 | duration > 10ms | size > 1KB | wait > 2s |= "request"`)
 	scan := scopeAround(t, sql, logsScanWhere)
 	if strings.Contains(scan, "identity(") {
 		t.Fatalf("the stage renders fused, not nested: %s", sql)

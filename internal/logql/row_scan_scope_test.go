@@ -132,7 +132,7 @@ func TestLiftKeysLeavesMapsReadWhole(t *testing.T) {
 
 // splitAtScanScope finds plan's range window and walks its input down to
 // the Project marked [chplan.Project.OneScopeRows]; it returns the nodes
-// above that Project, from the range window's input down, and the
+// from the range window's input down to that Project, and the
 // Projects of the scope under it, down to the stream scan.
 func splitAtScanScope(t *testing.T, plan chplan.Node) (above []chplan.Node, scope []*chplan.Project) {
 	t.Helper()
@@ -147,6 +147,7 @@ func splitAtScanScope(t *testing.T, plan chplan.Node) (above []chplan.Node, scop
 		t.Fatalf("%T holds no range window", plan)
 	}
 	for n := rw.Input; n != nil; n = inputOf(n) {
+		above = append(above, n)
 		if p, ok := n.(*chplan.Project); ok && p.OneScopeRows {
 			for m := p.Input; m != nil; m = inputOf(m) {
 				if q, ok := m.(*chplan.Project); ok {
@@ -155,7 +156,6 @@ func splitAtScanScope(t *testing.T, plan chplan.Node) (above []chplan.Node, scop
 			}
 			return above, scope
 		}
-		above = append(above, n)
 	}
 	t.Fatalf("no Project of %T is marked OneScopeRows", plan)
 	return nil, nil

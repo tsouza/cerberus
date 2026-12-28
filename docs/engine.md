@@ -609,7 +609,8 @@ The emitter is also CH-native rather than ANSI-ish:
   replaced by that value's own expression, passes 1000 nodes reads its
   values from one column per run of layers between two filters instead of
   from a layer each: the run's values are bound as lambda parameters
-  (`arrayMap(v -> …, [value])[1]`) and handed on as a tuple. ClickHouse
+  (`arrayMap(v -> …, [value])[1]`), and the condition and what else is
+  read above the run are handed on as a tuple. ClickHouse
   plans a condition once per path from it to a value, so a layer that
   reads the labels before it several times, as a `| label_format` rename
   does, otherwise multiplies the planning time with each stage. A

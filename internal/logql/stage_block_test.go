@@ -145,7 +145,7 @@ func TestNestedStageQueriesNest(t *testing.T) {
 		chplan.Walk(logPlan(t, query, LowerOpts{LogLineLimit: 100}), func(n chplan.Node) bool {
 			if p, ok := n.(*chplan.Project); ok {
 				for _, column := range p.Projections {
-					nested = nested || strings.HasPrefix(column.Alias, stageBlockAliasPrefix)
+					nested = nested || strings.HasPrefix(column.Alias, stageConditionAliasPrefix)
 				}
 			}
 			return true
