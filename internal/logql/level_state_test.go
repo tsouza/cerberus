@@ -34,7 +34,7 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		// The line holds the name a bare logfmt would extract the label by.
 		inLine = "(position(`Body`, 'detected_level') > 0)"
 		// The line or the resource attributes do.
-		stored    = "mapContains(`ResourceAttributes`, 'detected_level')"
+		stored    = "has(`ResourceAttributes`.`keys`, 'detected_level')"
 		mentioned = "(" + inLine + " OR " + stored + ")"
 		extracted = "`_logql_labels_1`['detected_level']"
 	)

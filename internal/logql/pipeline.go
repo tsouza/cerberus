@@ -225,14 +225,15 @@ type stageDefine func(part string, expr chplan.Expr) chplan.Expr
 // tells. A bare `| logfmt` takes its keys from the line as they are written
 // there, so it adds the label only where the line holds the name. Before it,
 // the map holds the label only where the record stored it, unless a parser ran
-// or a stage wrote it.
+// or a stage wrote it. It reads the keys subcolumn and not the map, so the test
+// runs in the table scan ([rowLayers.gatherAtScan]), ahead of the parser.
 func levelMention(stage syntax.StageExpr, row pipelineRow) chplan.Expr {
 	if _, ok := stage.(*syntax.LogfmtParserExpr); !ok || row.parsed || row.level.inLabels {
 		return nil
 	}
 	return orExpr(
 		&chplan.LineContent{Source: chplan.CloneExpr(row.line), Pattern: DetectedLevelLabel},
-		liveMapPresence(&chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, DetectedLevelLabel),
+		presenceFromKeys(liveMapPresence(&chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, DetectedLevelLabel), logMapColumns(row.s)),
 	)
 }
 
