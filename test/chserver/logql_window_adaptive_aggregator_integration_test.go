@@ -63,8 +63,9 @@ var logWindowEnd = time.Date(2026, time.May, 14, 11, 0, 0, 0, time.UTC)
 //   - over few series with many samples, it stages nothing, where the server's
 //     default freezes the tables on the samples' size and stages the rest.
 //
-// Both arms answer the same. The bytes staged separate the arms on every run;
-// the peak memory also depends on how the threads share the rows, so it is
+// Both arms answer the same: every value is whole, so a sum does not depend on
+// the order the threads add it in. The bytes staged separate the arms on every
+// run; the peak memory also depends on how the threads share the rows, so it is
 // logged and not compared. ClickHouse skips the adaptive path for a statement
 // whose group count it remembers, so the runs switch those statistics off.
 func TestLogQLWindowsStageOnlyLinesOfTheirOwnSeries(t *testing.T) {
@@ -93,7 +94,7 @@ func TestLogQLWindowsStageOnlyLinesOfTheirOwnSeries(t *testing.T) {
 		staged               bool
 	}{
 		{"unwrap over one sample per series", logWindowManyService, `sum(sum_over_time({service_name="%s"} | logfmt | unwrap n [5m]))`, true},
-		{"rate over one line per series", logWindowManyService, `sum(rate({service_name="%s"}[5m]))`, true},
+		{"count over one line per series", logWindowManyService, `sum(count_over_time({service_name="%s"}[5m]))`, true},
 		{"unwrap over few series", logWindowFewService, `sum(sum_over_time({service_name="%s"} | logfmt | unwrap n [5m]))`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
