@@ -115,6 +115,7 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	lc.row.rows = rows
 	row := newPipelineRow(s)
+	keysDefined := false
 	for i, stage := range withoutUnreadFormats(reorderLineFilters(e.MultiStages), lc.labelsRead, s, lc) {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
@@ -128,6 +129,10 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		// it lands below the layers that define the stage's own values.
 		rows.filter(out.pred)
 		if out.labels != nil {
+			if !keysDefined && chplan.ReadsAnyColumn(out.labels, map[string]bool{streamKeysAlias: true}) {
+				rows.defineWide(streamKeysAlias, streamKeys(s))
+				keysDefined = true
+			}
 			row.labels = rows.defineWide(pipelineLabelsAlias(i), out.labels)
 			row.captures = out.captures
 		}
@@ -238,11 +243,11 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 			// The labels are read from the packed payload, before the
 			// stage replaces the line with its `_entry` member.
 			return stageResult{
-				labels: unpackMergeLabels(row.labels, s, row.line),
+				labels: unpackMergeLabels(row.labels, row.line),
 				line:   unpackLineExpr(row.line),
 			}, nil
 		case syntax.OpParserTypeJSON:
-			return stageResult{labels: jsonBareMergeLabels(row.labels, s, row.line)}, nil
+			return stageResult{labels: jsonBareMergeLabels(row.labels, row.line)}, nil
 		case syntax.OpParserTypeRegexp:
 			merged, err := regexpMergeLabels(row.labels, s, row.line, st.Param)
 			return stageResult{labels: merged}, err
@@ -255,7 +260,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		// and always drops bare keys (no KeepEmpty equivalent), which
 		// matches Loki's non-strict default semantics for the common
 		// case.
-		return stageResult{labels: logfmtMergeLabels(row.labels, s, row.line)}, nil
+		return stageResult{labels: logfmtMergeLabels(row.labels, row.line)}, nil
 	case *syntax.JSONExpressionParserExpr:
 		// Typed `| json foo="response.code", bar="status"` — maps
 		// caller-chosen local names to specific JSON paths. Resulting

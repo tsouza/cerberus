@@ -31,7 +31,7 @@ func TestParserConflictRename_EveryParserFamily(t *testing.T) {
 
 	// mapApplyRename is the dynamic-key shape: the extracted key set is
 	// unknown at SQL-emit time, so the rename runs per-key in a lambda.
-	const mapApplyRename = "mapApply((k, v) -> tuple(if(mapContains(`ResourceAttributes`, k), concat(k, ?), k), v)"
+	const mapApplyRename = "mapApply((k, v) -> tuple(if(has(`_logql_stream_keys`, k), concat(k, ?), k), v)"
 	// perKeyRename is the static-identifier shape: each destination name
 	// is known at emit time, so the rename is a per-key if(...).
 	const perKeyRename = "map(if(mapContains(`ResourceAttributes`, ?), ?, ?)"
@@ -140,5 +140,29 @@ func TestParserConflictRename_BindsSuffixedDestination(t *testing.T) {
 				t.Errorf("missing `level_extracted` (suffixed destination) in args=%v", args)
 			}
 		})
+	}
+}
+
+// TestParsersRenameOverTheStreamsPlainKeys pins that no lambda reads the
+// stream's label map, whose LowCardinality keys ClickHouse would copy once per
+// extracted pair, and that the parsers of a query read one column of its keys.
+func TestParsersRenameOverTheStreamsPlainKeys(t *testing.T) {
+	t.Parallel()
+	s := schema.DefaultOTelLogs()
+	for _, query := range []string{
+		`{job="api"} | logfmt | level="error"`,
+		`{job="api"} | json | level="error"`,
+		`{job="api"} | unpack | level="error"`,
+		`{job="api"} | logfmt | line_format "{{.msg}}" | json | level="error"`,
+		`sum by (level) (count_over_time({job="api"} | logfmt | label_format m=level | m="error" [5m]))`,
+		`sum by (level) (sum_over_time({job="api"} | json | logfmt | unwrap took [5m]))`,
+	} {
+		sql := emitSQL(t, query, s)
+		if n := strings.Count(sql, "AS `_logql_stream_keys`"); n != 1 {
+			t.Errorf("%s: defines the stream's keys %d times, want once: %s", query, n, sql)
+		}
+		if strings.Contains(sql, "mapContains(`"+s.ResourceAttributesColumn+"`, k)") {
+			t.Errorf("%s: a lambda reads the stream's label map: %s", query, sql)
+		}
 	}
 }

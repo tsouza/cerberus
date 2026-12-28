@@ -126,7 +126,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtMergeLabels",
 		query: `| logfmt`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return withStreamKeys(s, logfmtMergeLabels(prev, &chplan.ColumnRef{Name: s.BodyColumn})), nil
 		},
 		want: map[string]map[string]string{
 			// logfmt reads `key=value` pairs and nothing else. A JSON
@@ -153,7 +153,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonBareMergeLabels",
 		query: `| json`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonBareMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return withStreamKeys(s, jsonBareMergeLabels(prev, &chplan.ColumnRef{Name: s.BodyColumn})), nil
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(nil),
@@ -188,7 +188,7 @@ var stageRegistry = []stageEntry{
 		name:  "unpackMergeLabels",
 		query: `| unpack`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return unpackMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return withStreamKeys(s, unpackMergeLabels(prev, &chplan.ColumnRef{Name: s.BodyColumn})), nil
 		},
 		want: map[string]map[string]string{
 			// An empty line is not an error — upstream returns it
