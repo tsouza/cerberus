@@ -606,9 +606,9 @@ The emitter is also CH-native rather than ANSI-ish:
   replaced by its expression — what ClickHouse's analyzer does in one
   scope — is past the emitted-SQL byte bound.
   A label filter whose condition, with every read of a layer's value
-  replaced by that value's own expression, passes 1000 nodes reads its
-  values from one column per run of layers between two filters instead of
-  from a layer each: the run's values are bound as lambda parameters
+  replaced by that value's own expression, passes 10,000 nodes reads its
+  values from one column per run of up to 32 layers between two filters
+  instead of from a layer each: the run's values are bound as lambda parameters
   (`arrayMap(v -> …, [value])[1]`), and the condition and what else is
   read above the run are handed on as a tuple. ClickHouse
   plans a condition once per path from it to a value, so a layer that
