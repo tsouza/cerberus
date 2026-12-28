@@ -47,6 +47,8 @@ type pipelineRow struct {
 	// reads answers a label lookup from the stored maps and the stages so
 	// far, or is nil when the last stage extracted names known only per row.
 	reads labelReads
+	// parsed is set once a parser ran.
+	parsed bool
 	// keyed are the stored map columns once a stage changed what reads
 	// answers: a filter then reads their keys apart.
 	keyed []string
@@ -167,6 +169,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		if out.level != nil {
 			row.level = *out.level
 		}
+		row.parsed = row.parsed || out.parsed
 		switch {
 		case out.reads != nil:
 			row.reads, row.keyed = out.reads, logMapColumns(s)
@@ -218,16 +221,18 @@ func reorderLineFilters(stages syntax.MultiStageExpr) []syntax.StageExpr {
 type stageDefine func(part string, expr chplan.Expr) chplan.Expr
 
 // levelMention is a predicate that holds on every row whose labels map holds
-// `detected_level` after stage, a parser, or nil when only running the parser
+// `detected_level` after stage, a parser, or nil when only running the parsers
 // tells. A bare `| logfmt` takes its keys from the line as they are written
-// there, so it adds the label only where the line holds the name.
+// there, so it adds the label only where the line holds the name. Before it,
+// the map holds the label only where the record stored it, unless a parser ran
+// or a stage wrote it.
 func levelMention(stage syntax.StageExpr, row pipelineRow) chplan.Expr {
-	if _, ok := stage.(*syntax.LogfmtParserExpr); !ok {
+	if _, ok := stage.(*syntax.LogfmtParserExpr); !ok || row.parsed || row.level.inLabels {
 		return nil
 	}
 	return orExpr(
 		&chplan.LineContent{Source: chplan.CloneExpr(row.line), Pattern: DetectedLevelLabel},
-		liveMapPresence(chplan.CloneExpr(row.labels), DetectedLevelLabel),
+		liveMapPresence(&chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, DetectedLevelLabel),
 	)
 }
 
