@@ -129,7 +129,9 @@ func (r *rowLayers) defineWide(alias string, expr chplan.Expr) chplan.Expr {
 // reads. Once the layers are sealed, the Project that reads the part
 // [rowLayers.gatherAtScan] moved into the stream scan's scope is marked.
 func (r *rowLayers) seal(consumer *chplan.Project, carry ...string) {
-	r.nestStages(consumer, carry)
+	if r.hasFilter() {
+		r.nestStages(consumer, carry)
+	}
 	r.sealLayers(consumer, carry)
 	r.markAtScan(consumer)
 }
@@ -144,7 +146,10 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 	for _, p := range consumer.Projections {
 		addColumnsRead(needed, p.Expr)
 	}
-	stages := r.stageValues()
+	var stages map[string]chplan.Expr
+	if r.hasFilter() {
+		stages = r.stageValues()
+	}
 	var carried []string
 	var parent chplan.Node = consumer
 	for {
@@ -490,6 +495,16 @@ func (r *rowLayers) stackNode(n chplan.Node) bool {
 		return r.built(v.Input)
 	case *chplan.OrderBy, *chplan.Limit:
 		return slices.Contains(r.passes, n)
+	}
+	return false
+}
+
+// hasFilter reports whether one of the stack's nodes is a filter.
+func (r *rowLayers) hasFilter() bool {
+	for n := r.node; r.stackNode(n); n = inputOf(n) {
+		if _, ok := n.(*chplan.Filter); ok {
+			return true
+		}
 	}
 	return false
 }
