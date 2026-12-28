@@ -617,7 +617,14 @@ The emitter is also CH-native rather than ANSI-ish:
   does, otherwise multiplies the planning time with each stage. A
   condition on a stage's value is wrapped in `identity()`, which keeps
   ClickHouse from looking for an index over it. The level a filter reads
-  by itself stays a column of its own.
+  by itself stays a column of its own, and a part of a condition joined
+  by `and`, `or` or `not` that reads no stage stays in the filter ahead
+  of the run's flags, so ClickHouse computes the run only for the rows
+  that part leaves undecided. A metric query leaves out a `| label_format`
+  whose labels neither a later stage nor the grouping reads. `| logfmt`,
+  `| json` and `| unpack` find the names they share with the stream's
+  labels in one column of the stream's label names, `_logql_stream_keys`,
+  with plain String elements.
 - **`WITH RECURSIVE`** for label-set / trace-graph traversal.
 - **Streaming `clickhouse-go/v2` cursor** — bounded RSS, no row buffer
   on the hot path; the engine's `QueryCursor` opens a streaming
