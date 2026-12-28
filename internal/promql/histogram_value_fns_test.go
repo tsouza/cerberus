@@ -254,7 +254,7 @@ func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 		`histogram_quantiles(request_size_exp_hist, "q", -1, 0.5)`: true,
 		`histogram_quantile(0, request_size_exp_hist)`:             true,
 		`histogram_quantile(1, request_size_exp_hist)`:             true,
-		`histogram_quantile(NaN, request_size_exp_hist)`:           true,
+		`histogram_quantile(NaN, request_size_exp_hist)`:           false,
 	} {
 		if sql := statement(query, end.Add(-time.Hour), time.Minute); strings.Contains(sql, walk) != walks {
 			t.Errorf("%s: the statement walks the buckets: %v, want %v", query, !walks, walks)
