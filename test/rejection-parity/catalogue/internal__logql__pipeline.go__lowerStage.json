@@ -4,7 +4,8 @@
       "head": "logql",
       "site": "internal/logql/pipeline.go:lowerStage#0809f4e6",
       "message": "logql: pipeline stage %T is not yet supported",
-      "class": "",
+      "class": "internal",
+      "rationale": "type-switch default: every pipeline-stage type the pinned parser produces is handled",
       "evidence": {
         "guard": [
           "past exhaustive switch stage.(type) over [case *syntax.LineParserExpr, *syntax.LogfmtParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr]",
