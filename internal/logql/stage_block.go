@@ -21,7 +21,7 @@ import (
 // [rowLayers.nestStages] computes the stages the filter reads in lambdas,
 // whose bodies ClickHouse does not visit. Below it the layers take less CPU
 // and memory than the lambdas, which hold every value of a block at once.
-const maxConditionExpansion = 5000
+const maxConditionExpansion = 10_000
 
 // stageBlockAliasPrefix starts the alias of each column
 // [rowLayers.nestStages] defines; the columns are numbered from the scan up.
