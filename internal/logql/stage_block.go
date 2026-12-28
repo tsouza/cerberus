@@ -208,8 +208,8 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 	b := &stageBlock{alias: alias}
 	bound := map[string]chplan.Expr{}
 	if below != nil {
-		for _, name := range below.names {
-			bound[name] = &chplan.BareIdent{Name: name}
+		for i, name := range below.names {
+			bound[name] = below.held(&chplan.BareIdent{Name: below.column()}, i)
 			if run.readNested[name] {
 				b.names = append(b.names, name)
 			}
@@ -250,14 +250,40 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 		}
 		bindings[len(bindings)-1].add(value.Alias, expr)
 	}
-	b.value = b.hold()
+	// The block's value: the names it holds, inside the bindings, inside the
+	// lambda that binds below's column.
+	held := make([]chplan.Expr, len(b.names))
+	for i, name := range b.names {
+		held[i] = bound[name]
+	}
+	b.value = held[0]
+	if len(held) > 1 {
+		b.value = fnCall(chplan.FnTuple, held...)
+	}
 	for _, binding := range slices.Backward(bindings) {
 		b.value = binding.over(b.value)
 	}
-	if below != nil {
-		b.value = below.open(b.value)
+	if below != nil && readsParam(b.value, below.column()) {
+		column := below.column()
+		b.value = stageBinding{params: []string{column}, values: []chplan.Expr{&chplan.ColumnRef{Name: column}}}.over(b.value)
 	}
 	return b
+}
+
+// column is the name of b's column: the one value it holds, or the tuple.
+func (b *stageBlock) column() string {
+	if len(b.names) == 1 {
+		return b.names[0]
+	}
+	return b.alias
+}
+
+// held is the i-th value b holds, read from its column.
+func (b *stageBlock) held(column chplan.Expr, i int) chplan.Expr {
+	if len(b.names) == 1 {
+		return column
+	}
+	return jsonTupleField(column, int64(i+1))
 }
 
 // readsInLambda is what one read of a column inside a lambda counts for in
@@ -312,49 +338,17 @@ func (s stageBinding) over(body chplan.Expr) chplan.Expr {
 	return &chplan.Subscript{Container: fnCall(chplan.FnArrayMap, args...), Key: &chplan.LitInt{V: 1}}
 }
 
-// hold is the value of a block over the bound names it holds.
-func (b *stageBlock) hold() chplan.Expr {
-	refs := make([]chplan.Expr, len(b.names))
-	for i, name := range b.names {
-		refs[i] = &chplan.BareIdent{Name: name}
-	}
-	if len(refs) == 1 {
-		return refs[0]
-	}
-	return fnCall(chplan.FnTuple, refs...)
-}
-
-// open binds, for body, the names b holds that body reads, reading b's
-// column once.
-func (b *stageBlock) open(body chplan.Expr) chplan.Expr {
-	var held stageBinding
-	for i, name := range b.names {
-		if readsParam(body, name) {
-			held.add(name, jsonTupleField(&chplan.BareIdent{Name: b.alias}, int64(i+1)))
-		}
-	}
-	switch {
-	case len(held.params) == 0:
-		return body
-	case len(b.names) == 1:
-		return stageBinding{params: b.names, values: []chplan.Expr{&chplan.ColumnRef{Name: b.names[0]}}}.over(body)
-	}
-	whole := stageBinding{params: []string{b.alias}, values: []chplan.Expr{&chplan.ColumnRef{Name: b.alias}}}
-	return whole.over(held.over(body))
-}
-
 // layers returns the layers that define b's column and, under their own
 // names, the values it holds.
 func (b *stageBlock) layers() []*chplan.Project {
 	layer := func(alias string, value chplan.Expr) *chplan.Project {
 		return &chplan.Project{Projections: []chplan.Projection{{Expr: value, Alias: alias}}}
 	}
-	if len(b.names) == 1 {
-		return []*chplan.Project{layer(b.names[0], b.value)}
-	}
-	out := []*chplan.Project{layer(b.alias, b.value)}
-	for i, name := range b.names {
-		out = append(out, layer(name, jsonTupleField(&chplan.ColumnRef{Name: b.alias}, int64(i+1))))
+	out := []*chplan.Project{layer(b.column(), b.value)}
+	if len(b.names) > 1 {
+		for i, name := range b.names {
+			out = append(out, layer(name, b.held(&chplan.ColumnRef{Name: b.alias}, i)))
+		}
 	}
 	return out
 }
