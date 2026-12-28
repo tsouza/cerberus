@@ -617,13 +617,15 @@ The emitter is also CH-native rather than ANSI-ish:
   does, otherwise multiplies the planning time with each stage. A
   condition on a stage's value is wrapped in `identity()`, which keeps
   ClickHouse from looking for an index over it. The level a filter reads
-  by itself stays a column of its own, and a part of a condition joined
-  by `and`, `or` or `not` that reads no stage stays in the filter ahead
-  of the run's flags, so ClickHouse computes the run only for the rows
-  that part leaves undecided. A metric query leaves out a `| label_format`
+  by itself stays a column of its own. A run hands each filter one flag:
+  what the filter's `and` or `or` joins to the part that reads the stages
+  stays in the filter ahead of it, so ClickHouse computes the run only for
+  the rows that part leaves undecided, and a condition that reads stages
+  beside the level in several places is computed whole. A metric query leaves out a `| label_format`
   behind a parser whose labels neither a later stage nor the grouping
   reads, and a log query with a limit computes such a format for the rows
-  it returns, not for its filters. `| logfmt`, `| json` and `| unpack`
+  it returns, not for its filters, whose stages form runs whenever the
+  whole pipeline's would. `| logfmt`, `| json` and `| unpack`
   look the names they share with the stream up in a list of the stream's
   label names cast to plain Strings.
 - **`WITH RECURSIVE`** for label-set / trace-graph traversal.
