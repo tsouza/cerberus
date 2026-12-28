@@ -2,6 +2,7 @@ package chclient
 
 import (
 	"context"
+	sqldriver "database/sql/driver"
 	"errors"
 	"io"
 	"net"
@@ -59,8 +60,11 @@ const maxTransportRetries = 3
 // clickhouse-go's own (unexported) isConnBrokenError predicate — io.EOF /
 // EPIPE / ECONNRESET / *net.OpError — the exact set the driver uses to decide
 // a conn is no longer usable, plus ECONNREFUSED (a fresh dial to a pod still
-// in warm-up) and io.ErrUnexpectedEOF (a half-read response on a dropped
-// conn). Using the SAME classification the driver evicts on keeps the retry
+// in warm-up), io.ErrUnexpectedEOF (a half-read response on a dropped conn)
+// and driver.ErrBadConn, the database/sql form of the same failure: the driver
+// answers it for a connection that died before any byte of the request was
+// written, which is how a held connection (heldConn) that died while idle
+// surfaces. Using the SAME classification the driver evicts on keeps the retry
 // in lock-step with which conns the pool actually drops between attempts.
 //
 // It is deliberately a NARROW allow-list, not a broad "any non-Exception
@@ -88,12 +92,14 @@ func isBrokenConnError(err error) bool {
 		return false
 	}
 	// The driver's own broken-conn set (clickhouse-go isConnBrokenError) plus
-	// the dial-refused / unexpected-EOF shapes a restarted backend produces.
+	// the dial-refused / unexpected-EOF shapes a restarted backend produces and
+	// the database/sql form of a connection that died before the request.
 	if errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ECONNREFUSED) {
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, sqldriver.ErrBadConn) {
 		return true
 	}
 	var opErr *net.OpError

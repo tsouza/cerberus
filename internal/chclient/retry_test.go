@@ -2,6 +2,7 @@ package chclient
 
 import (
 	"context"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -252,6 +253,7 @@ func TestIsBrokenConnError(t *testing.T) {
 		{"epipe", syscall.EPIPE, true},
 		{"econnreset", syscall.ECONNRESET, true},
 		{"econnrefused", syscall.ECONNREFUSED, true},
+		{"bad-conn", sqldriver.ErrBadConn, true},
 		{"wrapped-epipe", fmt.Errorf("send data: %w", syscall.EPIPE), true},
 		{"net-op-error", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, true},
 		{"wrapped-net-op-error", fmt.Errorf("dial ch: %w", &net.OpError{Op: "read", Err: io.EOF}), true},

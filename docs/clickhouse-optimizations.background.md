@@ -1969,13 +1969,25 @@ statement is the reader's own record selection, so neither can name its
 server that way. Over the native protocol both fall back to the identity read
 on the same client; over HTTP neither is attributed (below).
 
+**Why the native-protocol probe holds one connection instead of using the
+driver's pool.** The driver ends a statement's rows before it returns their
+connection to the pool, so the next statement can find the pool empty and dial
+a second connection, and a pooled connection past its lifetime is replaced
+between two statements. Behind a load balancer the second connection can reach
+another server: a refusal was then recorded against a server that accepts the
+canary, and the server that refused held no verdict. Waiting for the pool to
+take the connection back would leave the lifetime case, and a retry could not
+tell which server had answered, so the probe dials a connection of its own,
+through a `database/sql` handle apart from the pool, and holds it until a
+statement fails.
+
 **Why an identity read after every refusal, over the native protocol.** The
-driver closes a connection
-on any error, so the statement after a canary the server refused dials a new
-connection, and behind a load balancer that connection can reach a different
-server. Reading the identity again before the next canary ties the next
-refusal to the server the new connection reached, at the cost of one trivial
-statement per canary that was not accepted, per address. An accepted canary keeps the connection,
+probe closes its connection when a statement fails, as the driver's pool does,
+so the statement after a canary the server refused dials a new connection, and
+behind a load balancer that connection can reach a different server. Reading
+the identity again before the next canary ties the next refusal to the server
+the new connection reached, at the cost of one trivial statement per canary
+that was not accepted, per address. An accepted canary keeps the connection,
 and its own row is the latest identity.
 
 **Why a verdict over HTTP is held unattributed rather than attributed.**
