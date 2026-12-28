@@ -185,8 +185,12 @@ func labelStateMetricQueries() []string {
 		)
 	}
 	// The sums compare what the filter kept, as the renamed label is not in
-	// cerberus's answer (#4918).
+	// cerberus's answer (#4918). For want of that rename a filter ahead of every
+	// stage tests the structured metadata, so none is among the stages.
 	for _, stage := range append(dottedStages(), `| size > 4`, `| size > 4 | drop zone`) {
+		if strings.HasPrefix(stage, `| k8s_pod_name`) {
+			continue
+		}
 		for _, filter := range []string{`k8s_pod_name="p1"`, `k8s_pod_name!="p1"`, `k8s_pod_name=~"p.*"`, `k8s_pod_name=""`} {
 			queries = append(queries, `sum(count_over_time({job="both"} `+stage+` | `+filter+` [5m]))`)
 		}
