@@ -147,7 +147,7 @@ export const FANOUT = {
       TestDistinctEventFilterChainAnswersTempo_ChDB: 37,
       TestSearch_SelectMaterializedAttribute_ChDB: 33,
       TestDistinctResourceFilterChainAnswersTempo_ChDB: 27,
-      TestTallChainCostIsLinear: 27,
+      TestTallChainCostIsLinear: 32,
       TestLogicalChainsAnswerTempo_ChDB: 24,
       TestSearch_WindowDrainManyTraces_ChDB: 17,
       TestSearchArithmeticOperands_ChDB: 15,
