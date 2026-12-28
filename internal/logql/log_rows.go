@@ -71,10 +71,10 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		return nil, fmt.Errorf("logql: log query is %T (not MatchersExpr or PipelineExpr)", sel)
 	}
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
-	_, level := defineDetectedLevel(rows, s)
+	source, level := defineDetectedLevel(rows, s)
 	row := newPipelineRow(s)
 	if pipeline != nil {
-		lc.row.level = level
+		lc.row.level, lc.row.levelState.source = level, source
 		var err error
 		if row, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
 			return nil, err

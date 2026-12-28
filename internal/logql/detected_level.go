@@ -502,6 +502,18 @@ func levelMatchesExpr(source chplan.Expr, m *labels.Matcher) chplan.Expr {
 	return &chplan.Binary{Op: chplan.OpOr, Left: lowerIsOneOf(source, matched), Right: passedThrough}
 }
 
+// levelSourceMatches is the predicate that m, a `detected_level` matcher,
+// matches the level [normaliseLevelExpr] gives source.
+func levelSourceMatches(source chplan.Expr, m *labels.Matcher) chplan.Expr {
+	switch m.Type {
+	case labels.MatchEqual:
+		return levelEqualsExpr(source, m.Value)
+	case labels.MatchNotEqual:
+		return notExpr(levelEqualsExpr(source, m.Value))
+	}
+	return levelMatchesExpr(source, m)
+}
+
 // lowerIsOneOf returns `has([set…], lower(source))`.
 func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 	lowerSource := &chplan.FuncCall{Fn: chplan.FnLower, Args: []chplan.Expr{source}}

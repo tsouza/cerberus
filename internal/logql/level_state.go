@@ -16,6 +16,11 @@ import (
 // map, if anything. The zero value is a record no stage has touched, whose
 // readers take the derived level directly.
 type levelState struct {
+	// source is the stage's level source column, or nil. A predicate on what
+	// a stage left reads it in place of the level: it compares the level
+	// several times, and each read of the level holds the source once for
+	// every level there is.
+	source chplan.Expr
 	// survives is the per-row predicate that the stages left the derived
 	// level in place; nil when they did on every row.
 	survives chplan.Expr
@@ -92,11 +97,6 @@ func (l levelState) matches(m *labels.Matcher, derived, labelsMap chplan.Expr) c
 	return foldConditions(fnCall(chplan.FnIf, l.left(), derived, matcherOn(l.written(labelsMap), m)))
 }
 
-// matcherOn is value compared as m compares a label's value.
-func matcherOn(value chplan.Expr, m *labels.Matcher) chplan.Expr {
-	return &chplan.Binary{Op: matchOp(m.Type), Left: value, Right: &chplan.LitString{V: m.Value}}
-}
-
 // removeWhere is l after a stage took the derived level off the rows for
 // which cond holds; a nil cond holds on every row.
 func (l levelState) removeWhere(cond chplan.Expr) levelState {
@@ -126,22 +126,24 @@ func (l levelState) set(cond chplan.Expr) levelState {
 }
 
 // drop is l after a `| drop` with entries, which deletes the label from the
-// labels map itself.
-func (l levelState) drop(entries []syntax.NamedLabelMatcher, level chplan.Expr) levelState {
+// labels map itself; matches is the predicate that a matcher matches the
+// derived level.
+func (l levelState) drop(entries []syntax.NamedLabelMatcher, matches func(*labels.Matcher) chplan.Expr) levelState {
 	for _, e := range entries {
 		switch {
 		case e.Matcher == nil && e.Name == DetectedLevelLabel:
 			l = l.deleted()
 		case e.Matcher != nil && e.Matcher.Name == DetectedLevelLabel:
-			l = l.removeWhere(matcherOn(chplan.CloneExpr(level), e.Matcher))
+			l = l.removeWhere(matches(e.Matcher))
 		}
 	}
 	return l
 }
 
-// keep is l after a `| keep` with entries; an empty list keeps every label.
-func (l levelState) keep(entries []syntax.NamedLabelMatcher, level chplan.Expr) levelState {
-	kept, unconditional := keepPredicateForKey(entries, DetectedLevelLabel, func() chplan.Expr { return chplan.CloneExpr(level) })
+// keep is l after a `| keep` with entries, matches being that of
+// [levelState.drop]; an empty list keeps every label.
+func (l levelState) keep(entries []syntax.NamedLabelMatcher, matches func(*labels.Matcher) chplan.Expr) levelState {
+	kept, unconditional := keepPredicateForKey(entries, DetectedLevelLabel, matches)
 	switch {
 	case unconditional:
 	case kept == nil:

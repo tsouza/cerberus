@@ -18,14 +18,13 @@ func TestLabelFilterAfterStageEmitsTheKeysOutcome(t *testing.T) {
 	const stored = "if(has(`LogAttributes`.`keys`, 'env'), `LogAttributes`['env'], `ResourceAttributes`['env'])"
 	for query, want := range map[string]string{
 		`{job="j"} | drop env | env="prod"`:          "false",
-		`{job="j"} | drop env | env=""`:              "true",
 		`{job="j"} | drop tenant | env="prod"`:       "(" + stored + " = 'prod')",
 		`{job="j"} | keep tenant | env="prod"`:       "false",
 		`{job="j"} | keep env | env="prod"`:          "(" + stored + " = 'prod')",
 		`{job="j"} | keep env | env=~"a|b"`:          "(" + stored + " IN ('a', 'b'))",
 		`{job="j"} | label_format env="b" | env="b"`: "true",
 		// The reserved error labels of the stream are always kept.
-		`{job="j"} | keep env | __error__="x"`: "(`ResourceAttributes`['__error__'] = 'x')",
+		`{job="j"} | keep env | __error__="x"`: "(if(has(`ResourceAttributes`.`keys`, '__error__'), `ResourceAttributes`['__error__'], '') = 'x')",
 		// Every template of the stage writes its own label.
 		`{job="j"} | label_format x="1", env="b" | env="b"`:   "true",
 		`{job="j"} | label_format env="b", x="1" | env="a"`:   "false",

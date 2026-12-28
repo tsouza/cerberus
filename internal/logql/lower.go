@@ -163,15 +163,23 @@ type filterRow struct {
 	// levelState is what the stages before the filter did to
 	// `detected_level`.
 	levelState levelState
-	rows       *rowLayers
+	// read is [pipelineRow.read] of the row the filter is on, or nil.
+	read func(name string) (keyRead, bool)
+	rows *rowLayers
 }
 
-// levelMatches is the predicate that a `detected_level` matcher holds at the
-// filter's point of the pipeline, where a stage before it changed the label.
-func (f filterRow) levelMatches(m *labels.Matcher, s schema.Logs, labelsExpr chplan.Expr) chplan.Expr {
-	derived := f
-	derived.levelState = levelState{}
-	return f.levelState.matches(m, derived.stringFilter(m, s, labelsExpr), labelsExpr)
+// derivedLevelMatches is the predicate that m, a `detected_level` matcher,
+// matches the level the record gives the row.
+func (f filterRow) derivedLevelMatches(m *labels.Matcher, s schema.Logs) chplan.Expr {
+	switch {
+	case f.levelSource != nil:
+		return levelSourceMatches(f.levelSource, m)
+	case f.levelState.source != nil:
+		return levelSourceMatches(f.levelState.source, m)
+	case f.level != nil:
+		return matcherOn(f.level, m)
+	}
+	return matcherOn(detectedLevelExpr(s), m)
 }
 
 // definer returns the [defineFunc] one filter defines its values with.
@@ -1580,14 +1588,14 @@ func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chp
 	switch {
 	case !isDetectedLevelLabel(m.Name):
 	case !f.levelState.asDerived():
-		return f.levelMatches(m, s, labelsExpr)
-	case f.levelSource == nil:
-	case m.Type == labels.MatchEqual:
-		return levelEqualsExpr(f.levelSource, m.Value)
-	case m.Type == labels.MatchNotEqual:
-		return notExpr(levelEqualsExpr(f.levelSource, m.Value))
-	default:
-		return levelMatchesExpr(f.levelSource, m)
+		return f.levelState.matches(m, f.derivedLevelMatches(m, s), labelsExpr)
+	case f.levelSource != nil:
+		return levelSourceMatches(f.levelSource, m)
+	}
+	if f.read != nil && !isDetectedLevelLabel(m.Name) {
+		if got, ok := f.read(m.Name); ok {
+			return foldConditions(matcherOn(got.value, m))
+		}
 	}
 	return labelMatcherToExpr(m, s, labelsExpr, f.level)
 }
@@ -1847,7 +1855,7 @@ func attributeLookupExpr(labelsMap chplan.Expr, key string) chplan.Expr {
 // form aggregation group-by where the labels map is always the
 // schema's ResourceAttributes column.
 func attributeLookupColumn(col, key string) chplan.Expr {
-	return qlcommon.OTelDottedFallbackChain(&chplan.ColumnRef{Name: col}, labelSpellings(key))
+	return attributeLookupExpr(&chplan.ColumnRef{Name: col}, key)
 }
 
 // structuredOrStreamLookup resolves a bare LogQL label `key` for the

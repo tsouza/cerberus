@@ -27,8 +27,10 @@ import (
 // expression, which the production callers supply as a closure.
 const dropKeepValueColumn = "SyntheticValue"
 
-// dropKeepNewValue is the newValue closure the folds call once per entry.
-func dropKeepNewValue() chplan.Expr { return &chplan.ColumnRef{Name: dropKeepValueColumn} }
+// dropKeepMatches is the closure the folds call once per entry.
+func dropKeepMatches(m *labels.Matcher) chplan.Expr {
+	return matcherOn(&chplan.ColumnRef{Name: dropKeepValueColumn}, m)
+}
 
 // dropKeepMatcherEntry builds a `| keep foo="bar"`-shaped entry.
 func dropKeepMatcherEntry(t *testing.T, name, value string) syntax.NamedLabelMatcher {
@@ -54,11 +56,11 @@ func TestKeepPredicateForKey_FoldsEveryEntryNamingTheKey(t *testing.T) {
 		dropKeepMatcherEntry(t, key, "a"),
 	}
 
-	pred, unconditional := keepPredicateForKey(entries, key, dropKeepNewValue)
+	pred, unconditional := keepPredicateForKey(entries, key, dropKeepMatches)
 	if unconditional {
 		t.Fatalf("keepPredicateForKey(%q) reported unconditional; want a value predicate", key)
 	}
-	want := syntheticValueMatches(entries[1], dropKeepNewValue())
+	want := dropKeepMatches(entries[1].Matcher)
 	if pred == nil || !pred.Equal(want) {
 		t.Errorf("keepPredicateForKey(%q) = %#v; want %#v — the entry for %q must be skipped, not treated as the end of the list", key, pred, want, "other")
 	}
@@ -75,14 +77,14 @@ func TestKeepPredicateForKey_OrsEveryMatcherOnTheSameKey(t *testing.T) {
 		dropKeepMatcherEntry(t, key, "b"),
 	}
 
-	pred, unconditional := keepPredicateForKey(entries, key, dropKeepNewValue)
+	pred, unconditional := keepPredicateForKey(entries, key, dropKeepMatches)
 	if unconditional {
 		t.Fatalf("keepPredicateForKey(%q) reported unconditional; want a value predicate", key)
 	}
 	want := &chplan.Binary{
 		Op:    chplan.OpOr,
-		Left:  syntheticValueMatches(entries[0], dropKeepNewValue()),
-		Right: syntheticValueMatches(entries[1], dropKeepNewValue()),
+		Left:  dropKeepMatches(entries[0].Matcher),
+		Right: dropKeepMatches(entries[1].Matcher),
 	}
 	if pred == nil || !pred.Equal(want) {
 		t.Errorf("keepPredicateForKey(%q) = %#v; want the OR of both entries (%#v)", key, pred, want)

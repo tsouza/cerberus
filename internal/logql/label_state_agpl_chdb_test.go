@@ -92,7 +92,7 @@ func levelStages() []string {
 		`| label_format lvl="{{.detected_level}}"`,
 		`| label_format detected_level=detected_level`,
 		`| label_format lvl=detected_level, detected_level=job`,
-		`| drop detected_level | logfmt detected_level="msg"`,
+		"| drop detected_level | pattern `<_> msg=<detected_level>`",
 		`| keep job | logfmt | label_format detected_level=msg`,
 		`| drop detected_level="error" | label_format detected_level=zone`,
 		`| drop detected_level | label_format detected_level="debug" | drop detected_level="debug"`,
@@ -135,7 +135,7 @@ func labelStateLogQueries() []string {
 		`{job="api"} | label_format detected_level=k8s_pod_name | detected_level="p1"`,
 		`{job="api"} | logfmt | drop detected_level | label_format detected_level=n | detected_level > 5`,
 	}
-	for _, stage := range levelStages() {
+	for _, stage := range append(levelStages(), `| drop detected_level | logfmt detected_level="msg"`) {
 		for _, matcher := range levelMatchers() {
 			queries = append(queries, `{job="api"} `+stage+` | `+matcher)
 		}
@@ -161,7 +161,7 @@ func labelStateMetricQueries() []string {
 	}
 	// The reference extracts the key of a label the record has under another
 	// name; the sums compare what the filter kept.
-	parsers := []string{`| logfmt detected_level="msg"`, `| drop detected_level="error" | logfmt detected_level="msg"`}
+	parsers := []string{"| pattern `<_> msg=<detected_level>`", "| drop detected_level=\"error\" | pattern `<_> msg=<detected_level>`"}
 	for _, stage := range append(parsers, levelStages()...) {
 		for _, matcher := range levelMatchers() {
 			queries = append(queries, `sum(count_over_time({job="api"} `+stage+` | `+matcher+` [5m]))`)

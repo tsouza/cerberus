@@ -69,7 +69,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// [pipelineRow]. Every label lookup below goes through it.
 	sv := prow.s
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, prow.labelSchema(), rows, prow.labels, filterRow{level: level, levelState: prow.level, rows: rows})
+	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.read, rows: rows})
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lower
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err = applyUnwrapRowSemantics(e, prow.labelSchema(), rows, prow.labels, filterRow{level: level, levelState: prow.level, rows: rows}); err != nil {
+	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.read, rows: rows}); err != nil {
 		return nil, err
 	}
 
@@ -404,7 +404,7 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 	// a nil line is the stored body (see [rangeValueExpr]).
 	row = pipelineRow{labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, s: s}
 	if pipeline != nil {
-		lc.row.level = level
+		lc.row.level, lc.row.levelState.source = level, source
 		// A detected_level filter reads the source where WHERE order holds,
 		// and ahead of a later line filter, so that it can run in the
 		// SELECT that reads the table ahead of that line filter. Without
@@ -540,7 +540,11 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows
 	// that column. It is read before the mark is stamped, as reference
 	// Loki reads it: the extractor takes the label value first and
 	// stamps `__error__` only when converting it fails.
-	source := rows.define(unwrapSourceAlias, structuredOrStreamLookupOnMap(s, labelsExpr, e.Left.Unwrap.Identifier))
+	stored := structuredOrStreamLookupOnMap(s, labelsExpr, e.Left.Unwrap.Identifier)
+	if got, ok := row.read(e.Left.Unwrap.Identifier); ok {
+		stored = foldConditions(got.value)
+	}
+	source := rows.define(unwrapSourceAlias, stored)
 	rows.filter(&chplan.Binary{
 		Op:    chplan.OpNe,
 		Left:  source,

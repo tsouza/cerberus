@@ -1,6 +1,8 @@
 package logql
 
 import (
+	"github.com/prometheus/prometheus/model/labels"
+
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 )
@@ -130,7 +132,7 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 				}
 				survives = andExpr(survives, &chplan.FuncCall{
 					Fn:   chplan.FnNot,
-					Args: []chplan.Expr{syntheticValueMatches(e, newValue())},
+					Args: []chplan.Expr{matcherOn(newValue(), e.Matcher)},
 				})
 			}
 		case *syntax.LabelFmtExpr:
@@ -143,7 +145,7 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 				}
 			}
 		case *syntax.KeepLabelsExpr:
-			kept, unconditional := keepPredicateForKey(st.Matchers(), key, newValue)
+			kept, unconditional := keepPredicateForKey(st.Matchers(), key, func(m *labels.Matcher) chplan.Expr { return matcherOn(newValue(), m) })
 			if !unconditional {
 				if kept == nil {
 					return nil
@@ -172,7 +174,7 @@ func projectSyntheticLabelValue(expr syntax.Expr, key string, newValue func() ch
 // Reserved error labels are not consulted: [specialLabelKeyPredicate]'s
 // always-kept set is real map keys, and no synthetic identity key is a
 // member of it.
-func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, newValue func() chplan.Expr) (chplan.Expr, bool) {
+func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches func(*labels.Matcher) chplan.Expr) (chplan.Expr, bool) {
 	if len(entries) == 0 {
 		return nil, true
 	}
@@ -187,7 +189,7 @@ func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, newValu
 		if e.Matcher.Name != key {
 			continue
 		}
-		next := syntheticValueMatches(e, newValue())
+		next := matches(e.Matcher)
 		if pred == nil {
 			pred = next
 			continue
@@ -197,16 +199,9 @@ func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, newValu
 	return pred, false
 }
 
-// syntheticValueMatches builds the `<value> <op> '<literal>'`
-// comparison a drop/keep VALUE matcher tests. The synthetic key's value
-// is an expression rather than a `mapFilter` lambda parameter, so this
-// is [projectionEntryMatches]'s value half with `v` substituted.
-func syntheticValueMatches(e syntax.NamedLabelMatcher, value chplan.Expr) chplan.Expr {
-	return &chplan.Binary{
-		Op:    matchOp(e.Matcher.Type),
-		Left:  value,
-		Right: &chplan.LitString{V: e.Matcher.Value},
-	}
+// matcherOn is value compared as m compares a label's value.
+func matcherOn(value chplan.Expr, m *labels.Matcher) chplan.Expr {
+	return &chplan.Binary{Op: matchOp(m.Type), Left: value, Right: &chplan.LitString{V: m.Value}}
 }
 
 // andExpr AND-folds `next` onto `pred`, treating a nil `pred` as "no
