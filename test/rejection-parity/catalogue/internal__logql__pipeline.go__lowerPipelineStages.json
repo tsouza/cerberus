@@ -4,8 +4,7 @@
       "head": "logql",
       "site": "internal/logql/pipeline.go:lowerPipelineStages#70989ea8",
       "message": "logql: structured metadata of stage %d is not a column",
-      "class": "internal",
-      "rationale": "the defineWide row layer always returns a column reference for a map-valued expression; the check guards the stack invariant, not a query shape",
+      "class": "",
       "evidence": {
         "guard": [
           "past returning if err != nil",
@@ -13,6 +12,7 @@
           "if !ok"
         ],
         "callers": [
+          "filteredApart",
           "lowerLogQuery",
           "lowerLogRange"
         ]
