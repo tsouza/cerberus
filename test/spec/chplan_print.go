@@ -1242,7 +1242,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnRegexExtractFirst:                "FnRegexExtractFirst",
 	chplan.FnRegexExtractAll:                  "FnRegexExtractAll",
 	chplan.FnRegexExtractAllGroupsHorizontal:  "FnRegexExtractAllGroupsHorizontal",
-	chplan.FnRegexExtractGroup:                "FnRegexExtractGroup",
+	chplan.FnRegexExtractGroups:               "FnRegexExtractGroups",
 	chplan.FnExtractKeyValuePairs:             "FnExtractKeyValuePairs",
 	chplan.FnIsValidJSON:                      "FnIsValidJSON",
 	chplan.FnJSONExtractKeysAndValuesRaw:      "FnJSONExtractKeysAndValuesRaw",

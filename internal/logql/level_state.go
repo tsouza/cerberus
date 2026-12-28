@@ -33,6 +33,8 @@ type levelState struct {
 	// inLabels is set when the labels map can hold the label on a row
 	// without the derived level: a stage wrote it there.
 	inLabels bool
+	// deletes is set once a stage deleted the label, on some rows or on all.
+	deletes bool
 	// extracted is set once a parser wrote it there.
 	extracted bool
 	// mention is a predicate, read before that parser runs, that holds on
@@ -81,6 +83,18 @@ func (l levelState) derived(level chplan.Expr, s schema.Logs) chplan.Expr {
 		return level
 	}
 	return fnCall(chplan.FnIf, l.left(), firstHeld(append(streamLevels(s), chplan.CloneExpr(level))), &chplan.LitString{V: ""})
+}
+
+// grouped is the label's value a sample is grouped by, or nil when no row has
+// it, where level is the derived level. The reference leaves a label out of a
+// sample whose record a stage deleted it from, also where a later one wrote it
+// (pkg/logql/log/labels.go::LabelsBuilder.withResult), so what such a stage
+// wrote does not show.
+func (l levelState) grouped(level, labelsMap chplan.Expr, s schema.Logs) chplan.Expr {
+	if l.asDerived() || l.deletes || !l.inLabels {
+		return l.derived(level, s)
+	}
+	return l.lookup(firstHeld(append(streamLevels(s), chplan.CloneExpr(level))), labelsMap)
 }
 
 // held is what labelsMap, the labels map, holds under the label: the label
@@ -190,7 +204,7 @@ func (l levelState) removeWhere(cond chplan.Expr) levelState {
 // deleted is l after a stage deleted the label.
 func (l levelState) deleted() levelState {
 	l = l.removeWhere(nil)
-	l.inLabels = false
+	l.inLabels, l.deletes = false, true
 	return l
 }
 
@@ -222,6 +236,7 @@ func (l levelState) drop(entries []syntax.NamedLabelMatcher, labelsMap chplan.Ex
 		case e.Matcher == nil && e.Name == DetectedLevelLabel:
 			l = l.deleted()
 		case e.Matcher != nil && e.Matcher.Name == DetectedLevelLabel:
+			l.deletes = true
 			l = l.removeWhere(matches(e.Matcher)).heldWhere(labelsMap, func(value chplan.Expr) chplan.Expr {
 				return notExpr(matcherOn(value, e.Matcher))
 			})
@@ -242,6 +257,7 @@ func (l levelState) keep(entries []syntax.NamedLabelMatcher, labelsMap chplan.Ex
 	case !l.removed:
 		l.survives = andExpr(l.survives, kept)
 	}
+	l.deletes = true
 	return l.heldWhere(labelsMap, func(value chplan.Expr) chplan.Expr {
 		kept, _ := keepPredicateForKey(entries, DetectedLevelLabel, func(m *labels.Matcher) chplan.Expr {
 			return matcherOn(chplan.CloneExpr(value), m)

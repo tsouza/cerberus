@@ -272,10 +272,10 @@ const (
 	// as Array(Array(String)), outer array indexed by match, inner by group.
 	FnRegexExtractAllGroupsHorizontal Fn = "extractAllGroupsHorizontal"
 
-	// regexpExtract(haystack, pattern, group) — capture group `group` of the
-	// leftmost-first match, as Go's FindStringSubmatch reports it; '' if no
-	// match or the group did not participate.
-	FnRegexExtractGroup Fn = "regexpExtract"
+	// extractGroups(haystack, pattern) — the capture groups of the leftmost-first
+	// match as Array(String), as Go's FindStringSubmatch reports them: '' for a
+	// group that did not participate, and an empty array if there is no match.
+	FnRegexExtractGroups Fn = "extractGroups"
 
 	// extractKeyValuePairs(s) — s's `key=value`-shaped substrings parsed into
 	// Map(String, String).

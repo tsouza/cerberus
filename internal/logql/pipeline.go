@@ -129,7 +129,7 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 // contract is "parsed labels appended; on conflict the stream label wins
 // and parsed gets `_extracted` suffix". Cerberus enforces that for every
 // parser family: [LogfmtParsedLabels] wraps a query-time-unknown key set
-// in a `mapApply` rename, and [mergeParsedFields] wraps each
+// in a `mapApply` rename, and [parsedFieldMap] wraps each
 // statically-known destination identifier in a per-key `if(...)`.
 func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	lc.row.rows = rows

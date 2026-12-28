@@ -107,17 +107,22 @@ func (l matrixLabel) row(id int, keys matrixKeys, stream, metadata, field string
 //   - a parser of named keys follows a `| label_format` that wrote the label
 //     (#5118).
 func (l matrixLabel) settled(chain string, r matrixRow) bool {
-	var changed, compared, parsed, parsedFirst, wrote bool
+	var changed, compared, parsed, parsedFirst bool
+	wrote := map[string]bool{}
 	for i, stage := range strings.Split(strings.TrimPrefix(chain, "| "), " | ") {
 		op, args, _ := strings.Cut(stage, " ")
 		switch op {
 		case "drop", "keep", "label_format":
 			changed = true
-			if strings.HasPrefix(args, l.name+"=") {
-				wrote, compared = wrote || op == "label_format", compared || op != "label_format"
+			name, _, _ := strings.Cut(args, "=")
+			if op == "label_format" {
+				wrote[name] = true
+			} else if name == l.name && strings.Contains(args, "=") {
+				compared = true
 			}
 		case "logfmt", "json", "regexp":
-			if op == "regexp" && strings.Contains(l.name, "_") || wrote && args == l.name {
+			name, _, _ := strings.Cut(args, "=")
+			if op == "regexp" && strings.Contains(args, "<"+l.name+">") && strings.Contains(l.name, "_") || op != "regexp" && wrote[name] {
 				return false
 			}
 			parsed, parsedFirst = true, parsedFirst || i == 0
@@ -136,6 +141,18 @@ func (l matrixLabel) settled(chain string, r matrixRow) bool {
 	return true
 }
 
+// settledPrint is [matrixLabel.settled] for what the answer prints of the
+// labels, which also depends on
+//   - an empty label of the stream (#5023);
+//   - the name the reference gives a label that the structured metadata has too:
+//     the parser's, and the stream's under a dotted key, which the response
+//     folds with the metadata unless a stage compared the label (#4918).
+func (l matrixLabel) settledPrint(chain string, r matrixRow) bool {
+	parses := strings.Contains(chain, "logfmt") || strings.Contains(chain, "json") || strings.Contains(chain, "regexp")
+	collides := parses && r.field != matrixAbsent || r.dotted && !strings.Contains(chain, l.name+`="`)
+	return r.stream != "" && (r.metadata == matrixAbsent || !collides)
+}
+
 // matrixCopy is the label a stage of the matrix renames another to.
 const matrixCopy = "m2"
 
@@ -150,6 +167,7 @@ func (l matrixLabel) stages() []string {
 		"| keep " + l.name + `="` + l.a + `"`,
 		"| keep " + l.name + `="q"`,
 		"| label_format " + matrixCopy + "=" + l.name,
+		"| label_format " + l.name + "=" + matrixCopy,
 		"| label_format " + l.name + "=job",
 		"| label_format " + matrixCopy + `="{{.` + l.name + `}}"`,
 		"| label_format " + l.name + `="{{.` + l.name + `}}x"`,
@@ -157,15 +175,17 @@ func (l matrixLabel) stages() []string {
 		"| logfmt " + l.name,
 		"| json",
 		"| json " + l.name,
+		"| json " + matrixCopy + `="` + l.name + `"`,
 		"| regexp `" + l.name + `\W+(?P<` + l.name + `>\w+)` + "`",
+		"| regexp `" + l.name + `\W+(?P<` + matrixCopy + `>\w+)` + "`",
 		"| n > 2",
 	}
 }
 
-// matchers are the matchers a filter on l compares it with. The first two
-// tell the label's two values and its absence apart.
-func (l matrixLabel) matchers() []string {
-	return []string{`="` + l.a + `"`, `!=""`, `!="` + l.a + `"`, `=""`, `=~"` + l.a + `|q"`}
+// matchers are the matchers a filter on l compares it with: two that tell the
+// label's two values and its absence apart, and the other kinds.
+func (l matrixLabel) matchers() (telling, others []string) {
+	return []string{`="` + l.a + `"`, `!=""`}, []string{`!="` + l.a + `"`, `=""`, `=~"` + l.a + `|q"`}
 }
 
 // filters are the filters the matrix runs after chain, one per matcher.
@@ -206,14 +226,11 @@ func (l matrixLabel) queries(chains, matchers []string) []matrixQuery {
 }
 
 // All pairs of stages take the lane too long: it runs one in matrixPairStep,
-// by the first matrixPairMatchers matchers. The step shares no factor with the
-// number of stages, so every stage comes first and second in the sample.
-// matrixPairFirst puts in it a parser that writes an empty label ahead of a
-// `| keep`, and a `| drop` by value ahead of a parser.
+// from matrixPairFirst on. The step shares no factor with the number of stages,
+// so every stage comes first and second in the sample.
 const (
-	matrixPairFirst    = 3
-	matrixPairStep     = 15
-	matrixPairMatchers = 2
+	matrixPairFirst = 3
+	matrixPairStep  = 17
 )
 
 // Queries one statement answers: ClickHouse plans the shared table once.
@@ -224,7 +241,8 @@ const matrixRecord = "rec"
 
 // TestLabelFilterAfterStagesMatrixMatchesReference compares, for every place a
 // record can hold a label in, the lines a label filter keeps after the stages
-// ahead of it with those the reference's own pipeline keeps.
+// ahead of it, and what they print of the label, with the reference's own
+// pipeline.
 func TestLabelFilterAfterStagesMatrixMatchesReference(t *testing.T) {
 	db := labelStateTable(t)
 	for _, l := range matrixLabels {
@@ -235,16 +253,28 @@ func TestLabelFilterAfterStagesMatrixMatchesReference(t *testing.T) {
 		for i := matrixPairFirst; i < len(pairs); i += matrixPairStep {
 			sample = append(sample, pairs[i])
 		}
-		queries := append(l.queries(chains, l.matchers()), l.queries(sample, l.matchers()[:matrixPairMatchers])...)
+		telling, others := l.matchers()
+		queries := append(l.queries(append(chains, sample...), telling), l.queries(chains[:1], others)...)
 		for batch := range slices.Chunk(queries, matrixQueriesPerStatement) {
-			got := matrixAnswers(t, db, batch)
+			got := matrixAnswers(t, db, l, batch)
 			for i, q := range batch {
-				settled := map[string]bool{}
+				settled, prints := map[string]bool{}, map[string]bool{}
 				for _, r := range rows {
-					settled[r.line] = l.settled(q.chain, r)
+					settled[r.line], prints[r.line] = l.settled(q.chain, r), l.settledPrint(q.chain, r)
 				}
-				open := func(line string) bool { return !settled[line] }
-				have, want := slices.DeleteFunc(got[i], open), slices.DeleteFunc(referenceLines(t, q.text, stored(rows)), open)
+				compared := func(answers []string) []string {
+					var out []string
+					for _, answer := range answers {
+						line, _, _ := strings.Cut(answer, matrixPrints)
+						if settled[line] && prints[line] {
+							out = append(out, answer)
+						} else if settled[line] {
+							out = append(out, line)
+						}
+					}
+					return out
+				}
+				have, want := compared(got[i]), compared(l.referenceLines(t, q.text, stored(rows)))
 				if !slices.Equal(have, want) {
 					t.Errorf("%s\n%s", q.text, lineDifference(have, want))
 				}
@@ -287,12 +317,21 @@ func stored(rows []matrixRow) []labelStateRow {
 	return out
 }
 
-// matrixAnswers is the sorted lines ClickHouse answers each of queries with.
-func matrixAnswers(t *testing.T, db *sql.DB, queries []matrixQuery) [][]string {
+// matrixPrints is between a line and what it prints of the matrix's labels.
+const matrixPrints = " prints "
+
+// printed is line with the labels of lbls that a query of l names.
+func (l matrixLabel) printed(line string, lbls map[string]string) string {
+	return fmt.Sprintf("%s%s%s=%q %s=%q", line, matrixPrints, l.name, lbls[l.name], matrixCopy, lbls[matrixCopy])
+}
+
+// matrixAnswers is the sorted lines ClickHouse answers each of queries with, as
+// [matrixLabel.printed].
+func matrixAnswers(t *testing.T, db *sql.DB, l matrixLabel, queries []matrixQuery) [][]string {
 	t.Helper()
 	var statements []string
 	for i, q := range queries {
-		statements = append(statements, fmt.Sprintf("SELECT %d, `%s` FROM (%s)", i, LogLineColumn, labelStateStatement(t, q.text)))
+		statements = append(statements, fmt.Sprintf("SELECT %d, `%s`, toJSONString(`%s`), `Metadata` FROM (%s)", i, LogLineColumn, sampleAttributesCol, labelStateStatement(t, q.text)))
 	}
 	rows, err := db.Query(strings.Join(statements, " UNION ALL "))
 	if err != nil {
@@ -302,11 +341,11 @@ func matrixAnswers(t *testing.T, db *sql.DB, queries []matrixQuery) [][]string {
 	out := make([][]string, len(queries))
 	for rows.Next() {
 		var i int
-		var line string
-		if err := rows.Scan(&i, &line); err != nil {
+		var line, attrs, metadata string
+		if err := rows.Scan(&i, &line, &attrs, &metadata); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		out[i] = append(out[i], line)
+		out[i] = append(out[i], l.printed(line, logRowLabels(t, attrs, metadata)))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("rows: %v", err)
@@ -317,8 +356,9 @@ func matrixAnswers(t *testing.T, db *sql.DB, queries []matrixQuery) [][]string {
 	return out
 }
 
-// referenceLines is the sorted lines the reference's pipeline keeps of rows.
-func referenceLines(t *testing.T, q string, rows []labelStateRow) []string {
+// referenceLines is the sorted lines the reference's pipeline keeps of rows, as
+// [matrixLabel.printed].
+func (l matrixLabel) referenceLines(t *testing.T, q string, rows []labelStateRow) []string {
 	t.Helper()
 	expr, err := lokisyntax.ParseExpr(q)
 	if err != nil {
@@ -326,7 +366,7 @@ func referenceLines(t *testing.T, q string, rows []labelStateRow) []string {
 	}
 	var lines []string
 	for _, kept := range referenceEntries(t, expr.(lokisyntax.LogSelectorExpr), rows) {
-		lines = append(lines, kept.line)
+		lines = append(lines, l.printed(kept.line, kept.labels.Map()))
 	}
 	slices.Sort(lines)
 	return lines

@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -125,7 +126,14 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// of the identity entirely. The value is a column of the row stage
 	// ([detectedLevelColumn]); several positions below read it at once
 	// (the two arms of the error bypass, one entry per `by (...)` label).
-	newLevelValue := projectedLevelColumn(rows, prow.level.derived(level, s))
+	//
+	// `level` names the derived level alone: a stage that wrote
+	// `detected_level` gave the row no label `level`.
+	newLevel := prow.level.grouped(level, prow.labels, s)
+	if e.Grouping != nil && slices.Contains(e.Grouping.Groups, levelLabelAlias) || slices.Contains(lc.OuterByLabels, levelLabelAlias) {
+		newLevel = prow.level.derived(level, s)
+	}
+	newLevelValue := projectedLevelColumn(rows, newLevel)
 
 	// The grouping key is computed AGAINST identityBase — the full
 	// series identity (parser-merged labels minus the unwrap target

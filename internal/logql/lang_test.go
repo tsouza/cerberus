@@ -775,7 +775,7 @@ func TestProjectSamples_ParserStageSurfacesExtractedLabels(t *testing.T) {
 
 			// Outer wrap is withDetectedLevel's mapConcat. Its arg[0] reads
 			// the parser stage's labels column; the layer below defines
-			// that column as the parser-merge mapConcat. A ResourceAttributes
+			// that column as the parser's merge. A ResourceAttributes
 			// reference there would be the regression: parser-stage labels
 			// never landed on the row's projected Attributes.
 			outer, ok := attrsSlot.Expr.(*chplan.FuncCall)
@@ -797,8 +797,8 @@ func TestProjectSamples_ParserStageSurfacesExtractedLabels(t *testing.T) {
 					"a handful on the loki-compat differential", outer.Args[0])
 			}
 			inner, ok := columnDefinition(proj, ref.Name).(*chplan.FuncCall)
-			if !ok || inner.Fn != chplan.FnMapMerge {
-				t.Errorf("column %s is defined as %#v, want the parser-merge mapConcat", ref.Name, columnDefinition(proj, ref.Name))
+			if !ok || inner.Fn != chplan.FnMapMerge && inner.Fn != chplan.FnMapUpdate {
+				t.Errorf("column %s is defined as %#v, want the parser's fields merged into the labels", ref.Name, columnDefinition(proj, ref.Name))
 			}
 		})
 	}

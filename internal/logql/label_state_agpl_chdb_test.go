@@ -160,6 +160,12 @@ func labelStateMetricQueries() []string {
 		`sum(sum_over_time({job="api"} | logfmt | label_format detected_level="debug" | unwrap n | detected_level="debug" [5m]))`,
 		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level=missing [5m]))`,
 		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level="info" | label_format detected_level=missing [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level="debug" [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level="{{.detected_level}}-x" [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level=zone [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level | label_format detected_level=job [5m]))`,
+		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level="error" | label_format detected_level=job [5m]))`,
+		`sum by (level) (count_over_time({job="api"} | label_format detected_level="debug" [5m]))`,
 		`sum(sum_over_time({job="api"} | drop zone | unwrap k8s_pod_name | __error__="" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | drop detected_level="error" | drop zone | unwrap n | detected_level="" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | keep n, detected_level | unwrap n | detected_level="error" [5m]))`,
@@ -295,26 +301,34 @@ func labelStateAnswer(t *testing.T, db *sql.DB, q string) []string {
 		if err := rows.Scan(&line, &attrs, &metadata, &value); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		lbls := map[string]string{}
-		if metadata != "" {
-			if err := json.Unmarshal([]byte(metadata), &lbls); err != nil {
-				t.Fatalf("metadata %q: %v", metadata, err)
-			}
-		}
-		if err := json.Unmarshal([]byte(attrs), &lbls); err != nil {
-			t.Fatalf("labels %q: %v", attrs, err)
-		}
+		lbls := logRowLabels(t, attrs, metadata)
 		if value != "" {
 			// The HTTP response leaves an empty label out of a series.
 			maps.DeleteFunc(lbls, func(_, v string) bool { return v == "" })
 		}
-		out = append(out, answerText(line, value, format.NormalizeLabelMap(lbls)))
+		out = append(out, answerText(line, value, lbls))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("rows: %v", err)
 	}
 	slices.Sort(out)
 	return out
+}
+
+// logRowLabels is the labels of a row as the HTTP response names them, given its
+// labels map and its structured metadata, if any, as JSON.
+func logRowLabels(t *testing.T, attrs, metadata string) map[string]string {
+	t.Helper()
+	lbls := map[string]string{}
+	if metadata != "" {
+		if err := json.Unmarshal([]byte(metadata), &lbls); err != nil {
+			t.Fatalf("metadata %q: %v", metadata, err)
+		}
+	}
+	if err := json.Unmarshal([]byte(attrs), &lbls); err != nil {
+		t.Fatalf("labels %q: %v", attrs, err)
+	}
+	return format.NormalizeLabelMap(lbls)
 }
 
 // referenceTime is when every record was logged.
@@ -455,4 +469,55 @@ func aggregateValues(t *testing.T, op string, values []float64) float64 {
 // answerText is one answered line or series, as text to compare.
 func answerText(line, value string, lbls map[string]string) string {
 	return fmt.Sprintf("%s %q %s", labels.FromMap(lbls), line, value)
+}
+
+// TestLabelOfLineAParserDoesNotMatch: a line that a `| regexp` or a typed
+// `| json` does not match has no label of the stage's, so that a rename from it
+// changes nothing. A typed parser of a line it does read writes an empty label.
+func TestLabelOfLineAParserDoesNotMatch(t *testing.T) {
+	record := func(line, level string) labelStateRow {
+		return labelStateRow{line: line, severity: level, level: level, resource: map[string]string{"job": "api"}}
+	}
+	rows := []labelStateRow{
+		record("msg=error", "info"),
+		record("msg=error", "error"),
+		record("msg=other", "error"),
+		record("plain text", "error"),
+		record("plain text 5", "warn"),
+		record(`{"msg":"error"}`, "info"),
+		record(`{"n":"5"}`, "error"),
+		record("", "error"),
+	}
+	db := labelStateTable(t)
+	insertLabelStateRows(t, db, rows)
+	for _, c := range []struct {
+		query string
+		// want is how many lines or series the reference answers.
+		want int
+	}{
+		{"| regexp `msg=(?P<lvl>\\w+)` | label_format detected_level=lvl | detected_level=\"error\"", 5},
+		{"| regexp `msg=(?P<lvl>\\w+)` | label_format detected_level=lvl | detected_level!=\"error\"", 3},
+		{"| regexp `nothing(?P<lvl>\\w+)` | label_format detected_level=lvl | detected_level=\"error\"", 5},
+		{"| regexp `(msg=(?P<lvl>\\w+))?` | label_format detected_level=lvl | detected_level=\"error\"", 2},
+		{"| regexp `msg=(?P<lvl>\\w+)`", 8},
+		{"| regexp `(?P<k>[a-z])` | regexp `(?P<k>[a-z]+)` | k=~\"m|p\"", 6},
+		{"| regexp `(?P<k>[0-9])` | label_format k=\"w\" | regexp `(?P<k>[a-z]+)`", 8},
+		{"| json lvl=\"msg\" | drop __error__ | label_format detected_level=lvl | detected_level=\"error\"", 5},
+		{"| json lvl=\"msg\" | drop __error__ | label_format detected_level=lvl | detected_level=\"\"", 1},
+		{"| logfmt lvl=\"msg\" | label_format detected_level=lvl | detected_level=\"error\"", 2},
+	} {
+		log := `{job="api"} ` + c.query
+		if got, want := labelStateAnswer(t, db, log), labelStateReference(t, log, rows); len(want) != c.want || !slices.Equal(got, want) {
+			t.Errorf("%s: the reference answers %d lines, want %d\n%s", log, len(want), c.want, lineDifference(got, want))
+		}
+		if strings.Contains(c.query, "| logfmt") {
+			// In a metric query the reference extracts the names the query
+			// requires alone, and lvl is not one of them (#5022).
+			continue
+		}
+		metric := "sum by (detected_level) (count_over_time(" + log + " [5m]))"
+		if got, want := labelStateAnswer(t, db, metric), labelStateReference(t, metric, rows); !slices.Equal(got, want) {
+			t.Errorf("%s\n%s", metric, lineDifference(got, want))
+		}
+	}
 }
