@@ -421,12 +421,13 @@ func TestLogQueryRowStageIsOneScope(t *testing.T) {
 // ([rowLayers.nestStages]), each value is read once.
 func TestLogQueryRowStageStaysOneScopeBehindConversions(t *testing.T) {
 	t.Parallel()
-	query := `{service_name="web"} | json`
+	var query strings.Builder
+	query.WriteString(`{service_name="web"} | json`)
 	for i, filter := range []string{` | status >= 400`, ` | duration > 10ms`} {
-		query += filter
-		sql := logQuerySQL(t, query)
+		query.WriteString(filter)
+		sql := logQuerySQL(t, query.String())
 		if got := strings.Count(scopeAround(t, sql, logsScanWhere), "identity("); got != i+1 {
-			t.Errorf("%s: the SELECT reading the table runs %d of the %d label filters: %s", query, got, i+1, sql)
+			t.Errorf("%s: the SELECT reading the table runs %d of the %d label filters: %s", query.String(), got, i+1, sql)
 		}
 	}
 }

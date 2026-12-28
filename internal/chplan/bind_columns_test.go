@@ -31,8 +31,8 @@ func TestBindColumnsReachesEveryOperand(t *testing.T) {
 	exprType, exprsType := reflect.TypeFor[Expr](), reflect.TypeFor[[]Expr]()
 	for _, e := range allExprKinds() {
 		v := reflect.ValueOf(e).Elem()
-		for i := range v.NumField() {
-			switch field := v.Field(i); {
+		for _, field := range v.Fields() {
+			switch {
 			case !field.CanSet():
 			case field.Type() == exprType:
 				field.Set(reflect.ValueOf(&ColumnRef{Name: column}))
