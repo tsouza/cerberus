@@ -352,6 +352,10 @@ const hqUnreadPhi = -1
 // a count reads the value for its nulls. Of a tuple one of whose elements is
 // read it drops nothing, and a quantile carries its quantities past a sort in
 // one ([hqNativeStages.reduce]). So the statement leaves them out.
+//
+// A level or bound that reads another query ([readsSubquery]) stays, and the
+// value with it: that query can fail, on a many-to-many match or two series
+// under one label set, and then the whole query fails, read or not.
 func withoutUnreadValue(n chplan.Node) chplan.Node {
 	switch v := n.(type) {
 	case *chplan.Project:
@@ -368,6 +372,11 @@ func withoutUnreadValue(n chplan.Node) chplan.Node {
 		if at := slices.IndexFunc(v.Projections, func(p chplan.Projection) bool {
 			return p.Alias == hqValueColumn && walksBuckets(p.Expr)
 		}); at >= 0 {
+			// The bounds a step computes are projected under the fraction.
+			input, _ := v.Input.(*chplan.Project)
+			if readsSubquery(v) || input != nil && readsSubquery(input) {
+				return n
+			}
 			c.Projections = slices.Clone(v.Projections)
 			c.Projections[at].Expr = &chplan.LitFloat{}
 			return &c
@@ -384,6 +393,9 @@ func withoutUnreadValue(n chplan.Node) chplan.Node {
 			return &c
 		}
 	case *chplan.HistogramQuantileNative:
+		if readsSubquery(v) {
+			return n
+		}
 		c := *v
 		c.Phi, c.PhiExpr = hqUnreadPhi, nil
 		return &c
@@ -406,6 +418,15 @@ func walksBuckets(e chplan.Expr) bool {
 		call, ok := sub.(*chplan.FuncCall)
 		found = found || ok && call.Fn == chplan.FnArrayCumSum
 		return !found
+	})
+	return found
+}
+
+// readsSubquery reports whether an expression of n itself reads another query.
+func readsSubquery(n chplan.Node) bool {
+	found := false
+	chplan.InspectNodeExprs(n, func(e chplan.Expr) {
+		chplan.InspectExprNodes(e, func(chplan.Expr) bool { return !found }, func(chplan.Node) { found = true })
 	})
 	return found
 }

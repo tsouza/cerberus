@@ -13,6 +13,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/chsql"
+	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/promql/promparse"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -190,7 +191,10 @@ func TestLower_HistogramFraction_ComputedBoundsOfOtherOperands(t *testing.T) {
 // quantile or fraction whose value the query never reads, or whose level is
 // outside [0, 1], leaves the walk over the buckets out of the statement:
 // ClickHouse keeps the whole tuple a quantile's quantities leave their stage
-// in, and a count's argument.
+// in, and a count's argument. A level or bound that reads another query keeps
+// the walk, since the query fails where that one does. Each statement is
+// checked as lowered and as optimized, which joins a chain of `and` or `or`
+// into one node.
 func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 	const walk = "arrayCumSum("
 	end := time.Unix(1_700_000_000, 0).UTC()
@@ -198,34 +202,47 @@ func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 		sql, _ := emitRange(t, query, start, end, step)
 		return sql
 	}
-	for _, value := range []string{
-		`histogram_quantile(0.5, request_size_exp_hist)`,
-		`histogram_quantile(scalar(level), request_size_exp_hist)`,
-		`histogram_quantiles(request_size_exp_hist, "q", 0.5, 0.9)`,
-		`histogram_fraction(0, 2, request_size_exp_hist)`,
-		`histogram_fraction(0, scalar(level), request_size_exp_hist)`,
+	optimized := func(query string, start time.Time, step time.Duration) string {
+		plan := optimizer.Default().Run(context.Background(), lowerRange(t, query, start, end, step))
+		sql, _ := emitPlan(t, query, plan)
+		return sql
+	}
+	for value, readsQuery := range map[string]bool{
+		`histogram_quantile(0.5, request_size_exp_hist)`:                     false,
+		`histogram_quantile((time() % 300) / 299, request_size_exp_hist)`:    false,
+		`histogram_quantile(scalar(level), request_size_exp_hist)`:           true,
+		`histogram_quantiles(request_size_exp_hist, "q", 0.5, 0.9)`:          false,
+		`histogram_fraction(0, 2, request_size_exp_hist)`:                    false,
+		`histogram_fraction(0, (time() % 300) / 100, request_size_exp_hist)`: false,
+		`histogram_fraction(0, scalar(level), request_size_exp_hist)`:        true,
+		`histogram_fraction(scalar(level), 2, request_size_exp_hist * 2)`:    true,
 	} {
 		for reader, reads := range map[string]bool{
 			`level unless %s`:              false,
 			`level and %s`:                 false,
 			`level and level and %s`:       false,
+			`level and %s and level`:       false,
 			`level unless sum by (a) (%s)`: false,
 			`count by (a) (%s)`:            false,
 			`group(%s)`:                    false,
 			`timestamp(%s)`:                false,
 			`%s and level`:                 true,
+			`%s and level and level`:       true,
 			`level or %s`:                  true,
+			`level or level or %s`:         true,
 			`level unless (%s > 1)`:        true,
 			`sum by (a) (%s)`:              true,
 			`count_values("v", %s)`:        true,
 		} {
-			query := fmt.Sprintf(reader, value)
+			query, walks := fmt.Sprintf(reader, value), reads || readsQuery
 			for form, sql := range map[string]string{
-				"range":   statement(query, end.Add(-time.Hour), time.Minute),
-				"instant": statement(query, end, 0),
+				"range":             statement(query, end.Add(-time.Hour), time.Minute),
+				"optimized range":   optimized(query, end.Add(-time.Hour), time.Minute),
+				"instant":           statement(query, end, 0),
+				"optimized instant": optimized(query, end, 0),
 			} {
-				if strings.Contains(sql, walk) != reads {
-					t.Errorf("%s %s: the statement walks the buckets: %v, want %v", form, query, !reads, reads)
+				if strings.Contains(sql, walk) != walks {
+					t.Errorf("%s %s: the statement walks the buckets: %v, want %v", form, query, !walks, walks)
 				}
 			}
 		}
@@ -264,6 +281,12 @@ func metricArgsOf(t *testing.T, query, metric string, end time.Time) int {
 // emitRange is query's statement over [start, end] every step.
 func emitRange(t *testing.T, query string, start, end time.Time, step time.Duration) (string, []any) {
 	t.Helper()
+	return emitPlan(t, query, lowerRange(t, query, start, end, step))
+}
+
+// lowerRange is query's plan over [start, end] every step.
+func lowerRange(t *testing.T, query string, start, end time.Time, step time.Duration) chplan.Node {
+	t.Helper()
 	expr, err := promparse.New().ParseExpr(query)
 	if err != nil {
 		t.Fatalf("ParseExpr(%q): %v", query, err)
@@ -272,6 +295,12 @@ func emitRange(t *testing.T, query string, start, end time.Time, step time.Durat
 	if err != nil {
 		t.Fatalf("LowerAtRange(%q): %v", query, err)
 	}
+	return plan
+}
+
+// emitPlan is the statement of query's plan.
+func emitPlan(t *testing.T, query string, plan chplan.Node) (string, []any) {
+	t.Helper()
 	sql, args, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
 		t.Fatalf("Emit(%q): %v", query, err)

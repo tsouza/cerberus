@@ -283,3 +283,65 @@ func TestEmitHistogramQuantiles_RejectsIncompletePlans(t *testing.T) {
 		})
 	}
 }
+
+// TestEmitNativeQuantile_UnreadValueReaders pins which reads of a native
+// quantile's value keep the walk over its buckets under a count, and that a
+// count which only counts the rows leaves it out.
+func TestEmitNativeQuantile_UnreadValueReaders(t *testing.T) {
+	t.Parallel()
+
+	const walk = "arrayCumSum("
+	value := &chplan.ColumnRef{Name: "Value"}
+	quantile := func() chplan.Node {
+		return nativeQuantilesPlan(chplan.HistogramQuantileLevel{Phi: 0.5, Label: "0.5"})
+	}
+	project := func(other chplan.Expr) chplan.Node {
+		return &chplan.Project{Input: quantile(), Projections: []chplan.Projection{
+			{Expr: other, Alias: "Attributes"}, {Expr: value, Alias: "Value"},
+		}}
+	}
+	count := func(input chplan.Node, having chplan.Expr) chplan.Node {
+		return &chplan.Aggregate{
+			Input: input, GroupBy: []chplan.Expr{&chplan.ColumnRef{Name: "Attributes"}}, GroupByAliases: []string{"Attributes"},
+			AggFuncs: []chplan.AggFunc{{Fn: chplan.FnCount, Args: []chplan.Expr{value}, Alias: "Value"}}, Having: having,
+		}
+	}
+	positive := &chplan.Binary{Op: chplan.OpGt, Left: value, Right: &chplan.LitFloat{}}
+	for name, tc := range map[string]struct {
+		plan  chplan.Node
+		walks bool
+	}{
+		"counted":                          {count(quantile(), nil), false},
+		"read by HAVING":                   {count(quantile(), positive), true},
+		"projected and counted":            {count(project(&chplan.ColumnRef{Name: "Attributes"}), nil), false},
+		"read by another projected column": {count(project(&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{value}}), nil), true},
+		"read by HAVING under a count":     {count(count(quantile(), positive), nil), true},
+	} {
+		if sql := emitQuantilesSQL(t, tc.plan); strings.Contains(sql, walk) != tc.walks {
+			t.Errorf("%s: the statement walks the buckets: %v, want %v\nSQL: %s", name, !tc.walks, tc.walks, sql)
+		}
+	}
+}
+
+// TestEmitNativeQuantile_LevelsOutsideTheDomain pins the infinity a level
+// outside [0, 1] answers, a level below 0 the negative one.
+func TestEmitNativeQuantile_LevelsOutsideTheDomain(t *testing.T) {
+	t.Parallel()
+
+	single := func(phi float64) chplan.Node {
+		plan := nativeQuantilesPlan().Histogram
+		plan.Phi = phi
+		return plan
+	}
+	for want, plan := range map[string]chplan.Node{
+		"if(-0.5 < 0, -inf, inf)": single(-0.5),
+		"if(1.5 < 0, -inf, inf)":  single(1.5),
+		".2 < 0, -inf, inf)": nativeQuantilesPlan(
+			chplan.HistogramQuantileLevel{Phi: -1, Label: "-1"}, chplan.HistogramQuantileLevel{Phi: 2, Label: "2"},
+		),
+	} {
+		if sql := emitQuantilesSQL(t, plan); !strings.Contains(sql, want) {
+			t.Errorf("statement has no %s\nSQL: %s", want, sql)
+		}
+	}
+}
