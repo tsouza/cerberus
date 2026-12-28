@@ -500,8 +500,7 @@ query-log-integration:
 # against the pinned builds that bracket its upstream fixes, with container
 # CPU and memory limits. Requires Docker; gated behind the `integration` build
 # tag. See test/chserver/doc.go and .github/workflows/strict-scan.yml. SHARD
-# selects one CI shard: `rest`, a `cancellation-<tag>` id, or a test-family id
-# such as `classic-histogram` or `distinct-spill-harm`, as
+# selects one CI shard, a `cancellation-<tag>` or `tests-<n>` id, as
 # `node .github/scripts/ch-server-safety-shards.mjs plan` lists them; the
 # default `all` runs the whole package. CI runs the pull as a step of its own,
 # `just ch-server-safety-pull`, then this recipe with `--no-deps`, so each
