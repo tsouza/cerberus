@@ -31,11 +31,12 @@ func levelIsSQL(value, derived string) string { return levelComparesSQL("=", val
 func levelIsNotSQL(value, derived string) string { return levelComparesSQL("!=", value, derived) }
 
 func levelComparesSQL(op, value, derived string) string {
-	sql := "multiIf("
+	var sql strings.Builder
+	sql.WriteString("multiIf(")
 	for _, stored := range streamLevelsSQL {
-		sql += "(" + stored + " != ''), (" + stored + " " + op + " '" + value + "'), "
+		sql.WriteString("(" + stored + " != ''), (" + stored + " " + op + " '" + value + "'), ")
 	}
-	return sql + derived + ")"
+	return sql.String() + derived + ")"
 }
 
 // orStreamLevelSQL is what a filter evaluates ahead of a parser: the stream has
@@ -211,11 +212,12 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 // firstHeldSQL is the text of [firstHeld] over values.
 func firstHeldSQL(values ...string) string {
 	last := len(values) - 1
-	sql := "multiIf("
+	var sql strings.Builder
+	sql.WriteString("multiIf(")
 	for _, value := range values[:last] {
-		sql += "(" + value + " != ''), " + value + ", "
+		sql.WriteString("(" + value + " != ''), " + value + ", ")
 	}
-	return sql + values[last] + ")"
+	return sql.String() + values[last] + ")"
 }
 
 // storedJob is what the table holds job with, and hasJob whether it does.
