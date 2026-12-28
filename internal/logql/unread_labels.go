@@ -141,7 +141,9 @@ func (n labelNames) addStage(stage syntax.StageExpr, s schema.Logs, lc lowerCtx)
 	case *syntax.LabelFmtExpr:
 		for _, f := range st.Formats {
 			if f.Rename {
-				n.add(f.Name, f.Value)
+				// A row without the source keeps the destination it had, which
+				// what follows reads: n holds it then.
+				n.add(f.Value)
 			} else if !n.addTemplate(templateKind{name: "label", label: f.Name}, f.Value, s, lc) {
 				return false
 			}
