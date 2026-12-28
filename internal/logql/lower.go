@@ -163,7 +163,7 @@ type filterRow struct {
 	// levelState is what the stages before the filter did to
 	// `detected_level`.
 	levelState levelState
-	// read is [pipelineRow.read] of the row the filter is on, or nil.
+	// read is [pipelineRow.filterRead] of the row the filter is on, or nil.
 	read func(name string) (keyRead, bool)
 	rows *rowLayers
 }

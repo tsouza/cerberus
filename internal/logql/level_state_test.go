@@ -142,12 +142,45 @@ func TestLabelFilterFollowsTheLabelByName(t *testing.T) {
 		"| pattern `<k8s_pod> <_>` | drop zone | k8s_pod_extracted=\"p\"": extracted + "'k8s_pod_extracted')",
 		`| logfmt | k8s_pod="p"`:                                          extracted + "'k8s_pod')",
 		`| drop zone | __error__="p"`:                                     "(if(has(`ResourceAttributes`.`keys`, '__error__'), `ResourceAttributes`['__error__'], `LogAttributes`['__error__']) = 'p')",
+		`| drop zone | __error_details__="p"`:                             "(if(has(`ResourceAttributes`.`keys`, '__error_details__'), `ResourceAttributes`['__error_details__'], `LogAttributes`['__error_details__']) = 'p')",
+		`| drop zone | __preserve_error__="p"`:                            "(if(has(`ResourceAttributes`.`keys`, '__preserve_error__'), `ResourceAttributes`['__preserve_error__'], `LogAttributes`['__preserve_error__']) = 'p')",
 	} {
 		t.Run(pipeline, func(t *testing.T) {
 			t.Parallel()
 			got := filtersAfterSelector(t, `{job="j"} `+pipeline)
 			if len(got) != 1 || (got[0] != want && (!strings.HasPrefix(want, extracted) || !strings.HasPrefix(got[0], want))) {
 				t.Errorf("the filters are\n%s\nwant\n%s", strings.Join(got, "\n"), want)
+			}
+		})
+	}
+}
+
+// TestRenameTakesTheLabelWhereTheRowHasIt pins the condition under which
+// `| label_format x=<label>` sets x: the row still has the label, under any
+// spelling, after what the stages before did to it.
+func TestRenameTakesTheLabelWhereTheRowHasIt(t *testing.T) {
+	t.Parallel()
+	const (
+		held = "(((mapContains(`ResourceAttributes`, 'k8s_pod') OR ((mapContains(`LogAttributes`, 'k8s_pod') OR mapContains(`LogAttributes`, 'k8s.pod')) OR mapContains(`LogAttributes`, 'k8s/pod'))) " +
+			"OR mapContains(`ResourceAttributes`, 'k8s.pod')) OR mapContains(`ResourceAttributes`, 'k8s/pod'))"
+		value = "if(((mapContains(`LogAttributes`, 'k8s_pod') OR mapContains(`LogAttributes`, 'k8s.pod')) OR mapContains(`LogAttributes`, 'k8s/pod')), " +
+			"if(mapContains(`LogAttributes`, 'k8s_pod'), `LogAttributes`['k8s_pod'], if(mapContains(`LogAttributes`, 'k8s.pod'), `LogAttributes`['k8s.pod'], `LogAttributes`['k8s/pod'])), " +
+			"if(mapContains(`ResourceAttributes`, 'k8s_pod'), `ResourceAttributes`['k8s_pod'], if(mapContains(`ResourceAttributes`, 'k8s.pod'), `ResourceAttributes`['k8s.pod'], `ResourceAttributes`['k8s/pod'])))"
+		leftLevel = "not(has(array('error', 'err'), lower(`_logql_level_source`)))"
+	)
+	for pipeline, want := range map[string]string{
+		`| label_format x=k8s_pod`:                                               held,
+		`| drop zone | label_format x=k8s_pod`:                                   held,
+		`| drop k8s_pod="q" | label_format x=k8s_pod`:                            "(" + held + " AND not((" + value + " = 'q')))",
+		`| label_format zone=job | label_format x=zone`:                          "(mapContains(`_logql_labels_0`, 'zone') OR (mapContains(`ResourceAttributes`, 'zone') OR mapContains(`LogAttributes`, 'zone')))",
+		`| drop detected_level="error" | label_format x=detected_level`:          leftLevel,
+		`| drop detected_level="error" | logfmt | label_format x=detected_level`: "(" + leftLevel + " OR mapContains(`_logql_labels_1`, 'detected_level'))",
+	} {
+		t.Run(pipeline, func(t *testing.T) {
+			t.Parallel()
+			sql := emittedStatement(t, logPlan(t, `{job="j"} `+pipeline, LowerOpts{}))
+			if set := "if(" + want + ", map('x', "; !strings.Contains(sql, set) {
+				t.Errorf("the statement is\n%s\nwant it to hold\n%s", sql, set)
 			}
 		})
 	}

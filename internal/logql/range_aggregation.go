@@ -69,7 +69,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// [pipelineRow]. Every label lookup below goes through it.
 	sv := prow.s
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.read, rows: rows})
+	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.filterRead, rows: rows})
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lower
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.read, rows: rows}); err != nil {
+	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, filterRow{level: level, levelState: prow.level, read: prow.filterRead, rows: rows}); err != nil {
 		return nil, err
 	}
 

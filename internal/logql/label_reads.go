@@ -24,19 +24,6 @@ import (
 // holds, for each spelling, the outcome of every stage for that key.
 type labelReads func(labels chplan.Expr, name string) (keyRead, bool)
 
-// afterStage is r on a row a stage ran on. A filter there reads the presence
-// of a key as the stage's own maps do ([presenceFromKeys]).
-func (r labelReads) afterStage(s schema.Logs) labelReads {
-	return func(labelsMap chplan.Expr, name string) (keyRead, bool) {
-		got, ok := r(labelsMap, name)
-		if !ok {
-			return keyRead{}, false
-		}
-		columns := logMapColumns(s)
-		return keyRead{present: presenceFromKeys(got.present, columns), value: presenceFromKeys(got.value, columns)}, true
-	}
-}
-
 // storedReads reads the maps the table stores.
 func storedReads(s schema.Logs) labelReads {
 	return func(_ chplan.Expr, name string) (keyRead, bool) {
@@ -58,6 +45,17 @@ func (r pipelineRow) read(name string) (keyRead, bool) {
 		return keyRead{}, false
 	}
 	return r.reads(r.labels, name)
+}
+
+// filterRead is [pipelineRow.read] for a label filter. After a stage, a filter
+// reads which map holds the label as the stage's own maps do
+// ([presenceFromKeys]).
+func (r pipelineRow) filterRead(name string) (keyRead, bool) {
+	got, ok := r.read(name)
+	if ok && r.keyed != nil {
+		got.value = presenceFromKeys(got.value, r.keyed)
+	}
+	return got, ok
 }
 
 // holdsWhere is k on the rows for which kept holds, and absent elsewhere.

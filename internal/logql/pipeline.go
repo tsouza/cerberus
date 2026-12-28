@@ -47,6 +47,9 @@ type pipelineRow struct {
 	// reads answers a label lookup from the stored maps and the stages so
 	// far, nil once a stage extracted names known only per row.
 	reads labelReads
+	// keyed are the stored map columns once a stage changed what reads
+	// answers: a filter then reads their keys apart.
+	keyed []string
 	// captures are the values the last stage captured when it was a
 	// `| pattern` and no stage has changed the labels since: a label
 	// filter on those names reads them instead of the labels map.
@@ -166,7 +169,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		}
 		switch {
 		case out.reads != nil:
-			row.reads = out.reads.afterStage(s)
+			row.reads, row.keyed = out.reads, logMapColumns(s)
 		case out.parsed:
 			row.reads = nil
 		}
@@ -233,7 +236,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		p, err := lowerLineFilter(st, row.line, lc)
 		return stageResult{pred: p}, err
 	case *syntax.LabelFilterExpr:
-		lc.row.levelState, lc.row.read = row.level, row.read
+		lc.row.levelState, lc.row.read = row.level, row.filterRead
 		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, filterLabels(row, st.LabelFilterer), lc.row)
 		if err != nil {
 			return stageResult{}, err
