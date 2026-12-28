@@ -1,6 +1,8 @@
 package logql
 
 import (
+	"slices"
+
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -126,7 +128,12 @@ func (l levelState) matches(m *labels.Matcher, derived, labelsMap chplan.Expr) c
 // matches by it, and another row can match a value other than the empty one
 // only where mention holds. ClickHouse evaluates it ahead of the parser, which
 // then reads the lines of the rows left.
-func (l levelState) settles(m *labels.Matcher, derived func() chplan.Expr) chplan.Expr {
+//
+// It holds on every row whose stream names the level, and reads no value of
+// the stream's map: ClickHouse orders the conditions it evaluates in the scan
+// by the size of the columns each reads, and one that reads the map beside its
+// keys would come after the parser.
+func (l levelState) settles(m *labels.Matcher, derived func() chplan.Expr, s schema.Logs) chplan.Expr {
 	if !l.extracted {
 		return nil
 	}
@@ -138,9 +145,33 @@ func (l levelState) settles(m *labels.Matcher, derived func() chplan.Expr) chpla
 	case l.survives == nil:
 		return mention
 	case mention == nil:
-		return foldConditions(&chplan.Binary{Op: chplan.OpOr, Left: notExpr(l.left()), Right: derived()})
+		return orStreamLevel(&chplan.Binary{Op: chplan.OpOr, Left: notExpr(l.left()), Right: derived()}, s)
 	}
-	return foldConditions(fnCall(chplan.FnIf, l.left(), derived(), chplan.CloneExpr(mention)))
+	return orStreamLevel(fnCall(chplan.FnIf, l.left(), derived(), chplan.CloneExpr(mention)), s)
+}
+
+// orStreamLevel is the predicate that the record's stream has a key for
+// `detected_level`, or that cond holds on a row where it has none.
+func orStreamLevel(cond chplan.Expr, s schema.Logs) chplan.Expr {
+	spellings := labelSpellings(DetectedLevelLabel)
+	var named chplan.Expr
+	for _, spelling := range spellings {
+		named = orExpr(named, fnCall(chplan.FnMapKeysContain, &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, &chplan.LitString{V: spelling}))
+	}
+	stream := []string{s.ResourceAttributesColumn}
+	return orExpr(named, foldConditions(rewriteMapReads(cond, stream, nil, func(read chplan.Expr) chplan.Expr {
+		switch v := read.(type) {
+		case *chplan.MapAccess:
+			if _, key, ok := constantKeyOf(v.Map, v.Key, stream); ok && slices.Contains(spellings, key) {
+				return &chplan.LitString{V: ""}
+			}
+		case *chplan.FuncCall:
+			if _, key, ok := constantKeyOf(v.Args[0], v.Args[1], stream); ok && slices.Contains(spellings, key) {
+				return &chplan.LitBool{V: false}
+			}
+		}
+		return nil
+	})))
 }
 
 // removeWhere is l after a stage took the derived level off the rows for

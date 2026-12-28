@@ -168,7 +168,7 @@ type filterRow struct {
 	rows *rowLayers
 }
 
-// derivedLevelMatches is the predicate that m, a `detected_level` matcher,
+// recordLevelMatches is the predicate that m, a `detected_level` matcher,
 // matches the level the record gives the row.
 func (f filterRow) recordLevelMatches(m *labels.Matcher, s schema.Logs) chplan.Expr {
 	var args []chplan.Expr
@@ -1606,7 +1606,7 @@ func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chp
 	case !isDetectedLevelLabel(m.Name):
 	case !f.levelState.asDerived():
 		derived := func() chplan.Expr { return f.recordLevelMatches(m, s) }
-		return andExpr(f.levelState.settles(m, derived), f.levelState.matches(m, derived(), labelsExpr))
+		return andExpr(f.levelState.settles(m, derived, s), f.levelState.matches(m, derived(), labelsExpr))
 	case f.levelSource != nil:
 		return levelSourceMatches(f.levelSource, m)
 	}

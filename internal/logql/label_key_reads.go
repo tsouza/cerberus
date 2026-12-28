@@ -316,6 +316,29 @@ func foldCall(v *chplan.FuncCall) chplan.Expr {
 		if known {
 			return args[2]
 		}
+	case chplan.FnMultiIf:
+		return foldBranches(args)
 	}
 	return &chplan.FuncCall{Fn: v.Fn, Args: args}
+}
+
+// foldBranches is a multiIf of args without the branches whose condition is
+// known.
+func foldBranches(args []chplan.Expr) chplan.Expr {
+	var open []chplan.Expr
+	last := args[len(args)-1]
+	for i := 0; i+1 < len(args); i += 2 {
+		cond, known := args[i].(*chplan.LitBool)
+		if known && cond.V {
+			last = args[i+1]
+			break
+		}
+		if !known {
+			open = append(open, args[i], args[i+1])
+		}
+	}
+	if len(open) == 0 {
+		return last
+	}
+	return &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: append(open, last)}
 }

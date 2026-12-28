@@ -38,6 +38,15 @@ func levelComparesSQL(op, value, derived string) string {
 	return sql + derived + ")"
 }
 
+// orStreamLevelSQL is what a filter evaluates ahead of a parser: the stream has
+// a key for the level, or cond holds of the derived one. It reads no value of
+// the stream's map, so that ClickHouse evaluates it before the condition that
+// needs the parser.
+func orStreamLevelSQL(cond string) string {
+	return "(((has(`ResourceAttributes`.`keys`, 'detected_level') OR has(`ResourceAttributes`.`keys`, 'detected.level')) OR " +
+		"has(`ResourceAttributes`.`keys`, 'detected/level')) OR " + cond + ")"
+}
+
 // TestLevelFilterComparesTheLabelTheStagesLeft pins the predicate of a
 // detected_level filter after stages that delete, keep or write the label: a
 // row that lost it compares as the empty string, a row a stage wrote it on
@@ -47,7 +56,13 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 	const (
 		isError = "(`_logql_detected_level` = 'error')"
 		isInfo  = "(`_logql_detected_level` = 'info')"
-		// The variants of the level, over the source it is normalised from.
+		// The variants of the derived level, over the source it is normalised
+		// from.
+		derivedError   = "has(array('error', 'err'), lower(`_logql_level_source`))"
+		derivedInfo    = "has(array('info', 'inf', 'information'), lower(`_logql_level_source`))"
+		derivedNotInfo = "not(" + derivedInfo + ")"
+		derivedP       = "has(array('p'), `_logql_level_source`)"
+		derivedQ       = "has(array('q'), `_logql_level_source`)"
 		// The line holds the name a bare logfmt would extract the label by.
 		inLine = "(position(`Body`, 'detected_level') > 0)"
 		// The line or the resource attributes do.
@@ -56,14 +71,13 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		extracted = "`_logql_labels_1`['detected_level']"
 	)
 	var (
-		// The variants of the level, the derived one over the source it is
-		// normalised from.
-		fromError = levelIsSQL("error", "has(array('error', 'err'), lower(`_logql_level_source`))")
-		fromInfo  = levelIsSQL("info", "has(array('info', 'inf', 'information'), lower(`_logql_level_source`))")
+		// The variants of the level the record has.
+		fromError = levelIsSQL("error", derivedError)
+		fromInfo  = levelIsSQL("info", derivedInfo)
 		fromWarn  = levelIsSQL("warn", "has(array('warn', 'wrn', 'warning'), lower(`_logql_level_source`))")
-		fromP     = levelIsSQL("p", "has(array('p'), `_logql_level_source`)")
-		fromQ     = levelIsSQL("q", "has(array('q'), `_logql_level_source`)")
-		notInfo   = levelIsNotSQL("info", "not(has(array('info', 'inf', 'information'), lower(`_logql_level_source`)))")
+		fromP     = levelIsSQL("p", derivedP)
+		fromQ     = levelIsSQL("q", derivedQ)
+		notInfo   = levelIsNotSQL("info", derivedNotInfo)
 	)
 	var (
 		storedPod  = firstHeldSQL("`ResourceAttributes`['pod']", "`LogAttributes`['pod']")
@@ -138,15 +152,15 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 			"(if(if(" + hasZone1 + ", true, false), if(" + hasZone1 + ", " + zone1 + ", ''), " + extracted + ") = 'error')",
 		},
 		`| drop detected_level="error" | logfmt | detected_level!="info"`: {
-			"(not(not(" + fromError + ")) OR " + notInfo + ")",
+			orStreamLevelSQL("(not(not(" + derivedError + ")) OR " + derivedNotInfo + ")"),
 			"if(not(" + fromError + "), " + notInfo + ", (" + extracted + " != 'info'))",
 		},
 		`| drop detected_level="error" | json | detected_level="info"`: {
-			"(not(not(" + fromError + ")) OR " + fromInfo + ")",
+			orStreamLevelSQL("(not(not(" + derivedError + ")) OR " + derivedInfo + ")"),
 			"if(not(" + fromError + "), " + fromInfo + ", (" + extracted + " = 'info'))",
 		},
 		`| drop detected_level="error" | logfmt | drop detected_level="q" | detected_level="p"`: {
-			"if((not(" + fromError + ") AND not(" + fromQ + ")), " + fromP + ", " + mentioned + ")",
+			orStreamLevelSQL("if((not(" + derivedError + ") AND not(" + derivedQ + ")), " + derivedP + ", " + inLine + ")"),
 			"if((not(" + fromError + ") AND not(" + fromQ + ")), " + fromP + ", " +
 				"(if(not((" + extracted + " = 'q')), " + extracted + ", '') = 'p'))",
 		},
@@ -170,7 +184,7 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		// A row that kept its level is decided before the parser reads its line,
 		// and one that lost it where a bare logfmt cannot extract the label.
 		`| drop detected_level="error" | logfmt | detected_level="info"`: {
-			"if(not(" + fromError + "), " + fromInfo + ", " + mentioned + ")",
+			orStreamLevelSQL("if(not(" + derivedError + "), " + derivedInfo + ", " + inLine + ")"),
 			"if(not(" + fromError + "), " + fromInfo + ", (`_logql_labels_1`['detected_level'] = 'info'))",
 		},
 		`| drop detected_level="error" | logfmt | label_format detected_level="{{.zone}}" | detected_level="info"`: {
