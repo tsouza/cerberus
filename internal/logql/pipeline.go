@@ -362,7 +362,7 @@ func labelValueOf(row pipelineRow, lc lowerCtx, name string) chplan.Expr {
 	if isDetectedLevelLabel(name) {
 		return row.level.lookup(derivedLevel(row, lc), row.labels)
 	}
-	if got, ok := row.read(name); ok {
+	if got, ok := row.staged(name); ok {
 		return got.value
 	}
 	return structuredOrStreamLookupOnMap(row.s, row.labels, name)

@@ -76,11 +76,12 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 			"(if(has(`LogAttributes`.`keys`, 'pod'), `LogAttributes`['pod'], `ResourceAttributes`['pod']) = 'error')",
 		},
 		`| drop detected_level="info" | label_format detected_level="{{.pod}}" | detected_level="error"`: {
-			"(if(has(`LogAttributes`.`keys`, 'pod'), `LogAttributes`['pod'], `ResourceAttributes`['pod']) = 'error')",
+			"(if(has(`ResourceAttributes`.`keys`, 'pod'), `ResourceAttributes`['pod'], `LogAttributes`['pod']) = 'error')",
 		},
 		// Written on some rows: the others keep the level.
 		`| label_format detected_level=job | detected_level="error"`: {
-			"if(not(" + hasJob + "), " + fromError + ", (if(if(" + hasJob + ", true, false), if(" + hasJob + ", " + storedJob + ", ''), " +
+			"if(not(" + hasJob + "), " + fromError + ", (if(if(" + hasJob + ", true, false), " +
+				"if(" + hasJob + ", if(has(`LogAttributes`.`keys`, 'job'), `LogAttributes`['job'], `ResourceAttributes`['job']), ''), " +
 				"`ResourceAttributes`['detected_level']) = 'error'))",
 		},
 		`| label_format detected_level="{{ unixToTime .zone }}" | detected_level="error"`: {
@@ -160,11 +161,11 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 }
 
 // storedZone and storedJob are the values the table stores under zone and
-// job: structured metadata, then the stream label. hasJob is whether it
+// job, as read after a stage: the stream label, then structured metadata. hasJob is whether it
 // stores job.
 const (
-	storedZone = "if(has(`LogAttributes`.`keys`, 'zone'), `LogAttributes`['zone'], `ResourceAttributes`['zone'])"
-	storedJob  = "if(has(`LogAttributes`.`keys`, 'job'), `LogAttributes`['job'], `ResourceAttributes`['job'])"
+	storedZone = "if(has(`ResourceAttributes`.`keys`, 'zone'), `ResourceAttributes`['zone'], `LogAttributes`['zone'])"
+	storedJob  = "if(has(`ResourceAttributes`.`keys`, 'job'), `ResourceAttributes`['job'], `LogAttributes`['job'])"
 	// parsedZone is the value of zone in the maps a first parser left.
 	parsedZone = "if(mapContains(`_logql_labels_0`, 'zone'), `_logql_labels_0`['zone'], `LogAttributes`['zone'])"
 	hasJob     = "(has(`ResourceAttributes`.`keys`, 'job') OR has(`LogAttributes`.`keys`, 'job'))"
@@ -187,9 +188,9 @@ func assertFilters(t *testing.T, query string, want []string) {
 func TestLabelFilterFollowsTheLabelByName(t *testing.T) {
 	t.Parallel()
 	const (
-		stored = "if(((has(`LogAttributes`.`keys`, 'k8s_pod') OR has(`LogAttributes`.`keys`, 'k8s.pod')) OR has(`LogAttributes`.`keys`, 'k8s/pod')), " +
-			"if(has(`LogAttributes`.`keys`, 'k8s_pod'), `LogAttributes`['k8s_pod'], if(has(`LogAttributes`.`keys`, 'k8s.pod'), `LogAttributes`['k8s.pod'], `LogAttributes`['k8s/pod'])), " +
-			"if(has(`ResourceAttributes`.`keys`, 'k8s_pod'), `ResourceAttributes`['k8s_pod'], if(has(`ResourceAttributes`.`keys`, 'k8s.pod'), `ResourceAttributes`['k8s.pod'], `ResourceAttributes`['k8s/pod'])))"
+		stored = "if(((has(`ResourceAttributes`.`keys`, 'k8s_pod') OR has(`ResourceAttributes`.`keys`, 'k8s.pod')) OR has(`ResourceAttributes`.`keys`, 'k8s/pod')), " +
+			"if(has(`ResourceAttributes`.`keys`, 'k8s_pod'), `ResourceAttributes`['k8s_pod'], if(has(`ResourceAttributes`.`keys`, 'k8s.pod'), `ResourceAttributes`['k8s.pod'], `ResourceAttributes`['k8s/pod'])), " +
+			"if(has(`LogAttributes`.`keys`, 'k8s_pod'), `LogAttributes`['k8s_pod'], if(has(`LogAttributes`.`keys`, 'k8s.pod'), `LogAttributes`['k8s.pod'], `LogAttributes`['k8s/pod'])))"
 		is = "(" + stored + " = 'p')"
 		// written is the label a rename wrote over a deleted one.
 		written = "(if(if(" + hasJob + ", true, false), if(if(" + hasJob + ", true, false), if(" + hasJob + ", " + storedJob + ", ''), ''), '') = 'p')"
@@ -225,7 +226,7 @@ func TestLabelFilterFollowsTheLabelByName(t *testing.T) {
 		"| pattern `<k8s_pod> <_>` | k8s_pod_extracted=\"p\"":   extracted + "'k8s_pod_extracted')",
 		`| logfmt | k8s_pod="p"`:                                extracted + "'k8s_pod')",
 		"| pattern `<x> <_>` | label_format x=job | x=\"p\"": "(if((if((mapContains(`ResourceAttributes`, 'job') OR has(`LogAttributes`.`keys`, 'job')), true, false) OR mapContains(`_logql_labels_0`, 'x')), " +
-			"if(if((mapContains(`ResourceAttributes`, 'job') OR has(`LogAttributes`.`keys`, 'job')), true, false), if((mapContains(`ResourceAttributes`, 'job') OR has(`LogAttributes`.`keys`, 'job')), " + storedJob + ", ''), `_logql_labels_0`['x']), " +
+			"if(if((mapContains(`ResourceAttributes`, 'job') OR has(`LogAttributes`.`keys`, 'job')), true, false), if((mapContains(`ResourceAttributes`, 'job') OR has(`LogAttributes`.`keys`, 'job')), if(mapContains(`ResourceAttributes`, 'job'), `ResourceAttributes`['job'], `LogAttributes`['job']), ''), `_logql_labels_0`['x']), " +
 			"if(not((mapContains(`ResourceAttributes`, 'job') OR has(`LogAttributes`.`keys`, 'job'))), `LogAttributes`['x'], '')) = 'p')",
 		`| drop zone | __error__="p"`:          "(if(has(`ResourceAttributes`.`keys`, '__error__'), `ResourceAttributes`['__error__'], `LogAttributes`['__error__']) = 'p')",
 		`| drop zone | __error_details__="p"`:  "(if(has(`ResourceAttributes`.`keys`, '__error_details__'), `ResourceAttributes`['__error_details__'], `LogAttributes`['__error_details__']) = 'p')",
@@ -249,9 +250,9 @@ func TestRenameTakesTheLabelWhereTheRowHasIt(t *testing.T) {
 	const (
 		held = "(((mapContains(`ResourceAttributes`, 'k8s_pod') OR ((mapContains(`LogAttributes`, 'k8s_pod') OR mapContains(`LogAttributes`, 'k8s.pod')) OR mapContains(`LogAttributes`, 'k8s/pod'))) " +
 			"OR mapContains(`ResourceAttributes`, 'k8s.pod')) OR mapContains(`ResourceAttributes`, 'k8s/pod'))"
-		value = "if(((mapContains(`LogAttributes`, 'k8s_pod') OR mapContains(`LogAttributes`, 'k8s.pod')) OR mapContains(`LogAttributes`, 'k8s/pod')), " +
-			"if(mapContains(`LogAttributes`, 'k8s_pod'), `LogAttributes`['k8s_pod'], if(mapContains(`LogAttributes`, 'k8s.pod'), `LogAttributes`['k8s.pod'], `LogAttributes`['k8s/pod'])), " +
-			"if(mapContains(`ResourceAttributes`, 'k8s_pod'), `ResourceAttributes`['k8s_pod'], if(mapContains(`ResourceAttributes`, 'k8s.pod'), `ResourceAttributes`['k8s.pod'], `ResourceAttributes`['k8s/pod'])))"
+		value = "if(((mapContains(`ResourceAttributes`, 'k8s_pod') OR mapContains(`ResourceAttributes`, 'k8s.pod')) OR mapContains(`ResourceAttributes`, 'k8s/pod')), " +
+			"if(mapContains(`ResourceAttributes`, 'k8s_pod'), `ResourceAttributes`['k8s_pod'], if(mapContains(`ResourceAttributes`, 'k8s.pod'), `ResourceAttributes`['k8s.pod'], `ResourceAttributes`['k8s/pod'])), " +
+			"if(mapContains(`LogAttributes`, 'k8s_pod'), `LogAttributes`['k8s_pod'], if(mapContains(`LogAttributes`, 'k8s.pod'), `LogAttributes`['k8s.pod'], `LogAttributes`['k8s/pod'])))"
 		leftLevel = "not(has(array('error', 'err'), lower(`_logql_level_source`)))"
 	)
 	for pipeline, want := range map[string]string{

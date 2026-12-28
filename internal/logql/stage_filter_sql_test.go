@@ -15,10 +15,11 @@ import (
 // alone, and only what still depends on the row is left in the text.
 func TestLabelFilterAfterStageEmitsTheKeysOutcome(t *testing.T) {
 	t.Parallel()
-	const stored = "if(has(`LogAttributes`.`keys`, 'env'), `LogAttributes`['env'], `ResourceAttributes`['env'])"
+	const stored = "if(has(`ResourceAttributes`.`keys`, 'env'), `ResourceAttributes`['env'], `LogAttributes`['env'])"
 	for query, want := range map[string]string{
 		`{job="j"} | drop env | env="prod"`:          "false",
 		`{job="j"} | drop tenant | env="prod"`:       "(" + stored + " = 'prod')",
+		`{job="j"} | n > 2 | env="prod"`:             "(if(mapContains(`ResourceAttributes`, 'env'), `ResourceAttributes`['env'], `LogAttributes`['env']) = 'prod')",
 		`{job="j"} | keep tenant | env="prod"`:       "false",
 		`{job="j"} | keep env | env="prod"`:          "(" + stored + " = 'prod')",
 		`{job="j"} | keep env | env=~"a|b"`:          "(" + stored + " IN ('a', 'b'))",

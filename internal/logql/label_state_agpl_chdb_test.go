@@ -32,7 +32,9 @@ type labelStateRow struct {
 
 // labelStateRows holds records of each level, and each way a record carries
 // k8s_pod_name: under the dotted resource attribute, under its own name, in
-// the structured metadata, in both, in the line, and not at all.
+// the structured metadata, in the line, and not at all. The records of job
+// "both" carry it as a stream label and, with another value, in the structured
+// metadata, which the reference names k8s_pod_name_extracted.
 var labelStateRows = []labelStateRow{
 	{line: `status=500 n=3 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "api", "zone": "z1", "k8s.pod.name": "p1"}},
 	{line: `status=200 n=4 msg=error k8s_pod_name=p1`, severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "zone": "z1"}},
@@ -40,6 +42,9 @@ var labelStateRows = []labelStateRow{
 	{line: `status=404 n=6 msg=debug`, severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "k8s_pod_name": "p1"}},
 	{line: `status=404 n=7 msg=d`, severity: "ERROR", level: "error", resource: map[string]string{"job": "api", "zone": "z1", "k8s.pod.name": "7"}},
 	{line: `status=200 n=8 msg=e`, severity: "INFO", level: "info", resource: map[string]string{"job": "api"}, metadata: map[string]string{"k8s_pod_name": "p1"}},
+	{line: `status=500 n=3 msg=a`, severity: "INFO", level: "info", resource: map[string]string{"job": "both", "zone": "z1", "k8s.pod.name": "p1"}, metadata: map[string]string{"k8s_pod_name": "p2", "size": "5"}},
+	{line: `status=200 n=4 msg=b`, severity: "ERROR", level: "error", resource: map[string]string{"job": "both", "k8s_pod_name": "p2"}, metadata: map[string]string{"k8s.pod.name": "p1", "size": "6"}},
+	{line: `status=200 n=5 msg=c`, severity: "WARN", level: "warn", resource: map[string]string{"job": "both", "k8s_pod_name": "p2"}, metadata: map[string]string{"size": "7"}},
 }
 
 // stream is the stream labels the reference holds for the record: the
@@ -56,7 +61,9 @@ func (r labelStateRow) stream() labels.Labels {
 // which its distributor stamps the level into.
 func (r labelStateRow) structured() labels.Labels {
 	metadata := map[string]string{DetectedLevelLabel: r.level}
-	maps.Copy(metadata, r.metadata)
+	for k, v := range r.metadata {
+		metadata[strings.ReplaceAll(k, ".", "_")] = v
+	}
 	return labels.FromMap(metadata)
 }
 
@@ -176,6 +183,16 @@ func labelStateMetricQueries() []string {
 			`sum(count_over_time({job="api"} `+stage+` | k8s_pod_name="p1" [5m]))`,
 			`sum(count_over_time({job="api"} `+stage+` | k8s_pod_name="" [5m]))`,
 		)
+	}
+	// The sums compare what the filter kept, as the renamed label is not in
+	// cerberus's answer (#4918).
+	for _, stage := range append(dottedStages(), `| size > 4`, `| size > 4 | drop zone`) {
+		for _, filter := range []string{`k8s_pod_name="p1"`, `k8s_pod_name!="p1"`, `k8s_pod_name=~"p.*"`, `k8s_pod_name=""`} {
+			queries = append(queries, `sum(count_over_time({job="both"} `+stage+` | `+filter+` [5m]))`)
+		}
+	}
+	for _, rename := range []string{`pod=k8s_pod_name`, `pod="{{.k8s_pod_name}}"`} {
+		queries = append(queries, `sum(count_over_time({job="both"} | label_format `+rename+` | pod="p1" [5m]))`)
 	}
 	return queries
 }

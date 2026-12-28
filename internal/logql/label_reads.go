@@ -32,7 +32,9 @@ func isErrorLabel(name string) bool {
 }
 
 // storedReads reads the maps the table stores, under every OTel spelling of
-// the name.
+// the name, as a stage's own maps are read ([mapRead]): the stream label ahead
+// of structured metadata of the same name, which the reference renames with
+// [duplicateSuffix].
 func storedReads(s schema.Logs) labelReads {
 	return func(_ chplan.Expr, name string) (keyRead, bool) {
 		if isErrorLabel(name) {
@@ -43,7 +45,7 @@ func storedReads(s schema.Logs) labelReads {
 		for _, spelling := range labelSpellings(name)[1:] {
 			present = orExpr(present, liveMapPresence(stream, spelling))
 		}
-		return keyRead{present: present, value: structuredOrStreamLookup(s, name)}, true
+		return keyRead{present: present, value: mapRead(s, stream, name).value}, true
 	}
 }
 
@@ -87,11 +89,19 @@ func mapRead(s schema.Logs, labelsMap chplan.Expr, name string) keyRead {
 	}
 }
 
-// filterRead is [pipelineRow.read] for a label filter. After a stage, a filter
-// reads which map holds the label as the stage's own maps do
-// ([presenceFromKeys]).
+// staged is [pipelineRow.read] on a row whose labels a stage changed. It
+// reports false on any other row, whose labels [structuredOrStreamLookup] reads.
+func (r pipelineRow) staged(name string) (keyRead, bool) {
+	if col, ok := r.labels.(*chplan.ColumnRef); ok && col.Name == r.s.ResourceAttributesColumn {
+		return keyRead{}, false
+	}
+	return r.read(name)
+}
+
+// filterRead is [pipelineRow.staged] for a label filter, which reads which map
+// holds the label as the stage's own maps do ([presenceFromKeys]).
 func (r pipelineRow) filterRead(name string) (keyRead, bool) {
-	got, ok := r.read(name)
+	got, ok := r.staged(name)
 	if ok && r.keyed != nil {
 		got.value = presenceFromKeys(got.value, r.keyed)
 	}
