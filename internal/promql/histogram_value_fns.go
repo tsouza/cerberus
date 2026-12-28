@@ -646,11 +646,13 @@ type fractionReads struct {
 	positiveLen, negativeLen func() chplan.Expr
 	// negativeTotal is the count of every negative bucket, as Float64.
 	negativeTotal func() chplan.Expr
-	// passed reads, for the value v, the bound at position at of
-	// [lower, upper], the running count at the 1-based position j of v's
-	// ladder: before bucket j on the positive side, through bucket j on the
-	// negative one. count reads bucket j's own count.
-	passed, count func(v chplan.Expr, at int64, j chplan.Expr) chplan.Expr
+	// passedPositive and passedNegative read, for the bound at position at of
+	// [lower, upper], the running count at the 1-based position j of that
+	// side's ladder: before bucket j on the positive side, through bucket j
+	// on the negative one. count reads the own count of bucket j on the side
+	// of the value v, that bound.
+	passedPositive, passedNegative func(at int64, j chplan.Expr) chplan.Expr
+	count                          func(v chplan.Expr, at int64, j chplan.Expr) chplan.Expr
 }
 
 // fractionArrayReads reads a histogram row's bucket array columns.
@@ -667,8 +669,11 @@ func fractionArrayReads(s schema.Metrics) fractionReads {
 		negativeTotal: func() chplan.Expr {
 			return hvFloat(hvCall(chplan.FnArraySum, hvCol(s.NegativeBucketCountsColumn)))
 		},
-		passed: func(v chplan.Expr, _ int64, j chplan.Expr) chplan.Expr {
-			return hvSubscript(fractionPassedArray(s, v), j)
+		passedPositive: func(_ int64, j chplan.Expr) chplan.Expr {
+			return hvSubscript(fractionPassedPositive(s), j)
+		},
+		passedNegative: func(_ int64, j chplan.Expr) chplan.Expr {
+			return hvSubscript(fractionPassedNegative(s), j)
 		},
 		count: func(v chplan.Expr, _ int64, j chplan.Expr) chplan.Expr {
 			return hvSubscript(fractionCountsArray(s, v), j)
@@ -676,14 +681,23 @@ func fractionArrayReads(s schema.Metrics) fractionReads {
 	}
 }
 
-// fractionPassedArray is the running count [fractionReads.passed] indexes on
-// v's side of the ladder. The positive one is prefixed with a 0 of the
-// counts' own element type, so the prefix holds whether the counts arrive as
-// Array(UInt64) or, out of a mixed-type operand, as Array(Float64).
+// fractionPassedPositive is the running count [fractionReads.passedPositive]
+// indexes, prefixed with a 0 of the counts' own element type, so the prefix
+// holds whether the counts arrive as Array(UInt64) or, out of a mixed-type
+// operand, as Array(Float64).
+func fractionPassedPositive(s schema.Metrics) chplan.Expr {
+	return hvCall(chplan.FnArrayPushFront, hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn)), hvInt(0))
+}
+
+// fractionPassedNegative is the running count [fractionReads.passedNegative]
+// indexes.
+func fractionPassedNegative(s schema.Metrics) chplan.Expr {
+	return hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn))
+}
+
+// fractionPassedArray is the running count of v's side of the ladder.
 func fractionPassedArray(s schema.Metrics, v chplan.Expr) chplan.Expr {
-	return fractionBySide(v,
-		hvCall(chplan.FnArrayPushFront, hvCall(chplan.FnArrayCumSum, hvCol(s.PositiveBucketCountsColumn)), hvInt(0)),
-		hvCall(chplan.FnArrayCumSum, hvCol(s.NegativeBucketCountsColumn)))
+	return fractionBySide(v, fractionPassedPositive(s), fractionPassedNegative(s))
 }
 
 // fractionCountsArray is the bucket counts of v's side of the ladder.
@@ -817,18 +831,21 @@ func histogramFractionRangeExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) 
 	column := func(name string) func() chplan.Expr {
 		return func() chplan.Expr { return hvCol(name) }
 	}
-	windowed := func(name string) func(chplan.Expr, int64, chplan.Expr) chplan.Expr {
-		return func(_ chplan.Expr, at int64, j chplan.Expr) chplan.Expr {
+	windowed := func(name string) func(int64, chplan.Expr) chplan.Expr {
+		return func(at int64, j chplan.Expr) chplan.Expr {
 			return hvSubscript(hvSubscript(hvCol(name), hvInt(at)),
 				hvAdd(hvSub(j, startAt(at)), hvInt(1)))
 		}
 	}
+	// The windows hold each bound's own side of the ladder.
+	passed, count := windowed(fractionPrecedingAlias), windowed(fractionCountsAlias)
 	return histogramFractionExpr(s, lowerE, upperE, hvFloat(hvCol(s.CountColumn)), fractionReads{
-		positiveLen:   column(fractionPositiveLenAlias),
-		negativeLen:   column(fractionNegativeLenAlias),
-		negativeTotal: column(fractionNegativeTotalAlias),
-		passed:        windowed(fractionPrecedingAlias),
-		count:         windowed(fractionCountsAlias),
+		positiveLen:    column(fractionPositiveLenAlias),
+		negativeLen:    column(fractionNegativeLenAlias),
+		negativeTotal:  column(fractionNegativeTotalAlias),
+		passedPositive: passed,
+		passedNegative: passed,
+		count:          func(_ chplan.Expr, at int64, j chplan.Expr) chplan.Expr { return count(at, j) },
 	}), stage, nil
 }
 
@@ -980,8 +997,9 @@ func histogramRankExpr(s schema.Metrics, v, countF chplan.Expr, located func(int
 	// Before the located positive bucket the walk has passed every
 	// negative bucket, the zero bucket and the positive buckets below it;
 	// before a negative one, the negative buckets of higher index.
-	passed := func() chplan.Expr { return hvFloat(reads.passed(v, at, j())) }
-	cumBefore := fractionBySide(v, hvAdd(hvAdd(tn(), z()), passed()), hvSub(tn(), passed()))
+	cumBefore := fractionBySide(v,
+		hvAdd(hvAdd(tn(), z()), hvFloat(reads.passedPositive(at, j()))),
+		hvSub(tn(), hvFloat(reads.passedNegative(at, j()))))
 	count := hvFloat(reads.count(v, at, j()))
 	interpolated := hvAdd(cumBefore, hvMul(count, located(locatedShare)))
 
