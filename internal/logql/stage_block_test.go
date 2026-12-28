@@ -121,3 +121,37 @@ func TestFilterConditionGrowsLinearlyWithStages(t *testing.T) {
 		}
 	}
 }
+
+// nestedStageQueries filter behind stages [rowLayers.nestStages] nests: with
+// a filter between two runs of stages, with one run, and with a value
+// only a later run reads.
+var nestedStageQueries = []string{
+	`{job="j"} | logfmt | label_format a=num, b=env | logfmt | a > 10 | label_format c=a | logfmt | c < 100`,
+	`{job="j"} | label_format a=num | a > 1 | label_format b=a, a=env | b > 10 | a="prod"`,
+	`{job="j"} | logfmt | label_format a=num | logfmt | a != 7 | label_format b=env | b="prod"`,
+	`{job="j"} | logfmt | label_format a=num | logfmt | a > 10 | __error__=""`,
+	`{job="j"} | logfmt | label_format a=env | logfmt | a > 10 | __error__!=""`,
+	`{job="j"} | label_format a=lvl, num=env | a > 10 | label_format b=a | num > 1 | b="error"`,
+	`{job="j"} | drop num="70" | label_format a=num | a >= 7 | drop a="7" | label_format b=a | b != 7`,
+	`{job="j"} | logfmt | label_format a=num, env=tenant | logfmt | a > 10 | env="t2"`,
+}
+
+// TestNestedStageQueriesNest pins that each of [nestedStageQueries] takes the
+// path its comparison with the reference is there for.
+func TestNestedStageQueriesNest(t *testing.T) {
+	t.Parallel()
+	for _, query := range nestedStageQueries {
+		nested := false
+		chplan.Walk(logPlan(t, query, LowerOpts{LogLineLimit: 100}), func(n chplan.Node) bool {
+			if p, ok := n.(*chplan.Project); ok {
+				for _, column := range p.Projections {
+					nested = nested || strings.HasPrefix(column.Alias, stageBlockAliasPrefix)
+				}
+			}
+			return true
+		})
+		if !nested {
+			t.Errorf("%s: no stage nests", query)
+		}
+	}
+}
