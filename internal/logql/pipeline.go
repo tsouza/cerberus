@@ -173,7 +173,6 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		case out.parsed:
 			row.reads = nil
 		}
-		row.level = row.level.settled(row.labels)
 	}
 	return row, nil
 }

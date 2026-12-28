@@ -4,6 +4,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // filtersAfterSelector are the filters query emits on top of its selector
@@ -90,6 +93,13 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		},
 		`| drop detected_level | logfmt | drop detected_level="q" | keep detected_level | detected_level="p"`: {
 			"(if(not((`_logql_labels_1`['detected_level'] = 'q')), `_logql_labels_1`['detected_level'], '') = 'p')",
+		},
+		// Written again, and extracted again, after a stage deleted it on some rows.
+		`| logfmt | label_format detected_level="{{.pod}}" | drop detected_level="q" | label_format detected_level="{{.zone}}" | detected_level="p"`: {
+			"(" + parsedZone + " = 'p')",
+		},
+		`| label_format detected_level="{{.pod}}" | drop detected_level="q" | logfmt | detected_level="p"`: {
+			"(`_logql_labels_2`['detected_level'] = 'p')",
 		},
 		// Moved to another name, from the level or from what a stage wrote.
 		`| drop detected_level="error" | label_format zone=detected_level | drop job | zone=""`: {
@@ -206,6 +216,7 @@ func TestRenameTakesTheLabelWhereTheRowHasIt(t *testing.T) {
 		`| drop zone | label_format x=k8s_pod`:                                   held,
 		`| drop k8s_pod="q" | label_format x=k8s_pod`:                            "(" + held + " AND not((" + value + " = 'q')))",
 		`| label_format zone=job | label_format x=zone`:                          "(mapContains(`_logql_labels_0`, 'zone') OR (mapContains(`ResourceAttributes`, 'zone') OR mapContains(`LogAttributes`, 'zone')))",
+		`| logfmt | drop zone | label_format x=pod`:                              "(mapContains(`_logql_labels_0`, 'pod') OR mapContains(`LogAttributes`, 'pod'))",
 		`| drop detected_level="error" | label_format x=detected_level`:          leftLevel,
 		`| drop detected_level="error" | logfmt | label_format x=detected_level`: "(" + leftLevel + " OR mapContains(`_logql_labels_1`, 'detected_level'))",
 	} {
@@ -256,5 +267,17 @@ func TestDropMatcherReadsTheDottedSpellingAfterAParser(t *testing.T) {
 	got := emittedColumn(t, logPlan(t, `{job="j"} | logfmt | drop k8s_pod=""`, LowerOpts{}), "_logql_labels_1")
 	if want := "`_logql_labels_0`['k8s.pod']"; !strings.Contains(got, want) {
 		t.Errorf("the labels are\n%s\nwant them to read %s", got, want)
+	}
+}
+
+// TestMapReadWithoutStructuredMetadata pins that a schema without structured
+// metadata reads a label in the labels map alone.
+func TestMapReadWithoutStructuredMetadata(t *testing.T) {
+	t.Parallel()
+	s := schema.DefaultOTelLogs()
+	s.AttributesColumn = ""
+	got := mapRead(s, &chplan.ColumnRef{Name: "m"}, "pod")
+	if present, value := emittedSQL(t, got.present), emittedSQL(t, got.value); present != "mapContains(`m`, 'pod')" || value != "`m`['pod']" {
+		t.Errorf("the label is %s where %s", value, present)
 	}
 }

@@ -30,8 +30,9 @@ type levelState struct {
 	// inLabels is set when the labels map can hold the label on a row
 	// without the derived level: a stage wrote it there.
 	inLabels bool
-	// written is what the labels map holds under the label, or nil when the
-	// map is to be read: the stage that wrote the label is still building it.
+	// written is what the labels map holds under the label once a stage
+	// deleted it on some rows, over the map that stage ran on, or nil when
+	// the map as it is holds the label.
 	written *keyRead
 }
 
@@ -85,16 +86,6 @@ func (l levelState) held(labelsMap chplan.Expr) keyRead {
 	}
 }
 
-// settled is l once a stage is done, with labelsMap the map it leaves: the
-// stages after it follow what that map holds rather than read their own.
-func (l levelState) settled(labelsMap chplan.Expr) levelState {
-	if l.inLabels {
-		held := l.held(labelsMap)
-		l.written = &held
-	}
-	return l
-}
-
 // lookup is the label's value at this point of the pipeline, where level is
 // the derived level.
 func (l levelState) lookup(level, labelsMap chplan.Expr) chplan.Expr {
@@ -136,7 +127,7 @@ func (l levelState) removeWhere(cond chplan.Expr) levelState {
 // deleted is l after a stage deleted the label.
 func (l levelState) deleted() levelState {
 	l = l.removeWhere(nil)
-	l.inLabels, l.written = false, nil
+	l.inLabels = false
 	return l
 }
 
