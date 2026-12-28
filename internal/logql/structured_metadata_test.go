@@ -346,13 +346,13 @@ func TestStructuredMetadata_UnwrapDurationRowSemanticsCoalesce(t *testing.T) {
 }
 
 // TestStructuredOuterByKeys_FiltersTopLevelAndDetectedLevel pins the
-// outer-by key classifier: top-level columns and the detected_level
-// family are excluded (handled elsewhere); structured/stream keys pass
+// outer-by key classifier: top-level columns and detected_level
+// are excluded (handled elsewhere); structured/stream keys pass
 // through, deduplicated and order-preserved.
 func TestStructuredOuterByKeys_FiltersTopLevelAndDetectedLevel(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelLogs()
-	in := []string{"query_kind", "ServiceName", "level", "detected_level", "query_kind", "region"}
+	in := []string{"query_kind", "ServiceName", "detected_level", "query_kind", "region"}
 	got := structuredOuterByKeys(in, s)
 	want := []string{"query_kind", "region"}
 	if len(got) != len(want) {

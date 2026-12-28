@@ -62,6 +62,13 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// `[start, anchor_ts]` slice. Mirrors reference Loki / Prom, which
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
+	merged := lc.mergesSeries()
+	switch {
+	case e.Grouping != nil && !e.Grouping.Without:
+		innerLc.groupedBy = groupKeys(e.Grouping.Groups, stagesNameLevel(e.Left.Left))
+	case merged:
+		innerLc.groupedBy = lc.OuterByLabels
+	}
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
 		return nil, err
@@ -70,67 +77,48 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// [pipelineRow]. Every label lookup below goes through it.
 	sv := prow.s
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, rows, prow, level)
+	unwrapped, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, rows, prow, level)
 	if err != nil {
 		return nil, err
 	}
+	prow.labels = unwrapped
 
 	value, err := rangeValueExpr(e, s, prow.line, unwrapValue)
 	if err != nil {
 		return nil, err
 	}
 
-	// The parser-merged labels column, when an outer-by key reads the
-	// merged map; see [mergedLabelsColumn]. A nil mergedCol means no
-	// outer-by key does, and those keys resolve on the raw columns. The
-	// unwrap identity reads labelsExpr itself ([unwrapSeriesIdentity]).
-	mergedCol := mergedLabelsColumn(labelsExpr, sv, lc)
-
-	// What the outer-by inflation resolves its keys against. It stays the
-	// raw column unless the merged map was defined as a column, so an
-	// inline `mapConcat(...)` — which carries lambdas CH would reject
-	// nested inside the inflation's own — can never reach the identity.
-	parsedLabels := chplan.Expr(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
-	if mergedCol != nil {
-		parsedLabels = mergedCol
-	}
-
-	// Default identity: the raw ResourceAttributes column, augmented
-	// below with the synthesized `detected_level` label so each distinct
-	// severity becomes its own series. Loki's stream-identity contract
-	// includes detected_level as a structural dimension whenever the
-	// upstream row carries severity metadata; the RangeWindow's GROUP BY
-	// (keyed on the ResourceAttributesColumn alias) then collapses one
-	// row per (stream, detected_level) tuple — matching upstream Loki's
-	// matrix shape (16 of the 19 loki-compat failures came from cerberus
-	// collapsing 4 levels into 1 series here). `| unwrap` replaces both
-	// the identity and the error bypass.
+	// The identity is the label set the pipeline leaves: the labels map its
+	// stages produced, or the raw ResourceAttributes column where none changed
+	// a label. An aggregation that merges the series reads none but those it
+	// groups by, which are added below, so its identity stays the raw column:
+	// the labels a stage added would only multiply the series the window keeps.
+	// It keeps out what the stages deleted, so that two streams that differ in
+	// a deleted label alone share a series.
+	//
+	// The synthesized `detected_level` label is added below, so each distinct
+	// severity becomes its own series: reference Loki carries it as structured
+	// metadata of every record.
 	identityBase := chplan.Expr(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
 	var errorBypassLabels chplan.Expr
-	if e.Left.Unwrap != nil {
-		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, labelsExpr, unwrapHasErrorMarks)
+	// raw is set where the identity is the raw column with what is added below.
+	raw := e.Left.Unwrap == nil && (merged || len(lc.OuterByLabels) == 0 && !hasParserMergedLabels(prow.labels, s))
+	if !raw {
+		identityBase = oneSpelling(prow.labels, e.Left.Left, lc.OuterByLabels)
 	}
-	// `| drop` / `| keep` narrow the series identity before it becomes a
-	// grouping key: the pipeline applied them to the labels map, but the
-	// identity is the raw stream-label column, and two streams that differ
-	// only in a dropped label must not stay separate groups — the caller
-	// would get a split matrix Loki merges (issue #1491).
-	identityBase = narrowIdentityByProjection(identityBase, e.Left.Left)
+	if e.Left.Unwrap != nil {
+		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, identityBase, prow.labels, unwrapHasErrorMarks)
+	}
+	if merged {
+		identityBase = prow.grouped.without(narrowIdentityByProjection(identityBase, e.Left.Left))
+	}
 
-	// The same projection also applies to the synthesized
-	// `detected_level`, which reference Loki carries as ordinary
-	// structured metadata and cerberus splices in below — after the
-	// mapFilter above has already run, so the stage's effect on it
-	// rides on the VALUE instead (issue #1607). A nil result means the
-	// pipeline removes the label on every row and the key is left out
-	// of the identity entirely. The value is a column of the row stage
-	// ([detectedLevelColumn]); several positions below read it at once
-	// (the two arms of the error bypass, one entry per `by (...)` label).
-	//
-	// `level` names the derived level alone: a stage that wrote
-	// `detected_level` gave the row no label `level`.
-	newLevel := prow.level.grouped(level, prow.labels, s)
-	if e.Grouping != nil && slices.Contains(e.Grouping.Groups, levelLabelAlias) || slices.Contains(lc.OuterByLabels, levelLabelAlias) {
+	// The level is a column of the row stage ([projectedLevelColumn]); several
+	// positions below read it at once (the two arms of the error bypass, one
+	// entry per `by (...)` label). A nil one means the pipeline removes the
+	// label on every row and the key is left out of the identity entirely.
+	newLevel := prow.level.value(level, prow.labels, s)
+	if namesDerivedLevel(e, lc) {
 		newLevel = prow.level.derived(level, s)
 	}
 	newLevelValue := projectedLevelColumn(rows, newLevel)
@@ -146,12 +134,26 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// matrix to a single empty-level series (loki-compat
 	// exhaustive/aggregations.yaml#Max avg duration by level without
 	// service_name).
-	groupBy, err := rangeAggregationGroupBy(e, sv, identityBase, newLevelValue)
+	groupBy, err := rangeAggregationGroupBy(e, prow, identityBase, newLevelValue)
 	if err != nil {
 		return nil, err
 	}
 
-	identityExpr := withDetectedLevelAndColumns(sv, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels, prow.stagedRead)
+	outerBy := prow.groupedValues(lc.OuterByLabels, newLevelValue)
+	newLevel = prow.grouped.value(DetectedLevelLabel, newLevelValue())
+	var identityExpr chplan.Expr
+	switch {
+	case raw:
+		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, outerBy)
+	case e.Left.Unwrap == nil && lc.readsOnlyGroups() && hasParserMergedLabels(prow.labels, s):
+		grouped := outerBy
+		if newLevel != nil && slices.Contains(lc.OuterByLabels, DetectedLevelLabel) {
+			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
+		}
+		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, outerBy), grouped)
+	default:
+		identityExpr = labelSetOf(identityBase, newLevel, outerBy)
+	}
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
 		// the per-stream identity with the group-key map so the
@@ -615,7 +617,7 @@ func errorBypassIdentityExpr(s schema.Logs, fullLabels, identity, levelValue chp
 				Fn:   chplan.FnMapContainsKey,
 				Args: []chplan.Expr{fullLabels, &chplan.LitString{V: syntax.ErrorLabel}},
 			},
-			withDetectedLevel(s, fullLabels, levelValue),
+			labelSetOf(fullLabels, levelValue, nil),
 			identity,
 		},
 	}
@@ -902,8 +904,7 @@ func unwrapConversion(u *syntax.UnwrapExpr, source chplan.Expr, define defineFun
 
 // hasParserMergedLabels reports whether labelsExpr is anything other
 // than the raw ResourceAttributes column: a labels map some pipeline
-// stage produced, which [mergedLabelsColumn] hands to the readers of the
-// merged map. In the metric path that map is a column of the row stage
+// stage produced. In the metric path that map is a column of the row stage
 // ([pipelineLabelsAlias], [unwrapLabelsAlias], [unwrapPostLabelsAlias]);
 // any other expression is still a stage's merged map — the parser-stage
 // helpers ([logfmtMergeLabels] / [jsonBareMergeLabels] /
@@ -953,22 +954,29 @@ func hasParserMergedLabels(labelsExpr chplan.Expr, s schema.Logs) bool {
 // label from its LabelsBuilder. The value is a column reference
 // ([projectedLevelColumn]), so every entry that names the family reads
 // the same column.
-func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, s schema.Logs, identityBase chplan.Expr, newLevelValue func() chplan.Expr) (chplan.Expr, error) {
+func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, row pipelineRow, identityBase chplan.Expr, newLevelValue func() chplan.Expr) (chplan.Expr, error) {
 	if e.Grouping == nil {
 		return nil, nil
 	}
 	if e.Grouping.Without {
 		return &chplan.MapWithoutKeys{
-			Map:  withDetectedLevel(s, identityBase, newLevelValue()),
-			Keys: canonicalLevelKeys(e.Grouping.Groups),
+			Map:  labelSetOf(identityBase, newLevelValue(), nil),
+			Keys: excludedKeys(e.Grouping.Groups, stagesNameLevel(e.Left.Left)),
 		}, nil
 	}
 	args := make([]chplan.Expr, 0, len(e.Grouping.Groups)*2)
-	for _, label := range e.Grouping.Groups {
+	keys := groupKeys(e.Grouping.Groups, stagesNameLevel(e.Left.Left))
+	for i, label := range e.Grouping.Groups {
+		value := row.groupedValue(keys[i], newLevelValue)
+		if col, ok := materializedColumnFor(label, row.s); ok && row.labelsAsStored() {
+			// The exporter's materialized column holds the attribute, and
+			// reading it reads no map.
+			value = topLevelColumnRef(col)
+		}
 		args = append(
 			args,
 			&chplan.LitString{V: label},
-			levelAwareRangeGroupKey(label, s, newLevelValue),
+			value,
 		)
 	}
 	return &chplan.FuncCall{Fn: chplan.FnMap, Args: args}, nil
@@ -1028,37 +1036,6 @@ func rangeFuncName(op string) (string, error) {
 	return "", fmt.Errorf("logql: range op %s is not yet supported", op)
 }
 
-// mergedLabelsColumn returns the labels column the pipeline produced —
-// the map its parser stages merged, with any `__error__` marks its
-// filters and its unwrap stamped — when an outer-by key of the range
-// aggregation resolves in that map, or nil when none does or the pipeline
-// left the raw ResourceAttributes column, and every such key resolves on
-// the raw columns.
-//
-// The row stage defines every labels map a pipeline stage produces as a
-// column of its own ([rowLayers]), so labelsExpr is already a plain
-// column reference. That matters here because ClickHouse rejects a
-// `mapFilter((k, v) -> NOT (k IN [...]), mapConcat(RA, mapApply(...)))`
-// composition with `Recursive lambda ... (UNSUPPORTED_METHOD)`: the
-// inner `mapApply` lambda references the outer ResourceAttributes
-// column, and CH disallows a lambda-inside-lambda-source when the inner
-// lambda escapes its scope. Reading a column leaves every downstream
-// wrap applying its own lambda to a plain column reference.
-//
-// An enclosing `by (...)` that names a parser-extracted label needs the
-// map to resolve that key at all — neither raw column carries it — and
-// without it `sum by (category) (count_over_time({...} | json [5m]))`
-// collapses every row into a single `{category:""}` series (issue #1652,
-// whose `| unpack` report is one instance of the class). The `| unwrap`
-// identity strips its target from labelsExpr itself, whatever this
-// returns ([unwrapSeriesIdentity]).
-func mergedLabelsColumn(labelsExpr chplan.Expr, s schema.Logs, lc lowerCtx) chplan.Expr {
-	if len(structuredOuterByKeys(lc.OuterByLabels, s)) == 0 || !hasParserMergedLabels(labelsExpr, s) {
-		return nil
-	}
-	return labelsExpr
-}
-
 // unwrapSeriesIdentity derives the `| unwrap` shape's series identity
 // and its error-bypass labels map.
 //
@@ -1074,16 +1051,16 @@ func mergedLabelsColumn(labelsExpr chplan.Expr, s schema.Logs, lc lowerCtx) chpl
 //
 // labelsExpr is the row stage's labels column once the unwrap stage has
 // stamped its marks ([applyUnwrapRowSemantics]); a column, so the strip's
-// `mapFilter` reads a plain column reference (see [mergedLabelsColumn]).
+// `mapFilter` reads a plain column reference.
 // When marks were stamped it is also the error bypass: an error sample
 // keeps its full label set.
 func unwrapSeriesIdentity(
 	e *syntax.RangeAggregationExpr,
-	labelsExpr chplan.Expr,
+	identityBase, labelsExpr chplan.Expr,
 	unwrapHasErrorMarks bool,
 ) (identity, errorBypass chplan.Expr) {
 	if unwrapHasErrorMarks {
 		errorBypass = labelsExpr
 	}
-	return &chplan.MapWithoutKeys{Map: labelsExpr, Keys: []string{e.Left.Unwrap.Identifier}}, errorBypass
+	return &chplan.MapWithoutKeys{Map: identityBase, Keys: []string{e.Left.Unwrap.Identifier}}, errorBypass
 }

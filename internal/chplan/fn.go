@@ -446,6 +446,9 @@ const (
 	// xxHash64(x) — the 64-bit xxHash of x's byte representation, as UInt64.
 	FnXxHash64 Fn = "xxHash64"
 
+	// sipHash128(x) — the 128-bit SipHash of x, as FixedString(16).
+	FnSipHash128 Fn = "sipHash128"
+
 	// Control-flow and null-handling functions.
 	// greatest(x, y, ...) — the maximum of its arguments; NULL propagates only per
 	// CH's usual comparison rules, not specially.

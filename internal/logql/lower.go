@@ -69,6 +69,15 @@ type lowerCtx struct {
 	// label→column resolution.
 	OuterByLabels []string
 
+	// enclosing is the vector aggregation whose operand is the range
+	// aggregation being lowered, also through a binary operation with a number,
+	// or nil.
+	enclosing *syntax.VectorAggregationExpr
+
+	// groupedBy is the labels the samples of the range aggregation being
+	// lowered are grouped by as they are extracted ([groupedLabels]).
+	groupedBy []string
+
 	// TextIndexLineFilter is the resolved chopt text_index_line_filter
 	// verdict (cerberus issue #2773), threaded from [LowerOpts] down to
 	// [lineFilterPart] — the only reader. true opts an eligible LogQL line
@@ -207,14 +216,23 @@ func (f filterRow) definer() defineFunc {
 	return f.rows.scope()
 }
 
-// withOuterByLabels returns a copy of c with OuterByLabels set to
-// labels. Used by [lowerVectorAggregation] before recursing into the
-// inner range aggregation so the inner identity can surface any
-// top-level OTel-CH columns the outer by-clause references.
-func (c lowerCtx) withOuterByLabels(labels []string) lowerCtx {
-	out := c
-	out.OuterByLabels = labels
-	return out
+// withOuterGrouping returns a copy of c for the operand of e, with
+// OuterByLabels set to the keys its by-clause reads, if it has one
+// ([groupKeys]). Used before recursing into the inner range aggregation so the
+// inner identity holds what e reads of it.
+func (c lowerCtx) withOuterGrouping(e *syntax.VectorAggregationExpr) lowerCtx {
+	c.enclosing = e
+	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
+		c.OuterByLabels = groupKeys(e.Grouping.Groups, holdsLevelLabel(e.Left))
+	}
+	return c
+}
+
+// withoutEnclosing returns a copy of c for an operand all of whose labels are
+// read.
+func (c lowerCtx) withoutEnclosing() lowerCtx {
+	c.enclosing = nil
+	return c
 }
 
 // hasTimeWindow reports whether the context carries a non-degenerate

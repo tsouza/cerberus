@@ -215,7 +215,7 @@ func TestRangeAggregationGroupBy_CapHintMutantKilled(t *testing.T) {
 			return capmutant.Eval(t, []int{groups, 2}, ops)
 		},
 		Observe: func(t *testing.T) (int, int) {
-			got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+			got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 				func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 			if err != nil {
 				t.Fatalf("rangeAggregationGroupBy: %v", err)

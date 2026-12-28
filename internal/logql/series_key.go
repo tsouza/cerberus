@@ -1,0 +1,351 @@
+package logql
+
+import (
+	"slices"
+
+	"github.com/prometheus/prometheus/model/labels"
+
+	"github.com/tsouza/cerberus/internal/chplan"
+	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
+)
+
+// The series of a range aggregation are the label sets the pipeline leaves, as
+// the reference's sample extractor keys them. The window holds state for each,
+// so what reads the range aggregation decides what the key holds:
+//
+//   - a vector aggregation that merges its series ([lowerCtx.mergesSeries])
+//     needs the labels it groups by alone;
+//   - one that needs its series apart but answers only its groups
+//     ([lowerCtx.readsOnlyGroups]) needs those labels and something as distinct
+//     as the label set, which is its hash ([hashedIdentity]);
+//   - any other reader answers the series, with every label.
+
+// mergesSeries reports whether the vector aggregation around the range
+// aggregation being lowered answers the same whether that keeps two series of
+// one group apart or merges them: a `sum` of a function that adds up over its
+// samples, grouped by names or not at all. These are the aggregations whose
+// grouping the reference pushes into the sample extractor
+// (pkg/logql/syntax/ast.go::canInjectVectorGrouping).
+func (c lowerCtx) mergesSeries() bool {
+	if c.enclosing == nil || c.enclosing.Operation != syntax.OpTypeSum || excludesLabels(c.enclosing.Grouping) {
+		return false
+	}
+	inner, ok := c.enclosing.Left.(*syntax.RangeAggregationExpr)
+	if !ok {
+		return false
+	}
+	switch inner.Operation {
+	case syntax.OpRangeTypeBytes, syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeSum, syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
+		return true
+	}
+	return false
+}
+
+// readsOnlyGroups reports whether the vector aggregation around the range
+// aggregation being lowered keeps its series apart and answers one sample per
+// group of them, labelled with the `by (...)` labels alone.
+func (c lowerCtx) readsOnlyGroups() bool {
+	if c.enclosing == nil || c.mergesSeries() || excludesLabels(c.enclosing.Grouping) {
+		return false
+	}
+	return !keepsSeries(c.enclosing.Operation)
+}
+
+// keepsSeries reports whether the vector aggregation op answers series of its
+// operand, with all their labels.
+func keepsSeries(op string) bool {
+	switch op {
+	case syntax.OpTypeTopK, syntax.OpTypeBottomK, syntax.OpTypeApproxTopK, syntax.OpTypeSort, syntax.OpTypeSortDesc:
+		return true
+	}
+	return false
+}
+
+func excludesLabels(g *syntax.Grouping) bool { return g != nil && g.Without }
+
+// seriesHashKey is the entry of a [hashedIdentity] that holds the hash. No
+// label has an empty name.
+const seriesHashKey = ""
+
+// hashedIdentity is a series identity that holds the hash of labels, a labels
+// map, and grouped, the names and values of the labels its reader groups by.
+// The hash is of the map in key order, as text, which quotes names and values.
+func hashedIdentity(labels chplan.Expr, grouped []chplan.Expr) chplan.Expr {
+	hash := fnCall(chplan.FnToString, fnCall(chplan.FnSipHash128, fnCall(chplan.FnToString, canonicalIdentityExpr(labels))))
+	return fnCall(chplan.FnMap, append([]chplan.Expr{&chplan.LitString{V: seriesHashKey}, hash}, grouped...)...)
+}
+
+// groupedLabels follows the labels that samples are grouped by as the sample
+// extractor makes them. The reference leaves such a label out of a sample whose
+// record a stage deleted it from, also where a later stage wrote it again
+// (pkg/logql/log/labels.go::LabelsBuilder.withResult). A nil *groupedLabels
+// follows none.
+type groupedLabels struct{ labels []groupedLabel }
+
+type groupedLabel struct {
+	name string
+	// deleted is the predicate that a stage deleted the label, or nil.
+	deleted chplan.Expr
+	// rewritten is set once a stage after that can have written it.
+	rewritten bool
+}
+
+func newGroupedLabels(names []string) *groupedLabels {
+	if len(names) == 0 {
+		return nil
+	}
+	g := &groupedLabels{labels: make([]groupedLabel, len(names))}
+	for i, name := range names {
+		g.labels[i].name = name
+	}
+	return g
+}
+
+// write notes a stage that can have written name, or any label when name is
+// empty.
+func (g *groupedLabels) write(name string) {
+	if g == nil {
+		return
+	}
+	for i := range g.labels {
+		l := &g.labels[i]
+		if l.deleted != nil && (name == "" || l.name == name) {
+			l.rewritten = true
+		}
+	}
+}
+
+// delete notes a stage that deleted each label on the rows of where, given its
+// name; a nil predicate is no row.
+func (g *groupedLabels) delete(where func(name string) chplan.Expr) {
+	if g == nil {
+		return
+	}
+	for i := range g.labels {
+		if cond := where(g.labels[i].name); cond != nil {
+			g.labels[i].deleted = orExpr(g.labels[i].deleted, chplan.CloneExpr(cond))
+		}
+	}
+}
+
+// value is value, what the pipeline leaves of name, on the rows whose sample
+// is grouped by it. A nil value, of a label no row has, stays nil.
+func (g *groupedLabels) value(name string, value chplan.Expr) chplan.Expr {
+	if g == nil || value == nil {
+		return value
+	}
+	i := slices.IndexFunc(g.labels, func(l groupedLabel) bool { return l.name == name })
+	if i < 0 || !g.labels[i].rewritten {
+		return value
+	}
+	return foldConditions(fnCall(chplan.FnIf, g.labels[i].deleted, &chplan.LitString{V: ""}, value))
+}
+
+// without is identity less the labels a stage deleted and a later one can have
+// written, whose [groupedLabels.value] is added to it.
+func (g *groupedLabels) without(identity chplan.Expr) chplan.Expr {
+	if g == nil {
+		return identity
+	}
+	var keys []string
+	for _, l := range g.labels {
+		if l.rewritten {
+			keys = append(keys, labelSpellings(l.name)...)
+		}
+	}
+	if keys == nil {
+		return identity
+	}
+	return &chplan.MapWithoutKeys{Map: identity, Keys: keys}
+}
+
+// oneSpelling is labelsMap, the labels sel leaves, holding once each label that a
+// `| label_format` of sel wrote or that is of grouped, whose values are added to
+// it. The record can store such a label under a dotted key
+// ([labelSpellings]), which is the same label under another spelling.
+func oneSpelling(labelsMap chplan.Expr, sel syntax.LogSelectorExpr, grouped []string) chplan.Expr {
+	var second chplan.Expr
+	for _, name := range grouped {
+		if dotted := labelSpellings(name)[1:]; len(dotted) > 0 {
+			second = orExpr(second, keyIn(dotted))
+		}
+	}
+	if pipe, ok := sel.(*syntax.PipelineExpr); ok {
+		for _, stage := range pipe.MultiStages {
+			format, ok := stage.(*syntax.LabelFmtExpr)
+			if !ok {
+				continue
+			}
+			for _, f := range format.Formats {
+				if dotted := labelSpellings(f.Name)[1:]; len(dotted) > 0 {
+					// The stage writes the label on some rows, or on all.
+					written := fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(labelsMap), &chplan.LitString{V: f.Name})
+					second = orExpr(second, andExpr(keyIn(dotted), written))
+				}
+			}
+		}
+	}
+	if second == nil {
+		return labelsMap
+	}
+	return mapWithout(labelsMap, second)
+}
+
+// labelsAsStored reports whether no stage changed a label of the record. The
+// labels map can still hold an error a filter or an unwrap marked.
+func (r pipelineRow) labelsAsStored() bool { return !r.parsed && !r.reads.changed }
+
+// groupedValue is what a sample of row is grouped by under name, a key of
+// [groupKeys], where newLevelValue is the `detected_level` the pipeline leaves.
+func (r pipelineRow) groupedValue(name string, newLevelValue func() chplan.Expr) chplan.Expr {
+	var value chplan.Expr
+	if isDetectedLevelLabel(name) {
+		if value = newLevelValue(); value == nil {
+			return &chplan.LitString{V: ""}
+		}
+	} else if col, ok := topLevelLogColumnFor(name, r.s); ok {
+		value = topLevelColumnRef(col)
+	} else if r.labelsAsStored() && !isErrorLabel(name) {
+		value = structuredOrStreamLookup(r.s, name)
+	} else if got, ok := r.stagedRead(name); ok {
+		value = foldConditions(got.value)
+	} else {
+		value = structuredOrStreamLookupOnMap(r.s, r.labels, name)
+	}
+	return r.grouped.value(name, value)
+}
+
+// groupedValues is the names and the values, as strings, of the labels an
+// enclosing `by (...)` reads of row under keys, for a map, each key once.
+// `detected_level`, which every identity holds, is not among them.
+func (r pipelineRow) groupedValues(keys []string, newLevelValue func() chplan.Expr) []chplan.Expr {
+	var out []chplan.Expr
+	for _, col := range topLevelColumnsReferencedBy(keys, r.s) {
+		out = append(out, &chplan.LitString{V: col}, fnCall(chplan.FnToString, r.groupedValue(col, newLevelValue)))
+	}
+	for _, key := range structuredOuterByKeys(keys, r.s) {
+		out = append(out, &chplan.LitString{V: key}, r.groupedValue(key, newLevelValue))
+	}
+	return out
+}
+
+// deletedByDrop is the predicate that a `| drop` with entries deletes the label
+// name from row, or nil when it names it nowhere.
+func deletedByDrop(entries []syntax.NamedLabelMatcher, row pipelineRow, lc lowerCtx, name string) chplan.Expr {
+	var deleted chplan.Expr
+	for _, e := range entries {
+		switch {
+		case e.Matcher == nil && e.Name == name:
+			deleted = orExpr(deleted, labelPresenceOf(row, lc, name))
+		case e.Matcher != nil && e.Matcher.Name == name:
+			deleted = orExpr(deleted, labelMatches(row, lc, e.Matcher))
+		}
+	}
+	return deleted
+}
+
+// deletedByKeep is [deletedByDrop] of a `| keep`.
+func deletedByKeep(entries []syntax.NamedLabelMatcher, row pipelineRow, lc lowerCtx, name string) chplan.Expr {
+	kept, unconditional := keepPredicateForKey(entries, name, func(m *labels.Matcher) chplan.Expr { return labelMatches(row, lc, m) })
+	if unconditional {
+		return nil
+	}
+	present := labelPresenceOf(row, lc, name)
+	if kept == nil {
+		return present
+	}
+	return andExpr(present, notExpr(kept))
+}
+
+// groupKeys is the labels that what is grouped holds groups under. `level` names
+// the derived level, unless holdsLevel: a label of that name is there
+// ([holdsLevelLabel], [stagesNameLevel]).
+func groupKeys(groups []string, holdsLevel bool) []string {
+	if holdsLevel || !slices.Contains(groups, levelLabelAlias) {
+		return groups
+	}
+	out := slices.Clone(groups)
+	for i, g := range out {
+		if g == levelLabelAlias {
+			out[i] = DetectedLevelLabel
+		}
+	}
+	return out
+}
+
+// excludedKeys is every key a series can hold a label of groups, a
+// `without (...)`, under, where holdsLevel is that of [groupKeys].
+func excludedKeys(groups []string, holdsLevel bool) []string {
+	var out []string
+	for i, key := range groupKeys(groups, holdsLevel) {
+		out = append(out, labelSpellings(key)...)
+		if key != groups[i] {
+			out = append(out, groups[i])
+		}
+	}
+	return out
+}
+
+// holdsLevelLabel reports whether a series of e can have the label `level` from
+// a stage or an aggregation that names it. What a record holds under that name
+// is a source of the derived level ([detectedLevelSourceExpr]) and is grouped
+// as that.
+func holdsLevelLabel(e syntax.Expr) bool {
+	switch e := e.(type) {
+	case *syntax.RangeAggregationExpr:
+		if g := e.Grouping; g != nil && !g.Without {
+			return slices.Contains(g.Groups, levelLabelAlias)
+		}
+		return e.Left != nil && stagesNameLevel(e.Left.Left)
+	case *syntax.VectorAggregationExpr:
+		if g := e.Grouping; !keepsSeries(e.Operation) && !excludesLabels(g) {
+			return g != nil && slices.Contains(g.Groups, levelLabelAlias)
+		}
+		return holdsLevelLabel(e.Left)
+	case *syntax.BinOpExpr:
+		if _, literal := e.SampleExpr.(*syntax.LiteralExpr); literal {
+			return holdsLevelLabel(e.RHS)
+		}
+		return holdsLevelLabel(e.SampleExpr)
+	case *syntax.LabelReplaceExpr:
+		return e.Dst == levelLabelAlias || holdsLevelLabel(e.Left)
+	}
+	return false
+}
+
+// namesDerivedLevel reports whether e or the vector aggregation around it groups
+// by `level` where that names the derived level alone: a stage that wrote
+// `detected_level` gave the row no label `level`.
+func namesDerivedLevel(e *syntax.RangeAggregationExpr, lc lowerCtx) bool {
+	names := func(g *syntax.Grouping) bool {
+		return g != nil && !g.Without && slices.Contains(g.Groups, levelLabelAlias)
+	}
+	return (names(e.Grouping) || lc.enclosing != nil && names(lc.enclosing.Grouping)) && !stagesNameLevel(e.Left.Left)
+}
+
+// stagesNameLevel reports whether a stage of sel deletes, keeps or writes the
+// label `level` by name.
+func stagesNameLevel(sel syntax.LogSelectorExpr) bool {
+	pipe, ok := sel.(*syntax.PipelineExpr)
+	if !ok {
+		return false
+	}
+	named := func(entries []syntax.NamedLabelMatcher) bool {
+		return slices.ContainsFunc(entries, func(e syntax.NamedLabelMatcher) bool {
+			return e.Name == levelLabelAlias || e.Matcher != nil && e.Matcher.Name == levelLabelAlias
+		})
+	}
+	return slices.ContainsFunc(pipe.MultiStages, func(stage syntax.StageExpr) bool {
+		switch st := stage.(type) {
+		case *syntax.DropLabelsExpr:
+			return named(st.Matchers())
+		case *syntax.KeepLabelsExpr:
+			return named(st.Matchers())
+		case *syntax.LabelFmtExpr:
+			return slices.ContainsFunc(st.Formats, func(f syntax.LabelFmt) bool {
+				return f.Name == levelLabelAlias || f.Rename && f.Value == levelLabelAlias
+			})
+		}
+		return false
+	})
+}

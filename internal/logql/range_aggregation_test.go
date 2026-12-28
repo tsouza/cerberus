@@ -227,7 +227,7 @@ func TestLowerRangeAggregationMatrixShapeUnwrap(t *testing.T) {
 //
 // The fix strips the unwrap target via `MapWithoutKeys{...,
 // [unwrapIdent]}` against the parser-merged labels, which the row stage
-// defines as a column of its own (see [mergedLabelsColumn]). CH's
+// defines as a column of its own (see [rowLayers]). CH's
 // "Recursive lambda (UNSUPPORTED_METHOD)" error fires when the strip's
 // `mapFilter` source is itself a `mapApply`-bearing expression (e.g.
 // `logfmtMergeLabels`), so reading a column there is load-bearing — pin
@@ -533,12 +533,7 @@ func TestLowerRangeAggregationExtendsMatcherWindowByIntervalPlusOffset(t *testin
 // The fixture is `sum by (category) (count_over_time({app="api"}[5m]))`:
 // NO parser stage and NO unwrap, so the labels map is the bare
 // `ColumnRef(ResourceAttributes)`; the outer `by (category)` names a
-// non-top-level label, which carries execution past the first guard of
-// [mergedLabelsColumn] to the second. The guard mutants themselves die
-// in the direct [mergedLabelsColumn] tests
-// (parser_merge_materialise_mutation_test.go): on this fixture the
-// merged map and the raw column are the same column, so the emitted SQL
-// cannot tell them apart.
+// non-top-level label, which [pipelineRow.groupedValue] resolves.
 func TestLowerRangeAggregationOuterByWithoutParserReadsRawColumn(t *testing.T) {
 	t.Parallel()
 
@@ -712,7 +707,7 @@ func TestLowerRangeAggregationUnwrapPostFilterPreservesStreamSelector(t *testing
 //	for _, label := range e.Grouping.Groups {
 //	    args = append(args,
 //	        &chplan.LitString{V: label},
-//	        levelAwareRangeGroupKey(label, s, newLevelValue),
+//	        value,
 //	    )
 //	}
 //
@@ -758,7 +753,7 @@ func TestRangeAggregationGroupByEmitsLabelKeyAndValuePairs(t *testing.T) {
 		t.Fatalf("fixture invalid: Grouping=%v Groups=%v", ra.Grouping, ra.Grouping)
 	}
 
-	got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 		func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
@@ -793,7 +788,7 @@ func assertRangeGroupByMapShape(t *testing.T, got chplan.Expr, ra *syntax.RangeA
 
 	// Every odd-indexed arg MUST be the label literal at its index/2
 	// position; every even-indexed arg MUST be the value expression
-	// (non-LitString, since [levelAwareRangeGroupKey] returns a
+	// (non-LitString, since [pipelineRow.groupedValue] returns a
 	// MapAccess / multiIf wrap, never a bare literal).
 	for i, label := range ra.Grouping.Groups {
 		keyIdx := i * 2
@@ -850,7 +845,7 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		Map:  &chplan.ColumnRef{Name: unwrapLabelsAlias},
 		Keys: []string{"latency"},
 	}
-	got, err := rangeAggregationGroupBy(ra, s, identityBase,
+	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), identityBase,
 		func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
@@ -864,15 +859,11 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		t.Errorf("MapWithoutKeys.Keys = %v, want [pod]", mwk.Keys)
 	}
 
-	// The stripped map MUST be the detected_level-wrapped identityBase
-	// (a mapConcat FuncCall whose first arg is identityBase), so the
-	// parser-extracted labels survive into the series identity and an
-	// enclosing `by (level)` still resolves the severity dimension.
-	wrap, ok := mwk.Map.(*chplan.FuncCall)
-	if !ok || wrap.Fn != chplan.FnMapMerge {
-		t.Fatalf("MapWithoutKeys.Map = %T (%v), want mapConcat FuncCall wrapping identityBase", mwk.Map, mwk.Map)
-	}
-	if len(wrap.Args) == 0 || !wrap.Args[0].Equal(identityBase) {
-		t.Errorf("mapConcat first arg != identityBase — `without` is not stripping from the full series identity")
+	// The stripped map MUST be the label set of identityBase with the level
+	// ([labelSetOf]), so the parser-extracted labels survive into the series
+	// identity and an enclosing `by (level)` still resolves the severity
+	// dimension.
+	if want := labelSetOf(identityBase, levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)), nil); !mwk.Map.Equal(want) {
+		t.Errorf("MapWithoutKeys.Map = %v, want the label set of identityBase", mwk.Map)
 	}
 }

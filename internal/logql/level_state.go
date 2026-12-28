@@ -33,8 +33,6 @@ type levelState struct {
 	// inLabels is set when the labels map can hold the label on a row
 	// without the derived level: a stage wrote it there.
 	inLabels bool
-	// deletes is set once a stage deleted the label, on some rows or on all.
-	deletes bool
 	// extracted is set once a parser wrote it there.
 	extracted bool
 	// mention is a predicate, read before that parser runs, that holds on
@@ -50,6 +48,28 @@ type levelState struct {
 // asDerived reports whether every row still has its derived level.
 func (l levelState) asDerived() bool {
 	return !l.removed && l.survives == nil
+}
+
+// value is the label's value once the pipeline ran, empty where a row does not
+// have it, or nil when no row has: level, the derived level, where no stage
+// changed it.
+func (l levelState) value(level, labelsMap chplan.Expr, s schema.Logs) chplan.Expr {
+	switch {
+	case l.asDerived():
+		return level
+	case l.removed && !l.inLabels:
+		return nil
+	}
+	derived := firstHeld(append(streamLevels(s), chplan.CloneExpr(level)))
+	if l.removed || !l.inLabels {
+		return l.lookup(derived, labelsMap)
+	}
+	// ClickHouse evaluates the arms of an `if` lazily, and then computes what
+	// the level is derived from again for each level it compares. The elements
+	// of an array are evaluated once.
+	return fnCall(chplan.FnArrayElement,
+		fnCall(chplan.FnArray, l.held(labelsMap).value, derived),
+		fnCall(chplan.FnIf, l.left(), &chplan.LitInt{V: 2}, &chplan.LitInt{V: 1}))
 }
 
 // left is the predicate that a row still has its derived level.
@@ -83,27 +103,6 @@ func (l levelState) derived(level chplan.Expr, s schema.Logs) chplan.Expr {
 		return level
 	}
 	return fnCall(chplan.FnIf, l.left(), firstHeld(append(streamLevels(s), chplan.CloneExpr(level))), &chplan.LitString{V: ""})
-}
-
-// grouped is the label's value a sample is grouped by, or nil when no row has
-// it, where level is the derived level. The reference leaves a label out of a
-// sample whose record a stage deleted it from, also where a later one wrote it
-// (pkg/logql/log/labels.go::LabelsBuilder.withResult), so what such a stage
-// wrote does not show.
-func (l levelState) grouped(level, labelsMap chplan.Expr, s schema.Logs) chplan.Expr {
-	if l.asDerived() || l.deletes || !l.inLabels {
-		return l.derived(level, s)
-	}
-	derived := firstHeld(append(streamLevels(s), chplan.CloneExpr(level)))
-	if l.removed {
-		return l.lookup(derived, labelsMap)
-	}
-	// ClickHouse evaluates the arms of an `if` lazily, and then computes what
-	// the level is derived from again for each level it compares. The elements
-	// of an array are evaluated once.
-	return fnCall(chplan.FnArrayElement,
-		fnCall(chplan.FnArray, l.held(labelsMap).value, derived),
-		fnCall(chplan.FnIf, l.left(), &chplan.LitInt{V: 2}, &chplan.LitInt{V: 1}))
 }
 
 // held is what labelsMap, the labels map, holds under the label: the label
@@ -213,7 +212,7 @@ func (l levelState) removeWhere(cond chplan.Expr) levelState {
 // deleted is l after a stage deleted the label.
 func (l levelState) deleted() levelState {
 	l = l.removeWhere(nil)
-	l.inLabels, l.deletes = false, true
+	l.inLabels = false
 	return l
 }
 
@@ -245,7 +244,6 @@ func (l levelState) drop(entries []syntax.NamedLabelMatcher, labelsMap chplan.Ex
 		case e.Matcher == nil && e.Name == DetectedLevelLabel:
 			l = l.deleted()
 		case e.Matcher != nil && e.Matcher.Name == DetectedLevelLabel:
-			l.deletes = true
 			l = l.removeWhere(matches(e.Matcher)).heldWhere(labelsMap, func(value chplan.Expr) chplan.Expr {
 				return notExpr(matcherOn(value, e.Matcher))
 			})
@@ -266,7 +264,6 @@ func (l levelState) keep(entries []syntax.NamedLabelMatcher, labelsMap chplan.Ex
 	case !l.removed:
 		l.survives = andExpr(l.survives, kept)
 	}
-	l.deletes = true
 	return l.heldWhere(labelsMap, func(value chplan.Expr) chplan.Expr {
 		kept, _ := keepPredicateForKey(entries, DetectedLevelLabel, func(m *labels.Matcher) chplan.Expr {
 			return matcherOn(chplan.CloneExpr(value), m)

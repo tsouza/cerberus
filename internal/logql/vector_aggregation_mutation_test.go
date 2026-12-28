@@ -31,10 +31,10 @@ import (
 // The empty-`Grouping.Groups` CONDITIONALS_BOUNDARY mutants on the
 // outer-by threading guard were ADJUDICATED EQUIVALENT HERE AND THAT WAS
 // WRONG. The old argument was that the only distinguishing input is
-// `by ()` and that `withOuterByLabels([]) ≡ withOuterByLabels(nil)`. Both
+// `by ()` and that `withOuterGrouping([]) ≡ withOuterGrouping(nil)`. Both
 // halves fail. The parser materialises a non-nil EMPTY Grouping for a
 // plainly ungrouped `sum(v)` / `topk(K, v)`, so the distinguishing input
-// needs no `by ()` at all; and `withOuterByLabels` is an OVERWRITE, so
+// needs no `by ()` at all; and `withOuterGrouping` is an OVERWRITE, so
 // when `lc.OuterByLabels` is already non-empty — which is exactly what an
 // enclosing by-grouped aggregation makes it — threading an empty slice
 // ERASES the outer labels rather than reproducing them.
@@ -47,30 +47,29 @@ import (
 // whether the synthesised augmented-identity map carries `target` as a
 // surfaced key. A top-level outer-by column (e.g. ServiceName) is
 // surfaced into that map ONLY when sortableShapedInner threads it down
-// via withOuterByLabels — which is exactly the behaviour the outer-by
+// via withOuterGrouping — which is exactly the behaviour the outer-by
 // threading guard
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
 // controls.
 //
-// The identity projection shape is
-//
-//	mapConcat(<base>, mapFilter((k,v)->v!='', map('detected_level', ..., '<col>', toString(<col>))))
-//
-// so we descend mapConcat.Args[1] → mapFilter.Args[1] → map and scan the
-// even (key) positions for `target`.
+// The labels are added to the base map by a mapConcat of a mapFilter of the
+// synthesized map, or by a mapUpdate, over either of which the identity can have
+// a mapFilter of its own; the even positions of the synthesized map are its keys.
 func surfacedIdentityHasKey(t *testing.T, identityExpr chplan.Expr, target string) bool {
 	t.Helper()
-	mc, ok := identityExpr.(*chplan.FuncCall)
-	if !ok || mc.Fn != chplan.FnMapMerge || len(mc.Args) < 2 {
-		t.Fatalf("identity expr = %T (%q), want *chplan.FuncCall(mapConcat) with >=2 args", identityExpr, funcName(identityExpr))
+	unfiltered := func(e chplan.Expr) chplan.Expr {
+		if f, ok := e.(*chplan.FuncCall); ok && f.Fn == chplan.FnMapFilter {
+			return f.Args[1]
+		}
+		return e
 	}
-	mf, ok := mc.Args[1].(*chplan.FuncCall)
-	if !ok || mf.Fn != chplan.FnMapFilter || len(mf.Args) < 2 {
-		t.Fatalf("mapConcat.Args[1] = %T (%q), want *chplan.FuncCall(mapFilter)", mc.Args[1], funcName(mc.Args[1]))
+	added, ok := unfiltered(identityExpr).(*chplan.FuncCall)
+	if !ok || added.Fn != chplan.FnMapMerge && added.Fn != chplan.FnMapUpdate || len(added.Args) < 2 {
+		t.Fatalf("identity expr = %T (%q), want the labels added to a base map", identityExpr, funcName(identityExpr))
 	}
-	sm, ok := mf.Args[1].(*chplan.FuncCall)
+	sm, ok := unfiltered(added.Args[1]).(*chplan.FuncCall)
 	if !ok || sm.Fn != chplan.FnMap {
-		t.Fatalf("mapFilter.Args[1] = %T (%q), want *chplan.FuncCall(map)", mf.Args[1], funcName(mf.Args[1]))
+		t.Fatalf("added labels = %T (%q), want *chplan.FuncCall(map)", added.Args[1], funcName(added.Args[1]))
 	}
 	for i := 0; i+1 < len(sm.Args); i += 2 {
 		if k, ok := sm.Args[i].(*chplan.LitString); ok && k.V == target {
@@ -118,8 +117,8 @@ func lowerTopKIdentityExpr(t *testing.T, query string, s schema.Logs) chplan.Exp
 
 // TestSortableShapedInnerThreadsOuterByColumn kills the mutants on the
 // outer-by threading guard
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`,
-// which guards `innerLc = lc.withOuterByLabels(e.Grouping.Groups)`,
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`,
+// which guards `c.OuterByLabels = groupKeys(…)`,
 // in sortableShapedInner (the shared topk/sort front half). For
 // `topk(K, rate(...)) by (ServiceName)` all three sub-conditions are
 // true, so the outer-by label `ServiceName` (a top-level OTel-CH column)
@@ -145,13 +144,13 @@ func TestSortableShapedInnerThreadsOuterByColumn(t *testing.T) {
 
 	identity := requireCanonicalIdentity(t, lowerTopKIdentityExpr(t, query, s))
 	if !surfacedIdentityHasKey(t, identity, s.ServiceNameColumn) {
-		t.Fatalf("topk by (ServiceName): inner identity map is missing the surfaced %q key — outer-by threading guard leaked: a NEGATION mutant skipped withOuterByLabels", s.ServiceNameColumn)
+		t.Fatalf("topk by (ServiceName): inner identity map is missing the surfaced %q key — outer-by threading guard leaked: a NEGATION mutant skipped withOuterGrouping", s.ServiceNameColumn)
 	}
 }
 
 // TestSortableShapedInnerSkipsThreadingForWithout kills the
 // INVERT_LOGICAL mutants on
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`.
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`.
 //
 // For `topk(K, rate(...)) without (ServiceName)` the `without` clause
 // makes !e.Grouping.Without false, so the ORIGINAL guard is false and
@@ -159,11 +158,11 @@ func TestSortableShapedInnerThreadsOuterByColumn(t *testing.T) {
 //
 // Mutants this pins:
 //   - INVERT_LOGICAL on the first `&&` (→ `||`): Grouping != nil is true,
-//     so `nil!=… || …` short-circuits true ⇒ withOuterByLabels(Groups)
+//     so `nil!=… || …` short-circuits true ⇒ withOuterGrouping(Groups)
 //     runs ⇒ ServiceName surfaced. Assertion (absent) fails.
 //   - INVERT_LOGICAL on the second `&&` (→ `||`): becomes
 //     `Grouping!=nil && (!Without || len>0)` = `true && (false || true)`
-//     = true ⇒ withOuterByLabels runs ⇒ ServiceName surfaced. Assertion
+//     = true ⇒ withOuterGrouping runs ⇒ ServiceName surfaced. Assertion
 //     (absent) fails.
 func TestSortableShapedInnerSkipsThreadingForWithout(t *testing.T) {
 	t.Parallel()
@@ -270,7 +269,7 @@ func lowerNestedIdentity(t *testing.T, query string, s schema.Logs) chplan.Expr 
 
 // TestUngroupedInnerAggregationKeepsOuterByLabels kills the
 // CONDITIONALS_BOUNDARY mutant on the outer-by threading guard
-// vector_aggregation.go:lowerVectorAggregation:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
 // (`> 0` -> `>= 0`).
 //
 // The distinguishing input is an UNGROUPED inner vector aggregation
@@ -286,7 +285,7 @@ func lowerNestedIdentity(t *testing.T, query string, s schema.Logs) chplan.Expr 
 //   - ORIGINAL: guard false => innerLc = lc, the outer `[ServiceName]`
 //     is preserved and the innermost range aggregation surfaces
 //     `ServiceName` into its identity map.
-//   - MUTANT `>= 0`: guard true => innerLc = lc.withOuterByLabels(nil),
+//   - MUTANT `>= 0`: guard true => OuterByLabels = nil,
 //     OVERWRITING the outer labels with the inner aggregation's empty
 //     ones. `ServiceName` is no longer surfaced and the assertion fails.
 func TestUngroupedInnerAggregationKeepsOuterByLabels(t *testing.T) {
@@ -304,7 +303,7 @@ func TestUngroupedInnerAggregationKeepsOuterByLabels(t *testing.T) {
 // TestUngroupedInnerTopKKeepsOuterByLabels kills the
 // CONDITIONALS_BOUNDARY mutant on the same guard in the topk/sort front
 // half,
-// vector_aggregation.go:sortableShapedInner:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
+// lower.go:withOuterGrouping:`e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0`
 // (`> 0` -> `>= 0`).
 //
 // Same shape as [TestUngroupedInnerAggregationKeepsOuterByLabels], with

@@ -174,11 +174,11 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		return nil, err
 	}
 
-	left, err := lower(b.SampleExpr, s, lc)
+	left, err := lower(b.SampleExpr, s, lc.withoutEnclosing())
 	if err != nil {
 		return nil, err
 	}
-	right, err := lower(b.RHS, s, lc)
+	right, err := lower(b.RHS, s, lc.withoutEnclosing())
 	if err != nil {
 		return nil, err
 	}
@@ -291,11 +291,11 @@ func lowerVectorSetOp(b *syntax.BinOpExpr, s schema.Logs, lc lowerCtx) (chplan.N
 		return nil, err
 	}
 
-	left, err := lower(b.SampleExpr, s, lc)
+	left, err := lower(b.SampleExpr, s, lc.withoutEnclosing())
 	if err != nil {
 		return nil, err
 	}
-	right, err := lower(b.RHS, s, lc)
+	right, err := lower(b.RHS, s, lc.withoutEnclosing())
 	if err != nil {
 		return nil, err
 	}

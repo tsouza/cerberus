@@ -83,7 +83,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	attrs := row.labels
 	levelValue := row.level.derived(level, s)
 	if !lc.CategorizeLabels && levelValue != nil {
-		attrs = withDetectedLevel(s, attrs, levelValue)
+		attrs = withDetectedLevel(attrs, levelValue)
 	}
 	projections := []chplan.Projection{
 		{Expr: row.line, Alias: LogLineColumn},

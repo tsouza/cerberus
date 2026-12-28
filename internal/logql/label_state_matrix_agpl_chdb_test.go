@@ -389,8 +389,15 @@ func lineDifference(got, want []string) string {
 // labelStateStatement is the statement q runs as, its arguments inlined.
 func labelStateStatement(t *testing.T, q string) string {
 	t.Helper()
+	return labelStateStatementAt(t, q, 0)
+}
+
+// labelStateStatementAt is [labelStateStatement] of a range query of two
+// points, step apart, or of an instant one for no step.
+func labelStateStatementAt(t *testing.T, q string, step time.Duration) string {
+	t.Helper()
 	end := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
-	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end, End: end}
+	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end.Add(-step), End: end, Step: step}
 	if strings.HasPrefix(q, "{") {
 		l.Start, l.LogLineLimit, l.LogLineBackward = end.Add(-5*time.Minute), 1000, true
 	}

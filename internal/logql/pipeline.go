@@ -53,6 +53,8 @@ type pipelineRow struct {
 	// `| pattern` and no stage has changed the labels since: a label
 	// filter on those names reads them instead of the labels map.
 	captures *patternCaptures
+	// grouped follows the labels the samples are grouped by, or is nil.
+	grouped *groupedLabels
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -135,6 +137,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 	lc.row.rows = rows
 	row := newPipelineRow(s)
 	row.level = lc.row.levelState
+	row.grouped = newGroupedLabels(lc.groupedBy)
 	for i, stage := range reorderLineFilters(e.MultiStages) {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
@@ -235,6 +238,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	s := row.s
 	switch stage.(type) {
 	case *syntax.LineParserExpr, *syntax.LogfmtParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr:
+		row.grouped.write("")
 		out, err := lowerParserStage(stage, row, define)
 		level := row.level.parsed(levelMention(stage, row))
 		out.level, out.parsed = &level, true
@@ -288,8 +292,10 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	case *syntax.LabelFmtExpr:
 		return lowerLabelFormat(st.Formats, row, lc, define)
 	case *syntax.DropLabelsExpr:
+		row.grouped.delete(func(name string) chplan.Expr { return deletedByDrop(st.Matchers(), row, lc, name) })
 		return lowerDropLabels(st.Matchers(), row, lc), nil
 	case *syntax.KeepLabelsExpr:
+		row.grouped.delete(func(name string) chplan.Expr { return deletedByKeep(st.Matchers(), row, lc, name) })
 		return lowerKeepLabels(st.Matchers(), row, lc), nil
 	}
 	return stageResult{}, fmt.Errorf("logql: pipeline stage %T is not yet supported", stage)
@@ -522,6 +528,13 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 			}
 			where, drop = renameLabel(&cur, lc, f)
 			cur.reads = cur.reads.written(f.Name, where).without(f.Value)
+			cur.grouped.write(f.Name)
+			cur.grouped.delete(func(name string) chplan.Expr {
+				if name != f.Value {
+					return nil
+				}
+				return where
+			})
 		} else {
 			if err := snapshotOnce(); err != nil {
 				return stageResult{}, err
@@ -531,6 +544,7 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 				return stageResult{}, err
 			}
 			cur.reads = cur.reads.written(f.Name, where)
+			cur.grouped.write(f.Name)
 		}
 		if cur.s.AttributesColumn != "" {
 			removed = orExpr(removed, drop)

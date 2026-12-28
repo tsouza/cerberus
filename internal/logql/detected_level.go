@@ -545,120 +545,47 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // projection (lowerRangeAggregation when no by/without grouping, where
 // the augmented identity drives the RangeWindow GROUP BY to emit one
 // series per detected_level).
-func withDetectedLevel(s schema.Logs, baseLabels, levelValue chplan.Expr) chplan.Expr {
-	return withDetectedLevelAndColumns(s, baseLabels, levelValue, nil, nil, nil)
+func withDetectedLevel(baseLabels, levelValue chplan.Expr) chplan.Expr {
+	return withDetectedLevelAndColumns(baseLabels, levelValue, nil)
 }
 
-// withDetectedLevelAndColumns is the column-aware companion of
-// [withDetectedLevel]: it augments the identity map with the
-// synthesised `detected_level` key AND with one synthesised key per
-// top-level OTel-CH scalar column (SeverityText, ServiceName, ...)
-// named in `outerByLabels`. The outer-by-labels list comes from
-// [lowerCtx.OuterByLabels] — i.e. the by-clause of the enclosing
-// vector aggregation, threaded down so the inner identity exposes
-// exactly the top-level columns the outer aggregate needs.
+// withDetectedLevelAndColumns is [withDetectedLevel] with grouped, the names
+// and values of the labels an enclosing `by (...)` reads
+// ([pipelineRow.groupedValues]), in the same synthesized map. The value of such
+// a label lives outside the stream labels where it is a top-level column of
+// the table or a key of the structured metadata, and only the identity map
+// outlives the RangeWindow, where [levelAwareGroupKey] reads it back. Its
+// `mapFilter` keeps a label no row has out of the series.
 //
-// The map shape becomes
-//
-//	mapConcat(
-//	    <baseLabels>,
-//	    mapFilter((k, v) -> v != '',
-//	        map('detected_level', multiIf(...),
-//	            '<col1>',         toString(<col1>),
-//	            '<col2>',         toString(<col2>),
-//	            ...)))
-//
-// `toString` coerces non-String top-level columns (SeverityNumber,
-// TraceFlags) into the Map(String, String) value slot. String-typed
-// columns are already string-shaped so the coercion is a no-op the
-// emitter elides. `mapFilter` drops empty entries the same way it
-// does for `detected_level`, so a row with an empty severity column
-// doesn't gain a spurious `{SeverityText:""}` key.
-//
-// When `outerByLabels` is empty the function behaves identically to
-// the original [withDetectedLevel] — bare `rate({}[5m])` and other
-// no-outer-grouping queries keep their lean identity map.
-//
-// A nil `levelValue` drops the `detected_level` pair from the
-// synthesized map (the query's `| drop` / `| keep` projection removes
-// the label on every row — see [levelState.derived]). When that
-// leaves nothing to synthesize at all, the base labels are returned
-// untouched so the plan carries no vestigial `mapConcat(base, map())`.
-func withDetectedLevelAndColumns(s schema.Logs, baseLabels, levelValue chplan.Expr, outerByLabels []string, parsedLabels chplan.Expr, read func(name string) (keyRead, bool)) chplan.Expr {
-	var args []chplan.Expr
-	if levelValue != nil {
-		args = append(args, &chplan.LitString{V: DetectedLevelLabel}, levelValue)
-	}
-	for _, col := range topLevelColumnsReferencedBy(outerByLabels, s) {
-		args = append(
-			args,
-			&chplan.LitString{V: col},
-			&chplan.FuncCall{
-				Fn:   chplan.FnToString,
-				Args: []chplan.Expr{topLevelColumnRef(col)},
-			},
-		)
-	}
-	// Non-top-level outer-by keys (e.g. an OTel structured-metadata
-	// attribute like `query_kind`) are inflated into the synthesized
-	// identity map so the post-RangeWindow outer aggregation
-	// ([levelAwareGroupKey]) can read them back from the
-	// ResourceAttributes-aliased identity column. Each value resolves
-	// with the parsed > structured-metadata > stream precedence
-	// [structuredOrStreamLookupOnMap] applies — without this inflation a
-	// `sum by (query_kind) (count_over_time({...}[5m]))` collapses every
-	// row into one `{query_kind:""}` series because `query_kind` lives in
-	// LogAttributes, not in the bare ResourceAttributes identity base
-	// (task #59). The enclosing `mapFilter((k, v) -> v != '')` drops the
-	// key on rows where neither map carries it, so a stream-only or
-	// absent key keeps its prior (empty-dropped) shape.
-	//
-	// `parsedLabels` carries the pipeline's parser-merged labels map so a
-	// key a parser stage extracted (`sum by (category) (count_over_time(
-	// {...} | json [5m]))`) resolves from the extraction rather than from
-	// the two raw columns, which never carry it. It must be a plain
-	// column reference — the row stage defines the merge as a column of
-	// its own ([mergedLabelsColumn]) — because the merge itself contains
-	// lambdas and ClickHouse rejects a lambda whose source map is built
-	// by another lambda. A nil value means the pipeline has no parser
-	// stage to consult, and the two raw columns are the whole story.
-	//
-	// `read` is [pipelineRow.stagedRead] of the row: once a stage changed the
-	// labels, the grouping reads a label the way a filter after it does.
-	for _, key := range structuredOuterByKeys(outerByLabels, s) {
-		value := structuredOrStreamLookup(s, key)
-		if parsedLabels != nil {
-			value = structuredOrStreamLookupOnMap(s, parsedLabels, key)
-		}
-		if read != nil {
-			if got, ok := read(key); ok {
-				value = foldConditions(got.value)
-			}
-		}
-		args = append(args, &chplan.LitString{V: key}, value)
-	}
+// Without a level or a label the base labels are returned as they are.
+func withDetectedLevelAndColumns(baseLabels, levelValue chplan.Expr, grouped []chplan.Expr) chplan.Expr {
+	args := levelAndColumns(levelValue, grouped)
 	if len(args) == 0 {
 		return baseLabels
 	}
-	synthMap := &chplan.FuncCall{Fn: chplan.FnMap, Args: args}
-	filtered := &chplan.FuncCall{
-		Fn: chplan.FnMapFilter,
-		Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{"k", "v"},
-				Body: &chplan.Binary{
-					Op:    chplan.OpNe,
-					Left:  &chplan.BareIdent{Name: "v"},
-					Right: &chplan.LitString{V: ""},
-				},
-			},
-			synthMap,
-		},
+	return fnCall(chplan.FnMapMerge, baseLabels, withoutEmptyLabels(fnCall(chplan.FnMap, args...)))
+}
+
+// labelSetOf is baseLabels, a labels map, as the label set it stands for: with
+// the level and grouped, as in [withDetectedLevelAndColumns], each label once,
+// and none that is empty. Two samples of one label set have one such map.
+func labelSetOf(baseLabels, levelValue chplan.Expr, grouped []chplan.Expr) chplan.Expr {
+	if args := levelAndColumns(levelValue, grouped); len(args) > 0 {
+		baseLabels = fnCall(chplan.FnMapUpdate, baseLabels, fnCall(chplan.FnMap, args...))
 	}
-	return &chplan.FuncCall{
-		Fn:   chplan.FnMapMerge,
-		Args: []chplan.Expr{baseLabels, filtered},
+	return withoutEmptyLabels(baseLabels)
+}
+
+func levelAndColumns(levelValue chplan.Expr, grouped []chplan.Expr) []chplan.Expr {
+	if levelValue == nil {
+		return grouped
 	}
+	return append([]chplan.Expr{&chplan.LitString{V: DetectedLevelLabel}, levelValue}, grouped...)
+}
+
+// withoutEmptyLabels is m, a labels map, less the entries that are empty.
+func withoutEmptyLabels(m chplan.Expr) chplan.Expr {
+	return mapFilterExpr(m, &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: projectionValueParam}, Right: &chplan.LitString{V: ""}})
 }
 
 // structuredMetadataExpr returns the chplan expression that surfaces
