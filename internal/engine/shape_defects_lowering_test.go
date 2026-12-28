@@ -103,6 +103,12 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 		{"logql bytes label filter", func(t *testing.T) chplan.Node {
 			return lowerLogQL(t, `{service_name="a"} | ccv > 2KB`)
 		}, 0, nil},
+		{"logql numeric label filter behind nested stages", func(t *testing.T) chplan.Node {
+			return lowerLogQL(t, `sum(count_over_time({service_name="a"} | logfmt | label_format x=ccv | logfmt | label_format y=x | logfmt | y > 2 [1h]))`)
+		}, 0, nil},
+		{"logql string label filter behind nested stages", func(t *testing.T) chplan.Node {
+			return lowerLogQL(t, `sum(count_over_time({service_name="a"} | logfmt | label_format x=ccv | logfmt | label_format y=x | logfmt | y = "2" [1h]))`)
+		}, 1, nil},
 		{"logql line filter", func(t *testing.T) chplan.Node {
 			return lowerLogQL(t, `sum(count_over_time({service_name="a"} |= "line" [1h]))`)
 		}, 1, nil},
