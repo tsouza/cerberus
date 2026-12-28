@@ -357,6 +357,26 @@ func TestDropMatcherReadsTheDottedSpellingAfterAParser(t *testing.T) {
 	}
 }
 
+// TestComparedLabelLeavesTheMetadataOfAStreamLabel pins that a `| drop` or
+// `| keep` that compares a label takes the structured metadata's copy of one
+// the stream has off the entry, whether or not the label stays, and that one
+// that only names it reads no stream label.
+func TestComparedLabelLeavesTheMetadataOfAStreamLabel(t *testing.T) {
+	t.Parallel()
+	const copied = "((k = 'msg') AND (`ResourceAttributes`['msg'] != ''))"
+	for stage, want := range map[string]bool{
+		`| drop msg="a"`:      true,
+		`| keep job, msg="a"`: true,
+		`| drop msg`:          false,
+		`| keep job, msg`:     false,
+	} {
+		got := emittedColumn(t, logPlan(t, `{job="j"} `+stage, LowerOpts{}), "_logql_metadata_0")
+		if strings.Contains(got, copied) != want {
+			t.Errorf("%s: the structured metadata is\n%s\nwant it to test %s: %v", stage, got, copied, want)
+		}
+	}
+}
+
 // TestStoredReadWithoutStructuredMetadata pins that a schema without structured
 // metadata reads a label in the labels map alone.
 func TestStoredReadWithoutStructuredMetadata(t *testing.T) {
