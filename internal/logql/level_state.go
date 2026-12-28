@@ -30,6 +30,8 @@ type levelState struct {
 	// inLabels is set when the labels map can hold the label on a row
 	// without the derived level: a stage wrote it there.
 	inLabels bool
+	// extracted is set when it was a parser that wrote it there.
+	extracted bool
 	// written is what the labels map holds under the label once a stage
 	// deleted it on some rows, over the map that stage ran on, or nil when
 	// the map as it is holds the label.
@@ -111,6 +113,17 @@ func (l levelState) matches(m *labels.Matcher, derived, labelsMap chplan.Expr) c
 	return foldConditions(fnCall(chplan.FnIf, l.left(), derived, matcherOn(l.held(labelsMap).value, m)))
 }
 
+// settles is what matches implies of a row before the labels map is built,
+// or nil when that is nothing: a row that still has its derived level matches
+// by it. ClickHouse evaluates it ahead of a parser, which then reads the
+// lines of the other rows alone.
+func (l levelState) settles(derived func() chplan.Expr) chplan.Expr {
+	if !l.extracted || l.survives == nil {
+		return nil
+	}
+	return foldConditions(&chplan.Binary{Op: chplan.OpOr, Left: notExpr(l.left()), Right: derived()})
+}
+
 // removeWhere is l after a stage took the derived level off the rows for
 // which cond holds; a nil cond holds on every row.
 func (l levelState) removeWhere(cond chplan.Expr) levelState {
@@ -127,7 +140,7 @@ func (l levelState) removeWhere(cond chplan.Expr) levelState {
 // deleted is l after a stage deleted the label.
 func (l levelState) deleted() levelState {
 	l = l.removeWhere(nil)
-	l.inLabels = false
+	l.inLabels, l.extracted = false, false
 	return l
 }
 
@@ -135,7 +148,7 @@ func (l levelState) deleted() levelState {
 // which cond holds; a nil cond holds on every row.
 func (l levelState) set(cond chplan.Expr) levelState {
 	l = l.removeWhere(cond)
-	l.inLabels, l.written = true, nil
+	l.inLabels, l.extracted, l.written = true, false, nil
 	return l
 }
 
@@ -191,6 +204,8 @@ func (l levelState) keep(entries []syntax.NamedLabelMatcher, labelsMap chplan.Ex
 // label of the record holds as `<key>_extracted`, so the stage writes the
 // label itself only on a row without the derived level.
 func (l levelState) parsed() levelState {
-	l.inLabels, l.written = l.inLabels || !l.asDerived(), nil
+	if !l.asDerived() {
+		l.inLabels, l.extracted, l.written = true, true, nil
+	}
 	return l
 }

@@ -1588,7 +1588,8 @@ func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chp
 	switch {
 	case !isDetectedLevelLabel(m.Name):
 	case !f.levelState.asDerived():
-		return f.levelState.matches(m, f.derivedLevelMatches(m, s), labelsExpr)
+		derived := func() chplan.Expr { return f.derivedLevelMatches(m, s) }
+		return andExpr(f.levelState.settles(derived), f.levelState.matches(m, derived(), labelsExpr))
 	case f.levelSource != nil:
 		return levelSourceMatches(f.levelSource, m)
 	}

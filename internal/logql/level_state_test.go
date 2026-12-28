@@ -98,6 +98,14 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		`| logfmt | label_format detected_level="{{.pod}}" | drop detected_level="q" | label_format detected_level="{{.zone}}" | detected_level="p"`: {
 			"(" + parsedZone + " = 'p')",
 		},
+		// A row that kept its level is decided before the parser reads its line.
+		`| drop detected_level="error" | logfmt | detected_level="info"`: {
+			"(not(not(" + fromError + ")) OR " + fromInfo + ")",
+			"if(not(" + fromError + "), " + fromInfo + ", (`_logql_labels_1`['detected_level'] = 'info'))",
+		},
+		`| drop detected_level="error" | logfmt | label_format detected_level="{{.zone}}" | detected_level="info"`: {
+			"(if(mapContains(`_logql_labels_1`, 'zone'), `_logql_labels_1`['zone'], `LogAttributes`['zone']) = 'info')",
+		},
 		`| label_format detected_level="{{.pod}}" | drop detected_level="q" | logfmt | detected_level="p"`: {
 			"(`_logql_labels_2`['detected_level'] = 'p')",
 		},
