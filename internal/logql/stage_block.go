@@ -327,14 +327,17 @@ func (b *stageBlock) hold() chplan.Expr {
 // open binds, for body, the names b holds that body reads, reading b's
 // column once.
 func (b *stageBlock) open(body chplan.Expr) chplan.Expr {
-	if len(b.names) == 1 {
-		return stageBinding{params: b.names, values: []chplan.Expr{&chplan.ColumnRef{Name: b.names[0]}}}.over(body)
-	}
 	var held stageBinding
 	for i, name := range b.names {
 		if readsParam(body, name) {
 			held.add(name, jsonTupleField(&chplan.BareIdent{Name: b.alias}, int64(i+1)))
 		}
+	}
+	switch {
+	case len(held.params) == 0:
+		return body
+	case len(b.names) == 1:
+		return stageBinding{params: b.names, values: []chplan.Expr{&chplan.ColumnRef{Name: b.names[0]}}}.over(body)
 	}
 	whole := stageBinding{params: []string{b.alias}, values: []chplan.Expr{&chplan.ColumnRef{Name: b.alias}}}
 	return whole.over(held.over(body))

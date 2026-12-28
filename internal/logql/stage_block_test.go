@@ -155,3 +155,26 @@ func TestNestedStageQueriesNest(t *testing.T) {
 		}
 	}
 }
+
+// TestStageBlockOpensOnlyWhatItsReaderReads pins that a value above a block
+// binds the block's column only for the names it reads.
+func TestStageBlockOpensOnlyWhatItsReaderReads(t *testing.T) {
+	t.Parallel()
+	one, two := &stageBlock{alias: "b", names: []string{"x"}}, &stageBlock{alias: "b", names: []string{"x", "y"}}
+	x, y := &chplan.BareIdent{Name: "x"}, &chplan.BareIdent{Name: "y"}
+	for _, tc := range []struct {
+		block *stageBlock
+		body  chplan.Expr
+		want  string
+	}{
+		{one, &chplan.ColumnRef{Name: "Body"}, "`Body`"},
+		{two, &chplan.ColumnRef{Name: "Body"}, "`Body`"},
+		{one, fnCall(chplan.FnLower, x), "arrayMap(x -> lower(x), array(`x`))[1]"},
+		{two, fnCall(chplan.FnLower, y), "arrayMap(b -> arrayMap(y -> lower(y), array(tupleElement(b, 2)))[1], array(`b`))[1]"},
+		{two, y, "arrayMap(b -> tupleElement(b, 2), array(`b`))[1]"},
+	} {
+		if got := emittedSQL(t, tc.block.open(tc.body)); got != tc.want {
+			t.Errorf("open(%s) over %v = %s, want %s", emittedSQL(t, tc.body), tc.block.names, got, tc.want)
+		}
+	}
+}
