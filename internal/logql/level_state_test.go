@@ -31,6 +31,12 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		fromError = "has(array('error', 'err'), lower(`_logql_level_source`))"
 		fromInfo  = "has(array('info', 'inf', 'information'), lower(`_logql_level_source`))"
 		fromWarn  = "has(array('warn', 'wrn', 'warning'), lower(`_logql_level_source`))"
+		// The line holds the name a bare logfmt would extract the label by.
+		inLine = "(position(`Body`, 'detected_level') > 0)"
+		// The line or the resource attributes of a row whose level a
+		// `| drop detected_level="error"` ran on do.
+		mentioned = "(" + inLine + " OR (mapContains(`ResourceAttributes`, 'detected_level') AND not(" + isError + ")))"
+		extracted = "`_logql_labels_1`['detected_level']"
 	)
 	for pipeline, want := range map[string][]string{
 		// The label as it was stored.
@@ -81,7 +87,35 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 			"if(not((`_logql_labels_0_fmt1_err` = '')), " + fromError + ", (`_logql_labels_0`['detected_level'] = 'error'))",
 		},
 		// Extracted: a parser writes the label itself on a row that lost it.
-		`| drop detected_level | logfmt | detected_level="error"`: {"(`_logql_labels_1`['detected_level'] = 'error')"},
+		`| drop detected_level | logfmt | detected_level="error"`:  {inLine, "(" + extracted + " = 'error')"},
+		`| drop detected_level | logfmt | detected_level!="error"`: {"(`_logql_labels_1`['detected_level'] != 'error')"},
+		`| drop detected_level | json | detected_level="error"`:    {"(`_logql_labels_1`['detected_level'] = 'error')"},
+		`| drop detected_level | logfmt detected_level="lvl" | detected_level="error"`: {
+			"(`_logql_labels_1`['detected_level'] = 'error')",
+		},
+		`| drop detected_level | logfmt | json | detected_level="error"`: {"(`_logql_labels_2`['detected_level'] = 'error')"},
+		`| drop detected_level | json | logfmt | detected_level="error"`: {
+			"(" + inLine + " OR mapContains(`_logql_labels_1`, 'detected_level'))", "(`_logql_labels_2`['detected_level'] = 'error')",
+		},
+		`| drop detected_level | line_format "{{.pod}}" | logfmt | detected_level="error"`: {
+			"(position(`_logql_line_1`, 'detected_level') > 0)", "(`_logql_labels_2`['detected_level'] = 'error')",
+		},
+		`| drop detected_level | logfmt | label_format detected_level=zone | detected_level="error"`: {
+			"(if(if((mapContains(`_logql_labels_1`, 'zone') OR has(`LogAttributes`.`keys`, 'zone')), true, false), if((mapContains(`_logql_labels_1`, 'zone') OR has(`LogAttributes`.`keys`, 'zone')), if(mapContains(`_logql_labels_1`, 'zone'), `_logql_labels_1`['zone'], `LogAttributes`['zone']), ''), " + extracted + ") = 'error')",
+		},
+		`| drop detected_level="error" | logfmt | detected_level!="info"`: {
+			"(not(not(" + fromError + ")) OR not(" + fromInfo + "))",
+			"if(not(" + fromError + "), not(" + fromInfo + "), (" + extracted + " != 'info'))",
+		},
+		`| drop detected_level="error" | json | detected_level="info"`: {
+			"(not(not(" + fromError + ")) OR " + fromInfo + ")",
+			"if(not(" + fromError + "), " + fromInfo + ", (" + extracted + " = 'info'))",
+		},
+		`| drop detected_level="error" | logfmt | drop detected_level="q" | detected_level="p"`: {
+			"if((not(" + fromError + ") AND not(has(array('q'), `_logql_level_source`))), has(array('p'), `_logql_level_source`), " + mentioned + ")",
+			"if((not(" + fromError + ") AND not(has(array('q'), `_logql_level_source`))), has(array('p'), `_logql_level_source`), " +
+				"(if(not((" + extracted + " = 'q')), " + extracted + ", '') = 'p'))",
+		},
 		`| logfmt | drop detected_level="error" | detected_level="info"`: {
 			"not(" + fromError + ")", fromInfo,
 		},
@@ -92,21 +126,24 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 			"(if((" + parsedZone + " = 'q'), " + parsedZone + ", '') = 'p')",
 		},
 		`| drop detected_level | logfmt | drop detected_level="q" | keep detected_level | detected_level="p"`: {
+			inLine,
 			"(if(not((`_logql_labels_1`['detected_level'] = 'q')), `_logql_labels_1`['detected_level'], '') = 'p')",
 		},
 		// Written again, and extracted again, after a stage deleted it on some rows.
 		`| logfmt | label_format detected_level="{{.pod}}" | drop detected_level="q" | label_format detected_level="{{.zone}}" | detected_level="p"`: {
 			"(" + parsedZone + " = 'p')",
 		},
-		// A row that kept its level is decided before the parser reads its line.
+		// A row that kept its level is decided before the parser reads its line,
+		// and one that lost it where a bare logfmt cannot extract the label.
 		`| drop detected_level="error" | logfmt | detected_level="info"`: {
-			"(not(not(" + fromError + ")) OR " + fromInfo + ")",
+			"if(not(" + fromError + "), " + fromInfo + ", " + mentioned + ")",
 			"if(not(" + fromError + "), " + fromInfo + ", (`_logql_labels_1`['detected_level'] = 'info'))",
 		},
 		`| drop detected_level="error" | logfmt | label_format detected_level="{{.zone}}" | detected_level="info"`: {
 			"(if(mapContains(`_logql_labels_1`, 'zone'), `_logql_labels_1`['zone'], `LogAttributes`['zone']) = 'info')",
 		},
 		`| label_format detected_level="{{.pod}}" | drop detected_level="q" | logfmt | detected_level="p"`: {
+			"(" + inLine + " OR not((if(has(`LogAttributes`.`keys`, 'pod'), `LogAttributes`['pod'], `ResourceAttributes`['pod']) = 'q')))",
 			"(`_logql_labels_2`['detected_level'] = 'p')",
 		},
 		// Moved to another name, from the level or from what a stage wrote.

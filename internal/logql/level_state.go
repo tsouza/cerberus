@@ -32,6 +32,10 @@ type levelState struct {
 	inLabels bool
 	// extracted is set once a parser wrote it there.
 	extracted bool
+	// mention is a predicate, read before that parser runs, that holds on
+	// every row whose labels map can hold the label, or nil when none is
+	// known.
+	mention chplan.Expr
 	// written is what the labels map holds under the label once a stage
 	// deleted it on some rows, over the map that stage ran on, or nil when
 	// the map as it is holds the label.
@@ -113,15 +117,26 @@ func (l levelState) matches(m *labels.Matcher, derived, labelsMap chplan.Expr) c
 	return foldConditions(fnCall(chplan.FnIf, l.left(), derived, matcherOn(l.held(labelsMap).value, m)))
 }
 
-// settles is what matches implies of a row before the labels map is built,
-// or nil when that is nothing: a row that still has its derived level matches
-// by it. ClickHouse evaluates it ahead of a parser, which then reads the
-// lines of the other rows alone.
-func (l levelState) settles(derived func() chplan.Expr) chplan.Expr {
-	if !l.extracted || l.survives == nil {
+// settles is what matches implies of a row before a parser builds the labels
+// map, or nil when that is nothing. A row that still has its derived level
+// matches by it, and another row can match a value other than the empty one
+// only where mention holds. ClickHouse evaluates it ahead of the parser, which
+// then reads the lines of the rows left.
+func (l levelState) settles(m *labels.Matcher, derived func() chplan.Expr) chplan.Expr {
+	if !l.extracted {
 		return nil
 	}
-	return foldConditions(&chplan.Binary{Op: chplan.OpOr, Left: notExpr(l.left()), Right: derived()})
+	mention := l.mention
+	if m.Matches("") {
+		mention = nil
+	}
+	switch {
+	case l.survives == nil:
+		return mention
+	case mention == nil:
+		return foldConditions(&chplan.Binary{Op: chplan.OpOr, Left: notExpr(l.left()), Right: derived()})
+	}
+	return foldConditions(fnCall(chplan.FnIf, l.left(), derived(), chplan.CloneExpr(mention)))
 }
 
 // removeWhere is l after a stage took the derived level off the rows for
@@ -148,7 +163,7 @@ func (l levelState) deleted() levelState {
 // which cond holds; a nil cond holds on every row.
 func (l levelState) set(cond chplan.Expr) levelState {
 	l = l.removeWhere(cond)
-	l.inLabels, l.written = true, nil
+	l.inLabels, l.written, l.mention = true, nil, nil
 	return l
 }
 
@@ -202,10 +217,11 @@ func (l levelState) keep(entries []syntax.NamedLabelMatcher, labelsMap chplan.Ex
 
 // parsed is l after a parser stage. The reference extracts a key that a
 // label of the record holds as `<key>_extracted`, so the stage writes the
-// label itself only on a row without the derived level.
-func (l levelState) parsed() levelState {
+// label itself only on a row without the derived level. mention is the
+// predicate [levelState.mention] describes, or nil.
+func (l levelState) parsed(mention chplan.Expr) levelState {
 	if !l.asDerived() {
-		l.inLabels, l.extracted, l.written = true, true, nil
+		l.inLabels, l.extracted, l.written, l.mention = true, true, nil, mention
 	}
 	return l
 }

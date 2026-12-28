@@ -217,13 +217,27 @@ func reorderLineFilters(stages syntax.MultiStageExpr) []syntax.StageExpr {
 // returns its reference. part names the value within the stage.
 type stageDefine func(part string, expr chplan.Expr) chplan.Expr
 
+// levelMention is a predicate that holds on every row whose labels map holds
+// `detected_level` after stage, a parser, or nil when only running the parser
+// tells. A bare `| logfmt` takes its keys from the line as they are written
+// there, so it adds the label only where the line holds the name.
+func levelMention(stage syntax.StageExpr, row pipelineRow) chplan.Expr {
+	if _, ok := stage.(*syntax.LogfmtParserExpr); !ok {
+		return nil
+	}
+	return orExpr(
+		&chplan.LineContent{Source: chplan.CloneExpr(row.line), Pattern: DetectedLevelLabel},
+		liveMapPresence(chplan.CloneExpr(row.labels), DetectedLevelLabel),
+	)
+}
+
 // lowerStage lowers one pipeline stage against row.
 func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define stageDefine) (stageResult, error) {
 	s := row.s
 	switch stage.(type) {
 	case *syntax.LineParserExpr, *syntax.LogfmtParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr:
 		out, err := lowerParserStage(stage, row, define)
-		level := row.level.parsed()
+		level := row.level.parsed(levelMention(stage, row))
 		out.level, out.parsed = &level, true
 		return out, err
 	}
