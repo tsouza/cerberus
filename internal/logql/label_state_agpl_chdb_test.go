@@ -180,8 +180,8 @@ func labelStateMetricQueries() []string {
 	return queries
 }
 
-// dottedStages are pipelines that extract no name known only per row and leave, delete, move or
-// write k8s_pod_name, which most of [labelStateRows] store in
+// dottedStages are pipelines whose last stage leaves, deletes, moves or
+// writes k8s_pod_name, which most of [labelStateRows] store in
 // ResourceAttributes under its dotted spelling.
 func dottedStages() []string {
 	return []string{
@@ -204,6 +204,11 @@ func dottedStages() []string {
 		`| k8s_pod_name="p1" | drop zone`,
 		`| drop zone | k8s_pod_name!="p2" | drop k8s_pod_name="p1" | drop job`,
 		"| pattern `status=<status> <_>`",
+		`| logfmt | drop zone`,
+		`| logfmt | drop k8s_pod_name=""`,
+		`| logfmt | keep k8s_pod_name="p1", job`,
+		`| logfmt | drop k8s_pod_name="p1" | label_format x="y"`,
+		`| logfmt | drop zone | label_format zone=k8s_pod_name`,
 		"| pattern `status=<status> <_>` | drop k8s_pod_name=\"p1\" | label_format zone=status",
 	}
 }

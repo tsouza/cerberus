@@ -30,6 +30,9 @@ type levelState struct {
 	// inLabels is set when the labels map can hold the label on a row
 	// without the derived level: a stage wrote it there.
 	inLabels bool
+	// written is what the labels map holds under the label, or nil when the
+	// map is to be read: the stage that wrote the label is still building it.
+	written *keyRead
 }
 
 // asDerived reports whether every row still has its derived level.
@@ -67,31 +70,41 @@ func (l levelState) derived(level chplan.Expr) chplan.Expr {
 	return fnCall(chplan.FnIf, l.left(), chplan.CloneExpr(level), &chplan.LitString{V: ""})
 }
 
-// written is the label's value in labels, the labels map: the value of a row
-// without the derived level, empty where no stage wrote one.
-func (l levelState) written(labelsMap chplan.Expr) chplan.Expr {
-	if !l.inLabels {
-		return &chplan.LitString{V: ""}
+// held is what labelsMap, the labels map, holds under the label: the label
+// of a row without the derived level, absent where no stage wrote one.
+func (l levelState) held(labelsMap chplan.Expr) keyRead {
+	switch {
+	case !l.inLabels:
+		return *absentKey()
+	case l.written != nil:
+		return keyRead{present: chplan.CloneExpr(l.written.present), value: chplan.CloneExpr(l.written.value)}
 	}
-	return &chplan.MapAccess{Map: chplan.CloneExpr(labelsMap), Key: &chplan.LitString{V: DetectedLevelLabel}}
+	return keyRead{
+		present: liveMapPresence(chplan.CloneExpr(labelsMap), DetectedLevelLabel),
+		value:   &chplan.MapAccess{Map: chplan.CloneExpr(labelsMap), Key: &chplan.LitString{V: DetectedLevelLabel}},
+	}
+}
+
+// settled is l once a stage is done, with labelsMap the map it leaves: the
+// stages after it follow what that map holds rather than read their own.
+func (l levelState) settled(labelsMap chplan.Expr) levelState {
+	if l.inLabels {
+		held := l.held(labelsMap)
+		l.written = &held
+	}
+	return l
 }
 
 // lookup is the label's value at this point of the pipeline, where level is
 // the derived level.
 func (l levelState) lookup(level, labelsMap chplan.Expr) chplan.Expr {
-	return foldConditions(fnCall(chplan.FnIf, l.left(), chplan.CloneExpr(level), l.written(labelsMap)))
+	return foldConditions(fnCall(chplan.FnIf, l.left(), chplan.CloneExpr(level), l.held(labelsMap).value))
 }
 
 // presence is the predicate that a row has the label at this point of the
 // pipeline.
 func (l levelState) presence(labelsMap chplan.Expr) chplan.Expr {
-	if !l.inLabels {
-		return l.left()
-	}
-	return foldConditions(&chplan.Binary{
-		Op: chplan.OpOr, Left: l.left(),
-		Right: fnCall(chplan.FnMapContainsKey, chplan.CloneExpr(labelsMap), &chplan.LitString{V: DetectedLevelLabel}),
-	})
+	return foldConditions(&chplan.Binary{Op: chplan.OpOr, Left: l.left(), Right: l.held(labelsMap).present})
 }
 
 // matches is the predicate that m matches the label at this point of the
@@ -104,7 +117,7 @@ func (l levelState) matches(m *labels.Matcher, derived, labelsMap chplan.Expr) c
 		}
 		return foldConditions(&chplan.Binary{Op: chplan.OpAnd, Left: l.left(), Right: derived})
 	}
-	return foldConditions(fnCall(chplan.FnIf, l.left(), derived, matcherOn(l.written(labelsMap), m)))
+	return foldConditions(fnCall(chplan.FnIf, l.left(), derived, matcherOn(l.held(labelsMap).value, m)))
 }
 
 // removeWhere is l after a stage took the derived level off the rows for
@@ -123,7 +136,7 @@ func (l levelState) removeWhere(cond chplan.Expr) levelState {
 // deleted is l after a stage deleted the label.
 func (l levelState) deleted() levelState {
 	l = l.removeWhere(nil)
-	l.inLabels = false
+	l.inLabels, l.written = false, nil
 	return l
 }
 
@@ -131,43 +144,62 @@ func (l levelState) deleted() levelState {
 // which cond holds; a nil cond holds on every row.
 func (l levelState) set(cond chplan.Expr) levelState {
 	l = l.removeWhere(cond)
-	l.inLabels = true
+	l.inLabels, l.written = true, nil
 	return l
 }
 
-// drop is l after a `| drop` with entries, which deletes the label from the
-// labels map itself; matches is the predicate that a matcher matches the
-// derived level.
-func (l levelState) drop(entries []syntax.NamedLabelMatcher, matches func(*labels.Matcher) chplan.Expr) levelState {
+// heldWhere is l after a stage deleted the label from labelsMap, the labels
+// map, but on the rows for which kept, of the value the map holds, is true.
+func (l levelState) heldWhere(labelsMap chplan.Expr, kept func(value chplan.Expr) chplan.Expr) levelState {
+	if l.inLabels {
+		held := l.held(labelsMap)
+		held = held.holdsWhere(kept(chplan.CloneExpr(held.value)))
+		l.written = &held
+	}
+	return l
+}
+
+// drop is l after a `| drop` with entries, on a row whose labels map is
+// labelsMap; matches is the predicate that a matcher matches the derived
+// level.
+func (l levelState) drop(entries []syntax.NamedLabelMatcher, labelsMap chplan.Expr, matches func(*labels.Matcher) chplan.Expr) levelState {
 	for _, e := range entries {
 		switch {
 		case e.Matcher == nil && e.Name == DetectedLevelLabel:
 			l = l.deleted()
 		case e.Matcher != nil && e.Matcher.Name == DetectedLevelLabel:
-			l = l.removeWhere(matches(e.Matcher))
+			l = l.removeWhere(matches(e.Matcher)).heldWhere(labelsMap, func(value chplan.Expr) chplan.Expr {
+				return notExpr(matcherOn(value, e.Matcher))
+			})
 		}
 	}
 	return l
 }
 
-// keep is l after a `| keep` with entries, matches being that of
-// [levelState.drop]; an empty list keeps every label.
-func (l levelState) keep(entries []syntax.NamedLabelMatcher, matches func(*labels.Matcher) chplan.Expr) levelState {
+// keep is l after a `| keep` with entries, labelsMap and matches being those
+// of [levelState.drop]; an empty list keeps every label.
+func (l levelState) keep(entries []syntax.NamedLabelMatcher, labelsMap chplan.Expr, matches func(*labels.Matcher) chplan.Expr) levelState {
 	kept, unconditional := keepPredicateForKey(entries, DetectedLevelLabel, matches)
 	switch {
 	case unconditional:
+		return l
 	case kept == nil:
-		l = l.deleted()
+		return l.deleted()
 	case !l.removed:
 		l.survives = andExpr(l.survives, kept)
 	}
-	return l
+	return l.heldWhere(labelsMap, func(value chplan.Expr) chplan.Expr {
+		kept, _ := keepPredicateForKey(entries, DetectedLevelLabel, func(m *labels.Matcher) chplan.Expr {
+			return matcherOn(chplan.CloneExpr(value), m)
+		})
+		return kept
+	})
 }
 
 // parsed is l after a parser stage. The reference extracts a key that a
 // label of the record holds as `<key>_extracted`, so the stage writes the
 // label itself only on a row without the derived level.
 func (l levelState) parsed() levelState {
-	l.inLabels = l.inLabels || !l.asDerived()
+	l.inLabels, l.written = l.inLabels || !l.asDerived(), nil
 	return l
 }

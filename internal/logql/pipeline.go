@@ -45,7 +45,7 @@ type pipelineRow struct {
 	// not hold.
 	level levelState
 	// reads answers a label lookup from the stored maps and the stages so
-	// far, nil once a stage extracted names known only per row.
+	// far, or is nil when the last stage extracted names known only per row.
 	reads labelReads
 	// keyed are the stored map columns once a stage changed what reads
 	// answers: a filter then reads their keys apart.
@@ -173,6 +173,7 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 		case out.parsed:
 			row.reads = nil
 		}
+		row.level = row.level.settled(row.labels)
 	}
 	return row, nil
 }
@@ -501,7 +502,7 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 				return stageResult{}, err
 			}
 			drop = renameLabel(&cur, lc, f)
-			formatted = formatted.written(f.Name, row.reads).deleted(f.Value)
+			formatted = formatted.written(f.Name, row.read).deleted(f.Value)
 		} else {
 			if err := snapshotOnce(); err != nil {
 				return stageResult{}, err
@@ -510,7 +511,7 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 			if drop, err = templateLabel(&cur, *snapshot, lc, f, defineFailure); err != nil {
 				return stageResult{}, err
 			}
-			formatted = formatted.written(f.Name, row.reads)
+			formatted = formatted.written(f.Name, row.read)
 		}
 		cur.reads = formatted.reads(row)
 		if cur.s.AttributesColumn != "" {
@@ -536,9 +537,10 @@ func renameLabel(cur *pipelineRow, lc lowerCtx, f syntax.LabelFmt) chplan.Expr {
 	set := fnCall(chplan.FnIf, found,
 		fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value),
 		emptyLabelMap())
-	// Set, then delete the source: `label_format a=a` deletes a.
+	// Set, then delete the source: `label_format a=a` deletes a. Every
+	// spelling goes when the read covers them all.
 	source := keyEquals(f.Value)
-	if cur.reads != nil {
+	if _, ok := cur.read(f.Value); ok {
 		source = keyIsLabel(f.Value)
 	}
 	cur.labels = mapWithout(fnCall(chplan.FnMapUpdate, chplan.CloneExpr(cur.labels), set), source)
@@ -643,7 +645,7 @@ func lowerDropLabels(entries []syntax.NamedLabelMatcher, row pipelineRow, lc low
 	if drop == nil {
 		return stageResult{}
 	}
-	level := row.level.drop(entries, derivedLevelMatches(row, lc))
+	level := row.level.drop(entries, row.labels, derivedLevelMatches(row, lc))
 	out := stageResult{labels: mapWithout(row.labels, drop), level: &level, reads: row.droppedReads(entries)}
 	if row.s.AttributesColumn != "" {
 		out.metadata = mapWithout(&chplan.ColumnRef{Name: row.s.AttributesColumn}, chplan.CloneExpr(drop))
@@ -672,7 +674,7 @@ func lowerKeepLabels(entries []syntax.NamedLabelMatcher, row pipelineRow, lc low
 		})
 	}
 	labels := mapWithout(row.labels, notExpr(&chplan.Binary{Op: chplan.OpOr, Left: specialLabelKeyPredicate(), Right: keep}))
-	level := row.level.keep(entries, derivedLevelMatches(row, lc))
+	level := row.level.keep(entries, row.labels, derivedLevelMatches(row, lc))
 	out := stageResult{labels: labels, level: &level, reads: row.keptReads(entries)}
 	if row.s.AttributesColumn != "" {
 		out.metadata = mapWithout(&chplan.ColumnRef{Name: row.s.AttributesColumn}, notExpr(chplan.CloneExpr(keep)))
