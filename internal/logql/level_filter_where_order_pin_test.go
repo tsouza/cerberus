@@ -3,6 +3,7 @@ package logql_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -54,5 +55,17 @@ func TestRangeAggregationInWhereOrderStatementsArePinned(t *testing.T) {
 				t.Errorf("in WHERE order, the statement's SHA-256 is %s, want %s: %s", got, want, sql)
 			}
 		})
+	}
+}
+
+// TestLevelFilterUnderScanOrder pins a detected_level alternative after a
+// stage in a range aggregation whose filters run in WHERE order: it matches
+// the label the stage left, as an equality does.
+func TestLevelFilterUnderScanOrder(t *testing.T) {
+	t.Parallel()
+	const query = `count_over_time({job="j"} | drop detected_level | detected_level="error" or detected_level="info" [1m])`
+	sql, _ := rangeAggregationSQLUnder(t, query, chplan.SchemaStrategies{PrewhereInWhereOrder: true})
+	if !strings.Contains(sql, "`otel_logs` WHERE ?)") {
+		t.Errorf("the statement is\n%s\nwant its level filter to match no row", sql)
 	}
 }
