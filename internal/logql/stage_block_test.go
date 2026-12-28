@@ -403,8 +403,9 @@ func TestBlockBindsEachTableMap(t *testing.T) {
 }
 
 // TestConditionSplitLeavesWhatReadsNoStageInTheFilter pins which parts of a
-// filter's condition a block computes: each largest part that reads its
-// values, and none that a column outside it settles, which stays ahead.
+// filter's condition a block computes: one flag for every read of its values,
+// without the operands beside them that a column outside the block settles,
+// which stay ahead.
 func TestConditionSplitLeavesWhatReadsNoStageInTheFilter(t *testing.T) {
 	t.Parallel()
 	level := func(v string) chplan.Expr {
@@ -415,27 +416,34 @@ func TestConditionSplitLeavesWhatReadsNoStageInTheFilter(t *testing.T) {
 	}
 	or := func(l, r chplan.Expr) chplan.Expr { return &chplan.Binary{Op: chplan.OpOr, Left: l, Right: r} }
 	and := func(l, r chplan.Expr) chplan.Expr { return &chplan.Binary{Op: chplan.OpAnd, Left: l, Right: r} }
-	flag := func(i int) chplan.Expr { return &chplan.ColumnRef{Name: "kept_" + strconv.Itoa(i)} }
+	flag := &chplan.ColumnRef{Name: "kept"}
 	yes := &chplan.LitBool{V: true}
 
 	for _, tc := range []struct {
 		name            string
 		condition, want chplan.Expr
-		flags           []chplan.Expr
+		computed        chplan.Expr
 	}{
-		{"stage alone", stage("a"), flag(0), []chplan.Expr{stage("a")}},
-		{"two stage conjuncts share a flag", and(stage("a"), stage("b")), flag(0), []chplan.Expr{and(stage("a"), stage("b"))}},
-		{"and", and(stage("a"), level("info")), and(level("info"), flag(0)), []chplan.Expr{stage("a")}},
-		{"or", or(stage("a"), level("info")), or(level("info"), flag(0)), []chplan.Expr{stage("a")}},
-		{"or of three", or(or(stage("a"), level("info")), stage("b")), or(level("info"), flag(0)), []chplan.Expr{or(stage("a"), stage("b"))}},
+		{"stage alone", stage("a"), flag, stage("a")},
+		{"no stage", level("info"), level("info"), nil},
+		{"two stage conjuncts", and(stage("a"), stage("b")), flag, and(stage("a"), stage("b"))},
+		{"and", and(stage("a"), level("info")), and(level("info"), flag), stage("a")},
+		{"or", or(stage("a"), level("info")), or(level("info"), flag), stage("a")},
+		{"or of three", or(or(stage("a"), level("info")), stage("b")), or(level("info"), flag), or(stage("a"), stage("b"))},
+		{"or in an and", and(level("info"), or(stage("a"), level("warn"))), and(level("info"), or(level("warn"), flag)), stage("a")},
 		{
 			"or of ands", or(and(level("info"), stage("a")), and(level("warn"), stage("b"))),
-			or(and(level("info"), flag(0)), and(level("warn"), flag(1))),
-			[]chplan.Expr{stage("a"), stage("b")},
+			flag, or(and(level("info"), stage("a")), and(level("warn"), stage("b"))),
 		},
-		{"not", notExpr(or(level("info"), stage("a"))), notExpr(or(level("info"), flag(0))), []chplan.Expr{stage("a")}},
-		{"if on a level", fnCall(chplan.FnIf, level("info"), yes, stage("a")), fnCall(chplan.FnIf, level("info"), yes, flag(0)), []chplan.Expr{stage("a")}},
-		{"a constant settles nothing", or(yes, stage("a")), flag(0), []chplan.Expr{or(yes, stage("a"))}},
+		{
+			"level ahead of an and of ors", and(level("info"), and(or(level("warn"), stage("a")), or(level("error"), stage("b")))),
+			and(level("info"), flag), and(or(level("warn"), stage("a")), or(level("error"), stage("b"))),
+		},
+		{"not", notExpr(or(level("info"), stage("a"))), notExpr(or(level("info"), flag)), stage("a")},
+		{"if on a level", fnCall(chplan.FnIf, level("info"), yes, stage("a")), fnCall(chplan.FnIf, level("info"), yes, flag), stage("a")},
+		{"if on a stage", fnCall(chplan.FnIf, stage("a"), level("info"), yes), flag, fnCall(chplan.FnIf, stage("a"), level("info"), yes)},
+		{"if with two stages", fnCall(chplan.FnIf, level("info"), stage("a"), stage("b")), flag, fnCall(chplan.FnIf, level("info"), stage("a"), stage("b"))},
+		{"a constant settles nothing", or(yes, stage("a")), flag, or(yes, stage("a"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -443,13 +451,15 @@ func TestConditionSplitLeavesWhatReadsNoStageInTheFilter(t *testing.T) {
 			if got := split.condition(tc.condition); !got.Equal(tc.want) {
 				t.Errorf("the filter keeps %#v, want %#v", got, tc.want)
 			}
-			if len(split.flags) != len(tc.flags) {
-				t.Fatalf("%d flags, want %d", len(split.flags), len(tc.flags))
-			}
-			for i, want := range tc.flags {
-				if got := split.flags[i].Projections[0]; got.Alias != "kept_"+strconv.Itoa(i) || !got.Expr.Equal(want) {
-					t.Errorf("flag %d is %s = %#v, want %#v", i, got.Alias, got.Expr, want)
+			switch {
+			case tc.computed == nil:
+				if split.flag != nil {
+					t.Errorf("the block computes %#v, want nothing", split.flag.Projections[0].Expr)
 				}
+			case split.flag == nil:
+				t.Errorf("the block computes nothing, want %#v", tc.computed)
+			case !split.flag.Projections[0].Expr.Equal(tc.computed):
+				t.Errorf("the block computes %#v, want %#v", split.flag.Projections[0].Expr, tc.computed)
 			}
 		})
 	}
@@ -472,7 +482,7 @@ func TestLevelSettlesARowAheadOfTheBlock(t *testing.T) {
 			case *chplan.Filter:
 				read := map[string]bool{}
 				addColumnsRead(read, v.Predicate)
-				tested = tested || read[detectedLevelAlias] && read[stageConditionAliasPrefix+"0_0"]
+				tested = tested || read[detectedLevelAlias] && read[stageConditionAliasPrefix+"0"]
 			case *chplan.Project:
 				for _, projection := range v.Projections {
 					if strings.HasPrefix(projection.Alias, stageBlockAliasPrefix) && chplan.ReadsAnyColumn(projection.Expr, map[string]bool{detectedLevelAlias: true}) {

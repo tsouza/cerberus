@@ -75,7 +75,11 @@ func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 		}
 		base, items = items[0], items[1:]
 	}
-	deep := deepFilters(items, r.values(nil).defs)
+	bound := maxConditionExpansion
+	if r.nestsAll {
+		bound = 0
+	}
+	deep := deepFilters(items, r.values(nil).defs, bound)
 	if deep == 0 {
 		return
 	}
@@ -135,13 +139,22 @@ func (r *rowLayers) aheadOfStages(n chplan.Node, alone map[string]bool) bool {
 	return alone[alias] && (alias == detectedLevelAlias || levelSourceAliases[alias])
 }
 
+// nestsFilters reports whether [rowLayers.nestStages] would nest r, a stack
+// neither hoisted nor sealed, once hoisted. It rewrites r's filters and
+// values as [rowLayers.hoist] does.
+func (r *rowLayers) nestsFilters() bool {
+	_, items := r.stack()
+	r.resolveFilterKeys(items, r.values(r.maps).defs)
+	return deepFilters(items, r.values(nil).defs, maxConditionExpansion) > 0
+}
+
 // deepFilters returns the number of nodes of items, a stack from the scan
-// up, to the topmost filter whose condition expands past
-// [maxConditionExpansion] over defs; 0 without one.
-func deepFilters(items []chplan.Node, defs map[string]chplan.Expr) int {
+// up, to the topmost filter whose condition expands past bound nodes over
+// defs; 0 without one.
+func deepFilters(items []chplan.Node, defs map[string]chplan.Expr, bound int) int {
 	size := scanScope{defs: defs, expanded: map[string]int{}}
 	for i, item := range slices.Backward(items) {
-		if f, ok := item.(*chplan.Filter); ok && size.expandedSize(f.Predicate) > maxConditionExpansion {
+		if f, ok := item.(*chplan.Filter); ok && size.expandedSize(f.Predicate) > bound {
 			return i + 1
 		}
 	}
@@ -184,16 +197,16 @@ func splitRuns(items []chplan.Node, nested map[*chplan.Project]bool) []*stageRun
 }
 
 // nestCondition makes what the filter above run reads of run's nested values
-// more of them, named alias followed by their number: the filter then reads
-// flags, and the values themselves leave the run only for what else reads
-// them. ClickHouse's analyzer visits the run's column once per read of a
-// value it holds, and a condition on a converted value reads several of them
-// several times.
+// one more of them, named alias: the filter then reads a flag, and the values
+// themselves leave the run only for what else reads them. ClickHouse's
+// analyzer visits the run's column once per read of a value it holds, and a
+// condition on a converted value reads several of them several times.
 //
 // A part of the condition that reads none of the nested values stays in the
-// filter, ahead of the flags: ClickHouse evaluates the operands of an AND, an
+// filter, ahead of the flag: ClickHouse evaluates the operands of an AND, an
 // OR and an if() only for the rows the ones before leave undecided, so a row
-// the detected_level settles never computes the run.
+// the detected_level settles never computes the run. There is one flag at
+// most, since each read of the run's column adds to the planning time.
 func (run *stageRun) nestCondition(alias string) {
 	filter, ok := run.end.(*chplan.Filter)
 	if !ok {
@@ -204,7 +217,9 @@ func (run *stageRun) nestCondition(alias string) {
 		split.values[layer.Projections[0].Alias] = true
 	}
 	filter.Predicate = split.condition(filter.Predicate)
-	run.nested = append(run.nested, split.flags...)
+	if split.flag != nil {
+		run.nested = append(run.nested, split.flag)
+	}
 }
 
 // conditionSplit divides a filter's condition between the filter and the run
@@ -212,66 +227,67 @@ func (run *stageRun) nestCondition(alias string) {
 type conditionSplit struct {
 	values map[string]bool
 	alias  string
-	flags  []*chplan.Project
+	// flag computes the part that reads values; nil when none does.
+	flag *chplan.Project
 }
 
-// condition returns e, a condition, with each largest part that reads
-// nothing but values replaced by a flag.
+// condition returns e, a condition, with the smallest part that holds every
+// read of values replaced by the flag, and the operands beside that part put
+// ahead of it.
 func (c *conditionSplit) condition(e chplan.Expr) chplan.Expr {
-	if !chplan.ReadsAnyColumn(e, c.values) {
+	if !c.inside(e) {
 		return e
 	}
-	if !c.settledOutside(e) {
-		flag := c.alias + "_" + strconv.Itoa(len(c.flags))
-		c.flags = append(c.flags, &chplan.Project{Projections: []chplan.Projection{{Expr: e, Alias: flag}}})
-		return &chplan.ColumnRef{Name: flag}
-	}
 	switch v := e.(type) {
 	case *chplan.Binary:
-		var ahead, mixed, inside []chplan.Expr
+		if v.Op != chplan.OpAnd && v.Op != chplan.OpOr {
+			break
+		}
+		var ahead, inside []chplan.Expr
 		for _, operand := range operandsOf(v, v.Op) {
-			switch {
-			case !chplan.ReadsAnyColumn(operand, c.values):
-				ahead = append(ahead, operand)
-			case c.settledOutside(operand):
-				mixed = append(mixed, operand)
-			default:
+			if c.inside(operand) {
 				inside = append(inside, operand)
+			} else {
+				ahead = append(ahead, operand)
 			}
 		}
-		parts := ahead
-		for _, operand := range mixed {
-			parts = append(parts, c.condition(operand))
+		if slices.ContainsFunc(ahead, readsColumn) {
+			return joinOperands(v.Op, append(ahead, c.condition(joinOperands(v.Op, inside))))
 		}
-		if len(inside) > 0 {
-			parts = append(parts, c.condition(joinOperands(v.Op, inside)))
-		}
-		return joinOperands(v.Op, parts)
 	case *chplan.FuncCall:
-		args := make([]chplan.Expr, len(v.Args))
-		for i, arg := range v.Args {
-			args[i] = c.condition(arg)
+		if i := slices.IndexFunc(v.Args, c.inside); c.splitsCall(v, i) {
+			args := slices.Clone(v.Args)
+			args[i] = c.condition(args[i])
+			return &chplan.FuncCall{Fn: v.Fn, Args: args}
 		}
-		return &chplan.FuncCall{Fn: v.Fn, Args: args}
 	}
-	return e
+	c.flag = &chplan.Project{Projections: []chplan.Projection{{Expr: e, Alias: c.alias}}}
+	return &chplan.ColumnRef{Name: c.alias}
 }
 
-// settledOutside reports whether a condition within e, joined to the rest by
-// AND, OR, not() or if(), reads a column and none of values.
-func (c *conditionSplit) settledOutside(e chplan.Expr) bool {
-	if !chplan.ReadsAnyColumn(e, c.values) {
-		read := map[string]bool{}
-		addColumnsRead(read, e)
-		return len(read) > 0
-	}
-	switch v := e.(type) {
-	case *chplan.Binary:
-		return (v.Op == chplan.OpAnd || v.Op == chplan.OpOr) && (c.settledOutside(v.Left) || c.settledOutside(v.Right))
-	case *chplan.FuncCall:
-		return (v.Fn == chplan.FnNot || v.Fn == chplan.FnIf) && slices.ContainsFunc(v.Args, c.settledOutside)
+// splitsCall reports whether the flag of call can be that of its argument
+// first, the first that reads values: call is a not(), or an if() whose
+// condition reads none and only one of whose results does.
+func (c *conditionSplit) splitsCall(call *chplan.FuncCall, first int) bool {
+	switch call.Fn {
+	case chplan.FnNot:
+		return true
+	case chplan.FnIf:
+		return first > 0 && !slices.ContainsFunc(call.Args[first+1:], c.inside)
 	}
 	return false
+}
+
+// inside reports whether e reads one of c's values.
+func (c *conditionSplit) inside(e chplan.Expr) bool {
+	return chplan.ReadsAnyColumn(e, c.values)
+}
+
+// readsColumn reports whether e reads a column.
+func readsColumn(e chplan.Expr) bool {
+	read := map[string]bool{}
+	addColumnsRead(read, e)
+	return len(read) > 0
 }
 
 // markReads records in runs, which sit below consumer, what is read above

@@ -124,6 +124,10 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 // layers of rows computing the rows it returns ([rowLayers.returned]). The
 // limit lets few rows through, so the stages a filter reads are what a query
 // computes for each line.
+//
+// The filters are nested when rows' would be ([rowLayers.nestsAll]), although
+// their conditions alone may stay below [maxConditionExpansion]: ClickHouse
+// plans them in one statement with the layers above the limit.
 func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *syntax.PipelineExpr, s schema.Logs, lc lowerCtx) (*rowLayers, error) {
 	lc.labelsRead = labelNames{}
 	if len(withoutUnreadFormats(pipeline.MultiStages, lc.labelsRead, s, lc)) == len(pipeline.MultiStages) {
@@ -136,7 +140,10 @@ func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *synta
 	if _, err := lowerPipelineStages(pipeline, s, lc, filters); err != nil {
 		return nil, err
 	}
-	filters.returned = rows.layers
+	for _, layer := range rows.layers {
+		filters.returned = append(filters.returned, chplan.CloneNode(&chplan.Project{Projections: layer.Projections}).(*chplan.Project))
+	}
+	filters.nestsAll = rows.nestsFilters()
 	return filters, nil
 }
 

@@ -58,6 +58,9 @@ type rowLayers struct {
 	// that [rowLayers.hoist] puts above the limit in place of this stack's
 	// own ([filteredApart]).
 	returned []*chplan.Project
+	// nestsAll makes [rowLayers.nestStages] nest the stages below every
+	// filter, whatever the size of its condition.
+	nestsAll bool
 	// atScan are the nodes [rowLayers.gatherAtScan] moved into the stream
 	// scan's scope; seal marks the Project that reads them.
 	atScan []chplan.Node

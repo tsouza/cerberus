@@ -19,6 +19,11 @@ type labelNames map[string]bool
 // lowering narrows from the text of the query
 // ([narrowIdentityByProjection]), and the labels a `by` names. After an
 // `| unwrap` it is every label.
+//
+// This relies on an ungrouped series carrying only the stream's labels. Once
+// it carries the labels a parser or a `| label_format` adds, as reference
+// Loki's does (#4973), an ungrouped query reads every label, and this must
+// return nil for it.
 func labelsReadAfterPipeline(e *syntax.RangeAggregationExpr, lc lowerCtx) labelNames {
 	// The arms of a `variants` share one row stage only when they read the
 	// same labels.
