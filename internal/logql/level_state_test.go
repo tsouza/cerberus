@@ -281,3 +281,25 @@ func TestMapReadWithoutStructuredMetadata(t *testing.T) {
 		t.Errorf("the label is %s where %s", value, present)
 	}
 }
+
+// TestRangeAggregationReadsTheLabelTheStagesLeft pins the reads a range
+// aggregation adds to its pipeline: the unwrap source, the filters after
+// `| unwrap`, and the level of the series identity.
+func TestRangeAggregationReadsTheLabelTheStagesLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		query, holds string
+		lacks        string
+	}{
+		{query: `sum_over_time({job="j"} | drop zone | unwrap k8s_pod [1m])`, holds: "`ResourceAttributes`['k8s.pod']"},
+		{query: `sum_over_time({job="j"} | logfmt | drop detected_level | unwrap n | detected_level="error" [1m])`, holds: "false", lacks: "_logql_detected_level"},
+		{query: `count_over_time({job="j"} | drop detected_level="error" | detected_level="info" [1m])`, holds: "has(array('info', 'inf', 'information'), lower("},
+		{query: `count_over_time({job="j"} | drop detected_level [1m])`, holds: "`ResourceAttributes`", lacks: "_logql_detected_level"},
+		{query: `count_over_time({job="j"} | drop detected_level="error" [1m])`, holds: "if(not(has(array('error', 'err'), lower("},
+	} {
+		sql := emittedStatement(t, logPlan(t, tc.query, LowerOpts{}))
+		if !strings.Contains(sql, tc.holds) || (tc.lacks != "" && strings.Contains(sql, tc.lacks)) {
+			t.Errorf("%s: the statement is\n%s\nwant it to hold %q and lack %q", tc.query, sql, tc.holds, tc.lacks)
+		}
+	}
+}
