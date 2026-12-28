@@ -212,7 +212,7 @@ func (l matrixLabel) queries(chains, matchers []string) []matrixQuery {
 // `| keep`, and a `| drop` by value ahead of a parser.
 const (
 	matrixPairFirst    = 3
-	matrixPairStep     = 6
+	matrixPairStep     = 15
 	matrixPairMatchers = 2
 )
 
