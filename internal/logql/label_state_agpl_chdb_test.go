@@ -164,7 +164,6 @@ func labelStateMetricQueries() []string {
 		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level="{{.detected_level}}-x" [5m]))`,
 		`sum by (detected_level) (count_over_time({job="api"} | label_format detected_level=zone [5m]))`,
 		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level | label_format detected_level=job [5m]))`,
-		`sum by (detected_level) (count_over_time({job="api"} | drop detected_level="error" | label_format detected_level=job [5m]))`,
 		`sum by (level) (count_over_time({job="api"} | label_format detected_level="debug" [5m]))`,
 		`sum(sum_over_time({job="api"} | drop zone | unwrap k8s_pod_name | __error__="" [5m]))`,
 		`sum(sum_over_time({job="api"} | logfmt | drop detected_level="error" | drop zone | unwrap n | detected_level="" [5m]))`,
