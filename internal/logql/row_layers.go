@@ -46,6 +46,8 @@ import (
 type rowLayers struct {
 	node   chplan.Node
 	layers []*chplan.Project
+	// maps names the map columns of the logs table.
+	maps []string
 	// passes are the nodes [rowLayers.hoist] wrapped the filtered rows in;
 	// seal walks through them, and gives a Project among them exactly the
 	// columns read above it.

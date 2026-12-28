@@ -31,6 +31,10 @@ const stageBlockAliasPrefix = "_logql_stages_"
 // for the filter above it ([stageRun.nestCondition]).
 const stageConditionAliasPrefix = "_logql_kept_"
 
+// stageMapPrefix starts the lambda parameter a block binds a map column of
+// the table to; the parameters are numbered in the order of the columns.
+const stageMapPrefix = "_logql_map_"
+
 // maxRunLayers bounds the layers one run nests: each value bound for the ones
 // after it nests their text in one more lambda, and ClickHouse refuses a
 // statement whose text nests deeper than max_parser_depth, 1000 by default.
@@ -98,7 +102,7 @@ func (r *rowLayers) nestStages(consumer *chplan.Project, carry []string) {
 	var below *stageBlock
 	for i, run := range runs {
 		if len(run.nested) > 0 {
-			below = run.block(stageBlockAliasPrefix+strconv.Itoa(i), below, ahead)
+			below = run.block(stageBlockAliasPrefix+strconv.Itoa(i), below, ahead, r.maps)
 			for _, layer := range below.layers() {
 				r.layers = append(r.layers, layer)
 				layer.Input, node = node, layer
@@ -251,8 +255,9 @@ type stageBlock struct {
 
 // block nests the values of run's nested layers, which read those of the
 // runs below through below, the block of the nearest one that has nested
-// layers, or nil, and those of ahead from their own columns.
-func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]bool) *stageBlock {
+// layers, or nil, and those of ahead from their own columns. tableMapColumns
+// are the map columns of the logs table.
+func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]bool, tableMapColumns []string) *stageBlock {
 	b := &stageBlock{alias: alias}
 	bound := map[string]chplan.Expr{}
 	if below != nil {
@@ -263,24 +268,39 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 			}
 		}
 	}
-	reads := map[string]int{}
+	reads, tableMaps := map[string]int{}, stageMaps{maps: tableMapColumns}
 	for _, layer := range run.nested {
 		countReads(reads, layer.Projections[0].Expr)
+		tableMaps.noteWhole(layer.Projections[0].Expr)
 	}
 	// Each binding is a lambda of its own. A value read in one place is
 	// written there, and consecutive values that do not read each other share
 	// one; a value ahead of the stages is bound first when they read it more
-	// than once.
-	var bindings []stageBinding
+	// than once. So is a map column of the table they read whole, as a map with
+	// plain String keys: ClickHouse copies what a lambda reads from outside it
+	// once per element, at each level of nesting, and copying the table's
+	// LowCardinality keys takes more CPU than the stages themselves.
+	// The column of the block below is bound with them.
+	var first stageBinding
+	if below != nil && (len(b.names) > 0 || slices.ContainsFunc(below.names, func(name string) bool { return reads[name] > 0 })) {
+		first.add(below.column(), &chplan.ColumnRef{Name: below.column()})
+	}
 	for _, name := range slices.Sorted(maps.Keys(ahead)) {
-		if reads[name] <= 1 {
-			continue
+		if reads[name] > 1 {
+			first.add(name, &chplan.ColumnRef{Name: name})
+			bound[name] = &chplan.BareIdent{Name: name}
 		}
-		if len(bindings) == 0 {
-			bindings = append(bindings, stageBinding{})
+	}
+	for i, name := range tableMapColumns {
+		if slices.Contains(tableMaps.whole, name) {
+			param := stageMapPrefix + strconv.Itoa(i)
+			first.add(param, castToLabelMap(&chplan.ColumnRef{Name: name}))
+			bound[name] = &chplan.BareIdent{Name: param}
 		}
-		bindings[0].add(name, &chplan.ColumnRef{Name: name})
-		bound[name] = &chplan.BareIdent{Name: name}
+	}
+	var bindings []stageBinding
+	if len(first.params) > 0 {
+		bindings = append(bindings, first)
 	}
 	for _, layer := range run.nested {
 		value := layer.Projections[0]
@@ -300,8 +320,7 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 		}
 		bindings[len(bindings)-1].add(value.Alias, expr)
 	}
-	// The block's value: the names it holds, inside the bindings, inside the
-	// lambda that binds below's column.
+	// The block's value: the names it holds, inside the bindings.
 	held := make([]chplan.Expr, len(b.names))
 	for i, name := range b.names {
 		held[i] = bound[name]
@@ -312,10 +331,6 @@ func (run *stageRun) block(alias string, below *stageBlock, ahead map[string]boo
 	}
 	for _, binding := range slices.Backward(bindings) {
 		b.value = binding.over(b.value)
-	}
-	if below != nil && readsParam(b.value, below.column()) {
-		column := below.column()
-		b.value = stageBinding{params: []string{column}, values: []chplan.Expr{&chplan.ColumnRef{Name: column}}}.over(b.value)
 	}
 	return b
 }

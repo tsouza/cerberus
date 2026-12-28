@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // maxPaths is what [pathCounter.of] answers for any larger count.
@@ -316,7 +317,7 @@ func TestBlockComputesAValueOnceForALambda(t *testing.T) {
 		read: map[string]bool{"kept": true},
 	}
 	inLambda := false
-	chplan.InspectExpr(run.block("block", nil, nil).value, func(e chplan.Expr) bool {
+	chplan.InspectExpr(run.block("block", nil, nil, nil).value, func(e chplan.Expr) bool {
 		if l, ok := e.(*chplan.Lambda); ok {
 			chplan.InspectExpr(l.Body, func(sub chplan.Expr) bool {
 				inLambda = inLambda || sub.Equal(parsed)
@@ -327,5 +328,43 @@ func TestBlockComputesAValueOnceForALambda(t *testing.T) {
 	})
 	if inLambda {
 		t.Error("the value is computed inside the lambda that reads it")
+	}
+}
+
+// TestBlockBindsTableMapsWithPlainKeys pins that no lambda of a block reads a
+// map column of the table whole: ClickHouse would copy its LowCardinality keys once
+// per element at each level of nesting. On ClickHouse 26.3 the first query
+// took 17.2 s of CPU over a million lines so, and 9.8 s with the maps bound.
+func TestBlockBindsTableMapsWithPlainKeys(t *testing.T) {
+	t.Parallel()
+	tableMaps := stageMaps{maps: logMapColumns(schema.DefaultOTelLogs())}
+	for _, query := range nestedStageQueries {
+		blocks := 0
+		chplan.Walk(logPlan(t, query, LowerOpts{LogLineLimit: 100}), func(n chplan.Node) bool {
+			p, ok := n.(*chplan.Project)
+			if !ok {
+				return true
+			}
+			for _, projection := range p.Projections {
+				if !strings.HasPrefix(projection.Alias, stageBlockAliasPrefix) && !strings.HasPrefix(projection.Alias, stageConditionAliasPrefix) {
+					continue
+				}
+				blocks++
+				chplan.InspectExpr(projection.Expr, func(e chplan.Expr) bool {
+					lambda, ok := e.(*chplan.Lambda)
+					if !ok {
+						return true
+					}
+					if tableMaps.readsWhole(lambda.Body) {
+						t.Errorf("%s: a lambda of %s reads a map column whole", query, projection.Alias)
+					}
+					return false
+				})
+			}
+			return true
+		})
+		if blocks == 0 {
+			t.Errorf("%s: no block", query)
+		}
 	}
 }
