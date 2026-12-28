@@ -2,12 +2,12 @@ diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
 index fcbb61bf9..175759d3c 100644
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
-@@ -101,7 +101,9 @@ type stageResult struct {
+@@ -115,7 +115,9 @@ type stageResult struct {
  func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
  	lc.row.rows = rows
  	row := newPipelineRow(s)
--	for i, stage := range reorderLineFilters(e.MultiStages) {
-+	stages := reorderLineFilters(e.MultiStages)
+-	for i, stage := range withoutUnreadFormats(reorderLineFilters(e.MultiStages), lc.labelsRead, s, lc) {
++	stages := withoutUnreadFormats(reorderLineFilters(e.MultiStages), lc.labelsRead, s, lc)
 +	for i := len(stages) - 1; i >= 0; i-- {
 +		stage := stages[i]
  		define := func(part string, expr chplan.Expr) chplan.Expr {
