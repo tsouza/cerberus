@@ -21,11 +21,12 @@ import (
 // The seed of the computed-argument test: native histograms at
 // nativeArgsScales, and at each of the nativeArgsSteps evaluation steps ending
 // at classicMergeEvalTime another level and another bound, so an argument read
-// at the wrong step answers another value.
+// at the wrong step answers another value. The names are short, for a
+// statement carries every spelling a name can be stored under.
 const (
-	nativeArgsHistogram = "native_args_exp_hist"
-	nativeArgsLevel     = "native_args_level"
-	nativeArgsBound     = "native_args_bound"
+	nativeArgsHistogram = "args_exp_hist"
+	nativeArgsLevel     = "level"
+	nativeArgsBound     = "bound"
 	nativeArgsStep      = time.Minute
 	// nativeArgsOctaves is how many powers of two each ladder spans either
 	// side of 1.
@@ -41,21 +42,35 @@ var (
 // nativeArgsQueries are the range queries the test compares with the
 // reference engine: a level or a bound the statement computes per step, over a
 // bare selector and over the operands whose rows reach the quantile through
-// another plan, and infinite bounds, whose log2 has no integer.
+// another plan, infinite bounds, whose log2 has no integer, and bounds of
+// several scalars each, whose statements are near the size ClickHouse parses.
+// The last ones have a level outside [0, 1] or a reader that never reads the
+// value, where the statement computes none.
 var nativeArgsQueries = []string{
-	`histogram_quantile(scalar(native_args_level), native_args_exp_hist)`,
-	`histogram_quantile((time() % 180) / 150, native_args_exp_hist)`,
-	`histogram_quantile(scalar(clamp_max(native_args_level, scalar(native_args_level) / 2)), native_args_exp_hist)`,
-	`histogram_quantiles(native_args_exp_hist, "q", scalar(native_args_level), 0.5)`,
-	`histogram_quantile(scalar(native_args_level), sum by (scale) (native_args_exp_hist))`,
-	`histogram_quantile((time() % 180) / 150, native_args_exp_hist * 2)`,
-	`histogram_fraction(scalar(native_args_bound) - 1, scalar(native_args_bound), native_args_exp_hist)`,
-	`histogram_fraction(-scalar(native_args_bound), (time() % 180) / 40, native_args_exp_hist)`,
-	`histogram_fraction(-scalar(native_args_bound), (time() % 180) / 40, sum by (scale) (native_args_exp_hist))`,
-	`histogram_fraction(-Inf, 2.82842712474619, native_args_exp_hist)`,
-	`histogram_fraction(-1, +Inf, native_args_exp_hist)`,
-	`histogram_fraction(scalar(vector(-Inf)), scalar(native_args_bound), native_args_exp_hist)`,
-	`histogram_fraction(scalar(native_args_bound), scalar(vector(+Inf)), native_args_exp_hist)`,
+	`histogram_quantile(scalar(level), args_exp_hist)`,
+	`histogram_quantile((time() % 180) / 150, args_exp_hist)`,
+	`histogram_quantile(scalar(clamp_max(level, scalar(level) / 2)), args_exp_hist)`,
+	`histogram_quantiles(args_exp_hist, "q", scalar(level), 0.5)`,
+	`histogram_quantile(scalar(level), sum by (scale) (args_exp_hist))`,
+	`histogram_quantile((time() % 180) / 150, args_exp_hist * 2)`,
+	`histogram_fraction(scalar(bound) - 1, scalar(bound), args_exp_hist)`,
+	`histogram_fraction(-scalar(bound), (time() % 180) / 40, args_exp_hist)`,
+	`histogram_fraction(-scalar(bound), (time() % 180) / 40, sum by (scale) (args_exp_hist))`,
+	`histogram_fraction(-Inf, 2.82842712474619, args_exp_hist)`,
+	`histogram_fraction(-1, +Inf, args_exp_hist)`,
+	`histogram_fraction(scalar(vector(-Inf)), scalar(bound), args_exp_hist)`,
+	`histogram_fraction(scalar(bound), scalar(vector(+Inf)), args_exp_hist)`,
+	`histogram_fraction(scalar(level), scalar(bound) + 1, args_exp_hist * 2)`,
+	`histogram_fraction(min_of(scalar(level), 0.7) - 1, scalar(sum(level + scalar(level))) * 3, sum(args_exp_hist))`,
+	`histogram_fraction(scalar(clamp_max(level, scalar(level) / 2)) - 1, scalar(nosuch) * 3, sum by (scale) (args_exp_hist * 2))`,
+	`histogram_quantile(1.5, args_exp_hist)`,
+	`histogram_quantile(-1, args_exp_hist * 2)`,
+	`histogram_quantiles(args_exp_hist, "q", -1, 2)`,
+	`count by (scale) (histogram_quantile(scalar(level), args_exp_hist))`,
+	`count(histogram_quantiles(args_exp_hist, "q", 0.5, 0.9))`,
+	`timestamp(histogram_fraction(0, scalar(bound), args_exp_hist))`,
+	`level and on () histogram_fraction(0, scalar(bound), args_exp_hist{scale="1"})`,
+	`level unless histogram_quantile(0.5, args_exp_hist)`,
 }
 
 // TestNativeHistogramComputedArguments_ExactReference serves nativeArgsQueries

@@ -297,6 +297,10 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	// query over the quantile's input ([hqNativeStages]), and every later
 	// stage and the value read it as a column.
 	row := h.Input.RowType()
+	var constant Frag
+	if h.PhiExpr == nil && hqOutsideDomain(h.Phi) {
+		constant = hqNativeInfinity(InlineLit(h.Phi))
+	}
 	// The quantile reads its input through the ARRAY JOIN materialization
 	// boundary. When every output key is one of the input's own columns, the
 	// fields are read straight off the boundary's tuple, rather than through
@@ -310,7 +314,7 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 		for i, key := range keys {
 			published[i] = hqNativeKey{value: histogramInputField(key.index), alias: key.alias}
 		}
-		return e.emitSelect(hqNativeQuantileRows(stages, h, fields, published))
+		return e.emitSelect(hqNativeQuantileRows(stages, h, constant, fields, published))
 	}
 
 	stages := &hqNativeStages{from: materializeHistogramInput(sub, row)}
@@ -322,7 +326,147 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 			alias: hqNativeKeyName(g, hqNativeGroupAlias(h, i)),
 		}
 	}
-	return e.emitSelect(hqNativeQuantileRows(stages, h, nil, published))
+	return e.emitSelect(hqNativeQuantileRows(stages, h, constant, nil, published))
+}
+
+// hqOutsideDomain reports whether phi is a level whose quantile is an infinity
+// whatever the histogram holds, an empty one included.
+func hqOutsideDomain(phi float64) bool { return phi < 0 || phi > 1 }
+
+// hqNativeInfinity is the quantile at the level phi outside [0, 1].
+func hqNativeInfinity(phi Frag) Frag {
+	return If(Lt(phi, InlineLit(0)), verbatim("-inf"), verbatim("inf"))
+}
+
+// hqUnreadPhi is the level a native quantile whose value nobody reads answers:
+// one outside [0, 1], where the value is a constant.
+const hqUnreadPhi = -1
+
+// withoutUnreadValue is n for a reader that never reads the value of its rows:
+// a copy of n in which the native quantile or the staged histogram_fraction
+// under n's projections and aggregations computes no value, and n itself where
+// there is none, or where they read its value for something else. The rows and
+// their keys are the same.
+//
+// ClickHouse drops a projected value nobody reads, but none of a tuple one of
+// whose elements is read, and both carry their quantities past a sort in one
+// ([hqNativeStages.reduce]). So the statement leaves them out.
+func withoutUnreadValue(n chplan.Node) chplan.Node {
+	switch v := n.(type) {
+	case *chplan.Project:
+		var others []chplan.Expr
+		for _, p := range v.Projections {
+			if p.Alias != hqValueColumn {
+				others = append(others, p.Expr)
+			}
+		}
+		if len(v.Projections) == 0 || readsValue(others) {
+			return n
+		}
+		c := *v
+		if rows, ok := withoutUnreadFields(v.Input, others); ok {
+			c.Input, c.Projections = rows, slices.Clone(v.Projections)
+			for i := range c.Projections {
+				if c.Projections[i].Alias == hqValueColumn {
+					c.Projections[i].Expr = &chplan.LitFloat{}
+				}
+			}
+			return &c
+		}
+		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
+			return &c
+		}
+	case *chplan.Aggregate:
+		if others := aggregateReads(v, func(f chplan.AggFunc) bool { return f.Alias != hqValueColumn }); readsValue(others) {
+			return n
+		}
+		c := *v
+		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
+			return &c
+		}
+	case *chplan.HistogramQuantileNative:
+		c := *v
+		c.Phi, c.PhiExpr = hqUnreadPhi, nil
+		return &c
+	case *chplan.HistogramQuantilesNative:
+		c := *v
+		c.Levels = slices.Clone(v.Levels)
+		for i := range c.Levels {
+			c.Levels[i].Phi = hqUnreadPhi
+		}
+		return &c
+	}
+	return n
+}
+
+// withoutUnreadFields drops from rows, which carries its columns out of an
+// arrayJoin as the fields of one tuple, the fields exprs do not read. ok is
+// false where rows has another shape.
+func withoutUnreadFields(rows chplan.Node, exprs []chplan.Expr) (out chplan.Node, ok bool) {
+	unpacked, ok := rows.(*chplan.Project)
+	if !ok {
+		return nil, false
+	}
+	packed, ok := unpacked.Input.(*chplan.Project)
+	if !ok || len(packed.Projections) != 1 {
+		return nil, false
+	}
+	expr := packed.Projections[0].Expr
+	for _, fn := range []chplan.Fn{chplan.FnArrayJoin, chplan.FnArray} {
+		call, ok := expr.(*chplan.FuncCall)
+		if !ok || call.Fn != fn || len(call.Args) != 1 {
+			return nil, false
+		}
+		expr = call.Args[0]
+	}
+	tuple, ok := expr.(*chplan.FuncCall)
+	if !ok || tuple.Fn != chplan.FnTuple || len(tuple.Args) != len(unpacked.Projections) {
+		return nil, false
+	}
+	row := packed.Projections[0].Alias
+	var values []chplan.Expr
+	var fields []chplan.Projection
+	for i, field := range unpacked.Projections {
+		at := chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.ColumnRef{Name: row}, &chplan.LitInt{V: int64(i + 1)}}}
+		if !at.Equal(field.Expr) {
+			return nil, false
+		}
+		if !slices.ContainsFunc(exprs, func(e chplan.Expr) bool { return chplan.ReadsAnyColumn(e, map[string]struct{}{field.Alias: {}}) }) {
+			continue
+		}
+		values = append(values, tuple.Args[i])
+		at.Args[1] = &chplan.LitInt{V: int64(len(values))}
+		fields = append(fields, chplan.Projection{Expr: &at, Alias: field.Alias})
+	}
+	call := func(fn chplan.Fn, args ...chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: fn, Args: args} }
+	return &chplan.Project{
+		Input: &chplan.Project{Input: packed.Input, Projections: []chplan.Projection{
+			{Expr: call(chplan.FnArrayJoin, call(chplan.FnArray, call(chplan.FnTuple, values...))), Alias: row},
+		}},
+		Projections: fields,
+	}, true
+}
+
+// readsValue reports whether one of exprs reads the value of the rows.
+func readsValue(exprs []chplan.Expr) bool {
+	value := map[string]struct{}{hqValueColumn: {}}
+	return slices.ContainsFunc(exprs, func(e chplan.Expr) bool { return chplan.ReadsAnyColumn(e, value) })
+}
+
+// aggregateReads is what a reads of its input for the functions reads admits:
+// the group keys, the HAVING condition and those functions' arguments. A count
+// reads its argument for its nulls alone, and a column of samples has none.
+func aggregateReads(a *chplan.Aggregate, reads func(chplan.AggFunc) bool) []chplan.Expr {
+	out := slices.Clone(a.GroupBy)
+	if a.Having != nil {
+		out = append(out, a.Having)
+	}
+	for _, f := range a.AggFuncs {
+		if reads(f) && (f.Fn != chplan.FnCount || len(f.Combinators) > 0) {
+			out = append(out, f.Args...)
+		}
+	}
+	return out
 }
 
 // hqNativeKey is one output key of a native quantile: its value over the
@@ -333,9 +477,20 @@ type hqNativeKey struct {
 	alias string
 }
 
+// hqValueColumn is the column a native quantile publishes its value under.
+const hqValueColumn = "Value"
+
 // hqNativeQuantileRows is the quantile's SELECT over the staged rows: each key
-// under its alias, then the quantile as `Value`.
-func hqNativeQuantileRows(stages *hqNativeStages, h *chplan.HistogramQuantileNative, fields map[string]int, keys []hqNativeKey) *QueryBuilder {
+// under its alias, then the quantile as `Value`. constant is the value where
+// the level settles it without the histogram, nil otherwise.
+func hqNativeQuantileRows(stages *hqNativeStages, h *chplan.HistogramQuantileNative, constant Frag, fields map[string]int, keys []hqNativeKey) *QueryBuilder {
+	if constant != nil {
+		sb := NewQuery()
+		for _, key := range keys {
+			sb.SelectAs(key.value, key.alias)
+		}
+		return sb.SelectAs(constant, hqValueColumn).From(stages.from)
+	}
 	keyValues := make([]Frag, len(keys))
 	for i, key := range keys {
 		keyValues[i] = key.value
@@ -345,7 +500,7 @@ func hqNativeQuantileRows(stages *hqNativeStages, h *chplan.HistogramQuantileNat
 	for i, key := range keys {
 		sb.SelectAs(published[i].frag(), key.alias)
 	}
-	return sb.SelectAs(value, "Value").From(stages.from)
+	return sb.SelectAs(value, hqValueColumn).From(stages.from)
 }
 
 // hqNativeGroupAlias is the output alias of GroupBy entry i, or "" when the

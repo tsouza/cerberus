@@ -202,21 +202,69 @@ func TestLower_HistogramFractionRange_ComputedBoundWrittenOnce(t *testing.T) {
 	}
 }
 
+// TestLower_NativeHistogramValue_ComputedOnlyWhereRead checks that a native
+// quantile or fraction whose value the query never reads, or whose level is
+// outside [0, 1], leaves the walk over the buckets out of the statement:
+// ClickHouse keeps the whole tuple the walk's quantities leave their stage in.
+// An instant fraction has no such stage, and ClickHouse drops it unread.
+func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
+	const walk = "arrayCumSum("
+	end := time.Unix(1_700_000_000, 0).UTC()
+	statement := func(query string, start time.Time, step time.Duration) string {
+		sql, _ := emitRange(t, query, start, end, step)
+		return sql
+	}
+	for _, value := range []string{
+		`histogram_quantile(0.5, request_size_exp_hist)`,
+		`histogram_quantile(scalar(level), request_size_exp_hist)`,
+		`histogram_quantiles(request_size_exp_hist, "q", 0.5, 0.9)`,
+		`histogram_fraction(0, scalar(level), request_size_exp_hist)`,
+	} {
+		for reader, reads := range map[string]bool{
+			`level unless %s`:              false,
+			`level and %s`:                 false,
+			`level and level and %s`:       false,
+			`level unless sum by (a) (%s)`: false,
+			`count by (a) (%s)`:            false,
+			`group(%s)`:                    false,
+			`timestamp(%s)`:                false,
+			`%s and level`:                 true,
+			`level or %s`:                  true,
+			`level unless (%s > 1)`:        true,
+			`sum by (a) (%s)`:              true,
+			`count_values("v", %s)`:        true,
+		} {
+			query := fmt.Sprintf(reader, value)
+			statements := map[string]string{"range": statement(query, end.Add(-time.Hour), time.Minute)}
+			if strings.Contains(value, "quantile") {
+				statements["instant"] = statement(query, end, 0)
+			}
+			for form, sql := range statements {
+				if strings.Contains(sql, walk) != reads {
+					t.Errorf("%s %s: the statement walks the buckets: %v, want %v", form, query, !reads, reads)
+				}
+			}
+		}
+	}
+	for query, walks := range map[string]bool{
+		`histogram_quantile(-0.5, request_size_exp_hist)`:          false,
+		`histogram_quantile(1.5, request_size_exp_hist)`:           false,
+		`histogram_quantiles(request_size_exp_hist, "q", -1, 2)`:   false,
+		`histogram_quantiles(request_size_exp_hist, "q", -1, 0.5)`: true,
+		`histogram_quantile(0, request_size_exp_hist)`:             true,
+		`histogram_quantile(1, request_size_exp_hist)`:             true,
+		`histogram_quantile(NaN, request_size_exp_hist)`:           true,
+	} {
+		if sql := statement(query, end.Add(-time.Hour), time.Minute); strings.Contains(sql, walk) != walks {
+			t.Errorf("%s: the statement walks the buckets: %v, want %v", query, !walks, walks)
+		}
+	}
+}
+
 // metricArgsOf counts the arguments of query's range statement equal to metric.
 func metricArgsOf(t *testing.T, query, metric string, end time.Time) int {
 	t.Helper()
-	expr, err := promparse.New().ParseExpr(query)
-	if err != nil {
-		t.Fatalf("ParseExpr(%q): %v", query, err)
-	}
-	plan, err := promql.LowerAtRange(context.Background(), expr, schema.DefaultOTelMetrics(), end.Add(-time.Hour), end, time.Minute)
-	if err != nil {
-		t.Fatalf("LowerAtRange(%q): %v", query, err)
-	}
-	_, args, err := chsql.Emit(context.Background(), plan)
-	if err != nil {
-		t.Fatalf("Emit(%q): %v", query, err)
-	}
+	_, args := emitRange(t, query, end.Add(-time.Hour), end, time.Minute)
 	count := 0
 	for _, arg := range args {
 		if arg == any(metric) {
@@ -227,6 +275,24 @@ func metricArgsOf(t *testing.T, query, metric string, end time.Time) int {
 		t.Fatalf("%s names no %s", query, metric)
 	}
 	return count
+}
+
+// emitRange is query's statement over [start, end] every step.
+func emitRange(t *testing.T, query string, start, end time.Time, step time.Duration) (string, []any) {
+	t.Helper()
+	expr, err := promparse.New().ParseExpr(query)
+	if err != nil {
+		t.Fatalf("ParseExpr(%q): %v", query, err)
+	}
+	plan, err := promql.LowerAtRange(context.Background(), expr, schema.DefaultOTelMetrics(), start, end, step)
+	if err != nil {
+		t.Fatalf("LowerAtRange(%q): %v", query, err)
+	}
+	sql, args, err := chsql.Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Emit(%q): %v", query, err)
+	}
+	return sql, args
 }
 
 // assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly

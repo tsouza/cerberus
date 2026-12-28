@@ -3,6 +3,7 @@ package chsql
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -236,6 +237,10 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 	h.Phi, h.PhiExpr = 0, &chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{
 		&chplan.BareIdent{Name: hqLevelColumn}, &chplan.LitInt{V: hqLevelPhiAt},
 	}}
+	var constant Frag
+	if !slices.ContainsFunc(q.Levels, func(l chplan.HistogramQuantileLevel) bool { return !hqOutsideDomain(l.Phi) }) {
+		constant = hqNativeInfinity(TupleIndex(Col(hqLevelColumn), hqLevelPhiAt))
+	}
 	levels := func(from Frag) Frag {
 		return Subquery(NewQuery().Select(Star(), As(Call("arrayJoin", Call("arrayZip", hqLevelLabels(q.Levels), hqLevelPhis(q.Levels))), hqLevelColumn)).From(from))
 	}
@@ -249,14 +254,14 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 		for i, key := range keys {
 			published[i] = hqNativeKey{value: grouping.levelKey(histogramInputField(key.index), key.alias), alias: key.alias}
 		}
-		return e.emitSelect(hqNativeQuantileRows(stages, &h, fields, published))
+		return e.emitSelect(hqNativeQuantileRows(stages, &h, constant, fields, published))
 	}
 	stages := &hqNativeStages{from: levels(sub)}
 	published := grouping.keys()
 	for i, group := range h.GroupBy {
 		published[i].alias = hqNativeKeyName(group, published[i].alias)
 	}
-	return e.emitSelect(hqNativeQuantileRows(stages, &h, nil, published))
+	return e.emitSelect(hqNativeQuantileRows(stages, &h, constant, nil, published))
 }
 
 // hqLevelPhiAt is the position of a level's phi in the (label, phi) pairs
