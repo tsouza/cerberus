@@ -111,13 +111,9 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 			if got := timeUnixAlias(t, s, pj); got != "anchor_ts" {
 				t.Errorf("range TimeUnix projection = %q, want column ref anchor_ts", got)
 			}
-			input := pj.Input
-			if strings.HasPrefix(q, "histogram_fraction(") {
-				input = assertFractionStage(t, s, input)
-			}
-			fanout, ok := input.(*chplan.RangeBucketFanout)
+			fanout, ok := pj.Input.(*chplan.RangeBucketFanout)
 			if !ok {
-				t.Fatalf("fan-out input = %T, want *chplan.RangeBucketFanout", input)
+				t.Fatalf("Project.Input = %T, want *chplan.RangeBucketFanout", pj.Input)
 			}
 			// The anchor key is implicit (AnchorAlias); the user group key
 			// is the full series identity.
@@ -149,39 +145,6 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 			}
 		})
 	}
-}
-
-// assertFractionStage checks the stage a range histogram_fraction puts between
-// the fan-out and its value: the rows it hands the value come out of one
-// arrayJoin'd tuple and carry no bucket array. It returns the stage's input.
-func assertFractionStage(t *testing.T, s schema.Metrics, node chplan.Node) chplan.Node {
-	t.Helper()
-	fields, ok := node.(*chplan.Project)
-	if !ok {
-		t.Fatalf("fraction stage = %T, want *chplan.Project", node)
-	}
-	row, ok := fields.Input.(*chplan.Project)
-	if !ok || len(row.Projections) != 1 {
-		t.Fatalf("fraction row = %T, want a *chplan.Project of one tuple", fields.Input)
-	}
-	join, ok := row.Projections[0].Expr.(*chplan.FuncCall)
-	if !ok || join.Fn != chplan.FnArrayJoin {
-		t.Fatalf("fraction row expression = %#v, want an arrayJoin", row.Projections[0].Expr)
-	}
-	for _, field := range fields.Projections {
-		if field.Alias == s.PositiveBucketCountsColumn || field.Alias == s.NegativeBucketCountsColumn {
-			t.Errorf("the value's input carries the bucket array %s", field.Alias)
-		}
-		elem, ok := field.Expr.(*chplan.FuncCall)
-		if !ok || elem.Fn != chplan.FnTupleElement || !elem.Args[0].Equal(&chplan.ColumnRef{Name: row.Projections[0].Alias}) {
-			t.Errorf("%s = %#v, want a field of the arrayJoin'd tuple", field.Alias, field.Expr)
-		}
-	}
-	starts, ok := row.Input.(*chplan.Project)
-	if !ok {
-		t.Fatalf("fraction window starts = %T, want *chplan.Project", row.Input)
-	}
-	return starts.Input
 }
 
 // TestLower_HistogramFractionRange_ComputedBoundWrittenOnce checks that a range
@@ -226,8 +189,8 @@ func TestLower_HistogramFraction_ComputedBoundsOfOtherOperands(t *testing.T) {
 // TestLower_NativeHistogramValue_ComputedOnlyWhereRead checks that a native
 // quantile or fraction whose value the query never reads, or whose level is
 // outside [0, 1], leaves the walk over the buckets out of the statement:
-// ClickHouse keeps the whole tuple the walk's quantities leave their stage in.
-// An instant fraction has no such stage, and ClickHouse drops it unread.
+// ClickHouse keeps the whole tuple a quantile's quantities leave their stage
+// in, and a count's argument.
 func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 	const walk = "arrayCumSum("
 	end := time.Unix(1_700_000_000, 0).UTC()
@@ -239,6 +202,7 @@ func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 		`histogram_quantile(0.5, request_size_exp_hist)`,
 		`histogram_quantile(scalar(level), request_size_exp_hist)`,
 		`histogram_quantiles(request_size_exp_hist, "q", 0.5, 0.9)`,
+		`histogram_fraction(0, 2, request_size_exp_hist)`,
 		`histogram_fraction(0, scalar(level), request_size_exp_hist)`,
 	} {
 		for reader, reads := range map[string]bool{
@@ -256,11 +220,10 @@ func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 			`count_values("v", %s)`:        true,
 		} {
 			query := fmt.Sprintf(reader, value)
-			statements := map[string]string{"range": statement(query, end.Add(-time.Hour), time.Minute)}
-			if strings.Contains(value, "quantile") {
-				statements["instant"] = statement(query, end, 0)
-			}
-			for form, sql := range statements {
+			for form, sql := range map[string]string{
+				"range":   statement(query, end.Add(-time.Hour), time.Minute),
+				"instant": statement(query, end, 0),
+			} {
 				if strings.Contains(sql, walk) != reads {
 					t.Errorf("%s %s: the statement walks the buckets: %v, want %v", form, query, !reads, reads)
 				}

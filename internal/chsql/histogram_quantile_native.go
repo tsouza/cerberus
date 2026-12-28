@@ -343,14 +343,15 @@ func hqNativeInfinity(phi Frag) Frag {
 const hqUnreadPhi = -1
 
 // withoutUnreadValue is n for a reader that never reads the value of its rows:
-// a copy of n in which the native quantile or the staged histogram_fraction
-// under n's projections and aggregations computes no value, and n itself where
-// there is none, or where they read its value for something else. The rows and
-// their keys are the same.
+// a copy of n in which the native quantile or histogram_fraction under n's
+// projections and aggregations computes no value, and n itself where there is
+// none, or where they read its value for something else. The rows and their
+// keys are the same.
 //
-// ClickHouse drops a projected value nobody reads, but none of a tuple one of
-// whose elements is read, and both carry their quantities past a sort in one
-// ([hqNativeStages.reduce]). So the statement leaves them out.
+// ClickHouse drops a projected value nobody reads, but analyses it first, and
+// a count reads the value for its nulls. Of a tuple one of whose elements is
+// read it drops nothing, and a quantile carries its quantities past a sort in
+// one ([hqNativeStages.reduce]). So the statement leaves them out.
 func withoutUnreadValue(n chplan.Node) chplan.Node {
 	switch v := n.(type) {
 	case *chplan.Project:
@@ -364,13 +365,11 @@ func withoutUnreadValue(n chplan.Node) chplan.Node {
 			return n
 		}
 		c := *v
-		if rows, ok := withoutUnreadFields(v.Input, others); ok {
-			c.Input, c.Projections = rows, slices.Clone(v.Projections)
-			for i := range c.Projections {
-				if c.Projections[i].Alias == hqValueColumn {
-					c.Projections[i].Expr = &chplan.LitFloat{}
-				}
-			}
+		if at := slices.IndexFunc(v.Projections, func(p chplan.Projection) bool {
+			return p.Alias == hqValueColumn && walksBuckets(p.Expr)
+		}); at >= 0 {
+			c.Projections = slices.Clone(v.Projections)
+			c.Projections[at].Expr = &chplan.LitFloat{}
 			return &c
 		}
 		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
@@ -399,52 +398,16 @@ func withoutUnreadValue(n chplan.Node) chplan.Node {
 	return n
 }
 
-// withoutUnreadFields drops from rows, which carries its columns out of an
-// arrayJoin as the fields of one tuple, the fields exprs do not read. ok is
-// false where rows has another shape.
-func withoutUnreadFields(rows chplan.Node, exprs []chplan.Expr) (out chplan.Node, ok bool) {
-	unpacked, ok := rows.(*chplan.Project)
-	if !ok {
-		return nil, false
-	}
-	packed, ok := unpacked.Input.(*chplan.Project)
-	if !ok || len(packed.Projections) != 1 {
-		return nil, false
-	}
-	expr := packed.Projections[0].Expr
-	for _, fn := range []chplan.Fn{chplan.FnArrayJoin, chplan.FnArray} {
-		call, ok := expr.(*chplan.FuncCall)
-		if !ok || call.Fn != fn || len(call.Args) != 1 {
-			return nil, false
-		}
-		expr = call.Args[0]
-	}
-	tuple, ok := expr.(*chplan.FuncCall)
-	if !ok || tuple.Fn != chplan.FnTuple || len(tuple.Args) != len(unpacked.Projections) {
-		return nil, false
-	}
-	row := packed.Projections[0].Alias
-	var values []chplan.Expr
-	var fields []chplan.Projection
-	for i, field := range unpacked.Projections {
-		at := chplan.FuncCall{Fn: chplan.FnTupleElement, Args: []chplan.Expr{&chplan.ColumnRef{Name: row}, &chplan.LitInt{V: int64(i + 1)}}}
-		if !at.Equal(field.Expr) {
-			return nil, false
-		}
-		if !slices.ContainsFunc(exprs, func(e chplan.Expr) bool { return chplan.ReadsAnyColumn(e, map[string]struct{}{field.Alias: {}}) }) {
-			continue
-		}
-		values = append(values, tuple.Args[i])
-		at.Args[1] = &chplan.LitInt{V: int64(len(values))}
-		fields = append(fields, chplan.Projection{Expr: &at, Alias: field.Alias})
-	}
-	call := func(fn chplan.Fn, args ...chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: fn, Args: args} }
-	return &chplan.Project{
-		Input: &chplan.Project{Input: packed.Input, Projections: []chplan.Projection{
-			{Expr: call(chplan.FnArrayJoin, call(chplan.FnArray, call(chplan.FnTuple, values...))), Alias: row},
-		}},
-		Projections: fields,
-	}, true
+// walksBuckets reports whether e reads a running count of a histogram's
+// buckets, as a histogram_fraction does.
+func walksBuckets(e chplan.Expr) bool {
+	found := false
+	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
+		call, ok := sub.(*chplan.FuncCall)
+		found = found || ok && call.Fn == chplan.FnArrayCumSum
+		return !found
+	})
+	return found
 }
 
 // readsValue reports whether one of exprs reads the value of the rows.
