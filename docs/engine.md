@@ -605,6 +605,17 @@ The emitter is also CH-native rather than ANSI-ish:
   alias's own layer reads, or when the chain with every alias read
   replaced by its expression — what ClickHouse's analyzer does in one
   scope — is past the emitted-SQL byte bound.
+  A label filter whose condition, with every read of a layer's value
+  replaced by that value's own expression, passes 1000 nodes reads its
+  values from one column per run of layers between two filters instead of
+  from a layer each: the run's values are bound as lambda parameters
+  (`arrayMap(v -> …, [value])[1]`) and handed on as a tuple. ClickHouse
+  plans a condition once per path from it to a value, so a layer that
+  reads the labels before it several times, as a `| label_format` rename
+  does, otherwise multiplies the planning time with each stage. A
+  condition on a stage's value is wrapped in `identity()`, which keeps
+  ClickHouse from looking for an index over it. The level a filter reads
+  by itself stays a column of its own.
 - **`WITH RECURSIVE`** for label-set / trace-graph traversal.
 - **Streaming `clickhouse-go/v2` cursor** — bounded RSS, no row buffer
   on the hot path; the engine's `QueryCursor` opens a streaming
