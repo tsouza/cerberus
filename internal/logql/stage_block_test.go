@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/qlcommon"
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
@@ -244,8 +245,9 @@ func lambdaDepth(e chplan.Expr) int {
 	return deepest
 }
 
-// lambdasOfAValue is more lambdas than a stage's own value nests.
-const lambdasOfAValue = 8
+// deepestLambdas bounds how deep the lambdas of a statement may nest. Each
+// one of a stage block takes several levels of the 1000 ClickHouse parses.
+const deepestLambdas = 40
 
 // TestLongChainsStayShallow pins that the lambdas of a chain of stages nest
 // no deeper than one run's: ClickHouse refuses to parse a statement nested
@@ -263,8 +265,8 @@ func TestLongChainsStayShallow(t *testing.T) {
 		}
 		return true
 	})
-	if limit := maxRunLayers + lambdasOfAValue; deepest > limit {
-		t.Errorf("%d lambdas nest, want at most %d", deepest, limit)
+	if deepest > deepestLambdas {
+		t.Errorf("%d lambdas nest, want at most %d", deepest, deepestLambdas)
 	}
 }
 
@@ -331,9 +333,10 @@ func TestBlockComputesAValueOnceForALambda(t *testing.T) {
 	}
 }
 
-// TestBlockBindsTableMapsWithPlainKeys pins that no lambda of a block reads a
-// map column of the table whole: ClickHouse would copy its LowCardinality keys once
-// per element at each level of nesting. On ClickHouse 26.3 the first query
+// TestBlockBindsTableMapsWithPlainKeys pins that a block reads a map column
+// of the table whole only to cast it to plain String keys, outside its
+// lambdas: ClickHouse would copy the column's LowCardinality keys once per
+// element at each level of nesting. On ClickHouse 26.3 the first query
 // took 17.2 s of CPU over a million lines so, and 9.8 s with the maps bound.
 func TestBlockBindsTableMapsWithPlainKeys(t *testing.T) {
 	t.Parallel()
@@ -351,14 +354,22 @@ func TestBlockBindsTableMapsWithPlainKeys(t *testing.T) {
 				}
 				blocks++
 				chplan.InspectExpr(projection.Expr, func(e chplan.Expr) bool {
-					lambda, ok := e.(*chplan.Lambda)
-					if !ok {
-						return true
+					switch v := e.(type) {
+					case *chplan.Lambda:
+						if tableMaps.readsWhole(v.Body) {
+							t.Errorf("%s: a lambda of %s reads a map column whole", query, projection.Alias)
+						}
+						return false
+					case *chplan.FuncCall:
+						return !slices.ContainsFunc(tableMaps.maps, func(m string) bool {
+							return v.Equal(castToLabelMap(&chplan.ColumnRef{Name: m}))
+						})
+					case *chplan.ColumnRef:
+						if slices.Contains(tableMaps.maps, v.Name) {
+							t.Errorf("%s: %s binds %s with its LowCardinality keys", query, projection.Alias, v.Name)
+						}
 					}
-					if tableMaps.readsWhole(lambda.Body) {
-						t.Errorf("%s: a lambda of %s reads a map column whole", query, projection.Alias)
-					}
-					return false
+					return true
 				})
 			}
 			return true
@@ -366,5 +377,27 @@ func TestBlockBindsTableMapsWithPlainKeys(t *testing.T) {
 		if blocks == 0 {
 			t.Errorf("%s: no block", query)
 		}
+	}
+}
+
+// TestBlockBindsEachTableMap pins that a block binds each map column its
+// stages read whole to a parameter of its own.
+func TestBlockBindsEachTableMap(t *testing.T) {
+	t.Parallel()
+	tuple := func(first, second, third chplan.Expr) chplan.Expr {
+		return &chplan.FuncCall{Fn: chplan.FnTuple, Args: []chplan.Expr{first, second, third}}
+	}
+	column := func(name string) chplan.Expr { return &chplan.ColumnRef{Name: name} }
+	param := func(name string) chplan.Expr { return &chplan.BareIdent{Name: name} }
+	run := &stageRun{
+		nested: []*chplan.Project{{Projections: []chplan.Projection{{Expr: tuple(column("C"), column("A"), column("B")), Alias: "labels"}}}},
+		read:   map[string]bool{"labels": true},
+	}
+	want := qlcommon.LetAll(
+		[]string{stageMapPrefix + "0", stageMapPrefix + "1", stageMapPrefix + "2"},
+		[]chplan.Expr{castToLabelMap(column("A")), castToLabelMap(column("B")), castToLabelMap(column("C"))},
+		tuple(param(stageMapPrefix+"2"), param(stageMapPrefix+"0"), param(stageMapPrefix+"1")))
+	if got := run.block("block", nil, nil, []string{"A", "B", "C"}).value; !got.Equal(want) {
+		t.Errorf("the block's value is %#v, want %#v", got, want)
 	}
 }
