@@ -976,9 +976,14 @@ func exprSize(e chplan.Expr) int {
 
 // conjunction ANDs preds left to right.
 func conjunction(preds []chplan.Expr) chplan.Expr {
-	out := preds[0]
-	for _, p := range preds[1:] {
-		out = &chplan.Binary{Op: chplan.OpAnd, Left: out, Right: p}
+	return joinOperands(chplan.OpAnd, preds)
+}
+
+// joinOperands folds operands, of which there is at least one, with op.
+func joinOperands(op chplan.BinaryOp, operands []chplan.Expr) chplan.Expr {
+	out := operands[0]
+	for _, operand := range operands[1:] {
+		out = &chplan.Binary{Op: op, Left: out, Right: operand}
 	}
 	return out
 }

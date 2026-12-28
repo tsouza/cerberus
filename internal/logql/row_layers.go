@@ -494,10 +494,16 @@ func (v layerValues) addTableReads(set tableReads, expr chplan.Expr) {
 
 // conjuncts splits pred into the operands of its top-level ANDs, in order.
 func conjuncts(pred chplan.Expr) []chplan.Expr {
-	if b, ok := pred.(*chplan.Binary); ok && b.Op == chplan.OpAnd {
-		return append(conjuncts(b.Left), conjuncts(b.Right)...)
+	return operandsOf(pred, chplan.OpAnd)
+}
+
+// operandsOf splits e into the operands of its top-level ops, in order; op
+// is AND or OR.
+func operandsOf(e chplan.Expr, op chplan.BinaryOp) []chplan.Expr {
+	if b, ok := e.(*chplan.Binary); ok && b.Op == op {
+		return append(operandsOf(b.Left, op), operandsOf(b.Right, op)...)
 	}
-	return []chplan.Expr{pred}
+	return []chplan.Expr{e}
 }
 
 // stackNode reports whether n is a node seal rewrites: one of the

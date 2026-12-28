@@ -401,3 +401,118 @@ func TestBlockBindsEachTableMap(t *testing.T) {
 		t.Errorf("the block's value is %#v, want %#v", got, want)
 	}
 }
+
+// TestConditionSplitLeavesWhatReadsNoStageInTheFilter pins which parts of a
+// filter's condition a block computes: each largest part that reads its
+// values, and none that a column outside it settles, which stays ahead.
+func TestConditionSplitLeavesWhatReadsNoStageInTheFilter(t *testing.T) {
+	t.Parallel()
+	level := func(v string) chplan.Expr {
+		return &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: detectedLevelAlias}, Right: &chplan.LitString{V: v}}
+	}
+	stage := func(v string) chplan.Expr {
+		return &chplan.Binary{Op: chplan.OpEq, Left: &chplan.ColumnRef{Name: "stage"}, Right: &chplan.LitString{V: v}}
+	}
+	or := func(l, r chplan.Expr) chplan.Expr { return &chplan.Binary{Op: chplan.OpOr, Left: l, Right: r} }
+	and := func(l, r chplan.Expr) chplan.Expr { return &chplan.Binary{Op: chplan.OpAnd, Left: l, Right: r} }
+	flag := func(i int) chplan.Expr { return &chplan.ColumnRef{Name: "kept_" + strconv.Itoa(i)} }
+	yes := &chplan.LitBool{V: true}
+
+	for _, tc := range []struct {
+		name            string
+		condition, want chplan.Expr
+		flags           []chplan.Expr
+	}{
+		{"stage alone", stage("a"), flag(0), []chplan.Expr{stage("a")}},
+		{"two stage conjuncts share a flag", and(stage("a"), stage("b")), flag(0), []chplan.Expr{and(stage("a"), stage("b"))}},
+		{"and", and(stage("a"), level("info")), and(level("info"), flag(0)), []chplan.Expr{stage("a")}},
+		{"or", or(stage("a"), level("info")), or(level("info"), flag(0)), []chplan.Expr{stage("a")}},
+		{"or of three", or(or(stage("a"), level("info")), stage("b")), or(level("info"), flag(0)), []chplan.Expr{or(stage("a"), stage("b"))}},
+		{
+			"or of ands", or(and(level("info"), stage("a")), and(level("warn"), stage("b"))),
+			or(and(level("info"), flag(0)), and(level("warn"), flag(1))),
+			[]chplan.Expr{stage("a"), stage("b")},
+		},
+		{"not", notExpr(or(level("info"), stage("a"))), notExpr(or(level("info"), flag(0))), []chplan.Expr{stage("a")}},
+		{"if on a level", fnCall(chplan.FnIf, level("info"), yes, stage("a")), fnCall(chplan.FnIf, level("info"), yes, flag(0)), []chplan.Expr{stage("a")}},
+		{"a constant settles nothing", or(yes, stage("a")), flag(0), []chplan.Expr{or(yes, stage("a"))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			split := conditionSplit{values: map[string]bool{"stage": true}, alias: "kept"}
+			if got := split.condition(tc.condition); !got.Equal(tc.want) {
+				t.Errorf("the filter keeps %#v, want %#v", got, tc.want)
+			}
+			if len(split.flags) != len(tc.flags) {
+				t.Fatalf("%d flags, want %d", len(split.flags), len(tc.flags))
+			}
+			for i, want := range tc.flags {
+				if got := split.flags[i].Projections[0]; got.Alias != "kept_"+strconv.Itoa(i) || !got.Expr.Equal(want) {
+					t.Errorf("flag %d is %s = %#v, want %#v", i, got.Alias, got.Expr, want)
+				}
+			}
+		})
+	}
+}
+
+// TestLevelSettlesARowAheadOfTheBlock pins that a filter over a block tests
+// the detected_level itself: ClickHouse then computes the block only for the
+// rows the level leaves undecided.
+func TestLevelSettlesARowAheadOfTheBlock(t *testing.T) {
+	t.Parallel()
+	const stages = `{job="lf"} | logfmt | label_format m1=a, m2=b, m3=y`
+	for _, filter := range []string{
+		`detected_level!="error" or m1="3"`,
+		`m1="3" or detected_level!="error"`,
+		`detected_level="error" and m1="3"`,
+	} {
+		tested := false
+		chplan.Walk(logPlan(t, `sum by (n) (count_over_time(`+stages+` | `+filter+` [5m]))`, LowerOpts{}), func(n chplan.Node) bool {
+			switch v := n.(type) {
+			case *chplan.Filter:
+				read := map[string]bool{}
+				addColumnsRead(read, v.Predicate)
+				tested = tested || read[detectedLevelAlias] && read[stageConditionAliasPrefix+"0_0"]
+			case *chplan.Project:
+				for _, projection := range v.Projections {
+					if strings.HasPrefix(projection.Alias, stageBlockAliasPrefix) && chplan.ReadsAnyColumn(projection.Expr, map[string]bool{detectedLevelAlias: true}) {
+						t.Errorf("%s: the block tests the detected_level", filter)
+					}
+				}
+			}
+			return true
+		})
+		if !tested {
+			t.Errorf("%s: no filter tests the detected_level ahead of the block's flag", filter)
+		}
+	}
+}
+
+// TestBlockReadsTheFirstParsersLabels pins that a block over one parser reads
+// the labels from the scan's scope: the parser reads no stage, only the list of
+// the stream's keys beside it, and inside the block its labels would be held
+// for every row at once.
+func TestBlockReadsTheFirstParsersLabels(t *testing.T) {
+	t.Parallel()
+	plan := logPlan(t, `sum by (n) (count_over_time({job="lf"} | logfmt | d > 7ms or d < 1ms [5m]))`, LowerOpts{})
+	blocks := 0
+	chplan.Walk(plan, func(n chplan.Node) bool {
+		p, ok := n.(*chplan.Project)
+		if !ok {
+			return true
+		}
+		for _, projection := range p.Projections {
+			if !strings.HasPrefix(projection.Alias, stageBlockAliasPrefix) {
+				continue
+			}
+			blocks++
+			if chplan.ReadsAnyColumn(projection.Expr, map[string]bool{schema.DefaultOTelLogs().BodyColumn: true}) {
+				t.Errorf("%s parses the line", projection.Alias)
+			}
+		}
+		return true
+	})
+	if blocks != 1 {
+		t.Errorf("%d blocks, want 1", blocks)
+	}
+}

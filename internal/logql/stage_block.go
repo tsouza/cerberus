@@ -184,32 +184,94 @@ func splitRuns(items []chplan.Node, nested map[*chplan.Project]bool) []*stageRun
 }
 
 // nestCondition makes what the filter above run reads of run's nested values
-// one more of them, alias: the filter then reads a flag, and the values
-// themselves leave the run only for what else reads them. ClickHouse's
-// analyzer visits the run's column once per read of a value it holds, and a
-// condition on a converted value reads several of them several times.
+// more of them, named alias followed by their number: the filter then reads
+// flags, and the values themselves leave the run only for what else reads
+// them. ClickHouse's analyzer visits the run's column once per read of a
+// value it holds, and a condition on a converted value reads several of them
+// several times.
+//
+// A part of the condition that reads none of the nested values stays in the
+// filter, ahead of the flags: ClickHouse evaluates the operands of an AND, an
+// OR and an if() only for the rows the ones before leave undecided, so a row
+// the detected_level settles never computes the run.
 func (run *stageRun) nestCondition(alias string) {
 	filter, ok := run.end.(*chplan.Filter)
 	if !ok {
 		return
 	}
-	values := map[string]bool{}
+	split := conditionSplit{values: map[string]bool{}, alias: alias}
 	for _, layer := range run.nested {
-		values[layer.Projections[0].Alias] = true
+		split.values[layer.Projections[0].Alias] = true
 	}
-	var inside, outside []chplan.Expr
-	for _, conjunct := range conjuncts(filter.Predicate) {
-		if chplan.ReadsAnyColumn(conjunct, values) {
-			inside = append(inside, conjunct)
-		} else {
-			outside = append(outside, conjunct)
+	filter.Predicate = split.condition(filter.Predicate)
+	run.nested = append(run.nested, split.flags...)
+}
+
+// conditionSplit divides a filter's condition between the filter and the run
+// whose values, by alias, it reads.
+type conditionSplit struct {
+	values map[string]bool
+	alias  string
+	flags  []*chplan.Project
+}
+
+// condition returns e, a condition, with each largest part that reads
+// nothing but values replaced by a flag.
+func (c *conditionSplit) condition(e chplan.Expr) chplan.Expr {
+	if !chplan.ReadsAnyColumn(e, c.values) {
+		return e
+	}
+	if !c.settledOutside(e) {
+		flag := c.alias + "_" + strconv.Itoa(len(c.flags))
+		c.flags = append(c.flags, &chplan.Project{Projections: []chplan.Projection{{Expr: e, Alias: flag}}})
+		return &chplan.ColumnRef{Name: flag}
+	}
+	switch v := e.(type) {
+	case *chplan.Binary:
+		var ahead, mixed, inside []chplan.Expr
+		for _, operand := range operandsOf(v, v.Op) {
+			switch {
+			case !chplan.ReadsAnyColumn(operand, c.values):
+				ahead = append(ahead, operand)
+			case c.settledOutside(operand):
+				mixed = append(mixed, operand)
+			default:
+				inside = append(inside, operand)
+			}
 		}
+		parts := ahead
+		for _, operand := range mixed {
+			parts = append(parts, c.condition(operand))
+		}
+		if len(inside) > 0 {
+			parts = append(parts, c.condition(joinOperands(v.Op, inside)))
+		}
+		return joinOperands(v.Op, parts)
+	case *chplan.FuncCall:
+		args := make([]chplan.Expr, len(v.Args))
+		for i, arg := range v.Args {
+			args[i] = c.condition(arg)
+		}
+		return &chplan.FuncCall{Fn: v.Fn, Args: args}
 	}
-	if len(inside) == 0 {
-		return
+	return e
+}
+
+// settledOutside reports whether a condition within e, joined to the rest by
+// AND, OR, not() or if(), reads a column and none of values.
+func (c *conditionSplit) settledOutside(e chplan.Expr) bool {
+	if !chplan.ReadsAnyColumn(e, c.values) {
+		read := map[string]bool{}
+		addColumnsRead(read, e)
+		return len(read) > 0
 	}
-	run.nested = append(run.nested, &chplan.Project{Projections: []chplan.Projection{{Expr: conjunction(inside), Alias: alias}}})
-	filter.Predicate = conjunction(append(outside, &chplan.ColumnRef{Name: alias}))
+	switch v := e.(type) {
+	case *chplan.Binary:
+		return (v.Op == chplan.OpAnd || v.Op == chplan.OpOr) && (c.settledOutside(v.Left) || c.settledOutside(v.Right))
+	case *chplan.FuncCall:
+		return (v.Fn == chplan.FnNot || v.Fn == chplan.FnIf) && slices.ContainsFunc(v.Args, c.settledOutside)
+	}
+	return false
 }
 
 // markReads records in runs, which sit below consumer, what is read above
