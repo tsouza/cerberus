@@ -19,9 +19,9 @@ import (
 // times, as each rename of a `| label_format` does, multiplies that size, so
 // a few stages reach hundreds of thousands of nodes. Past the bound
 // [rowLayers.nestStages] computes the stages the filter reads in lambdas,
-// whose bodies ClickHouse does not visit. Below it the layers plan in about
-// the time the lambdas do.
-const maxConditionExpansion = 1000
+// whose bodies ClickHouse does not visit. Below it the layers take less CPU
+// and memory than the lambdas, which hold every value of a block at once.
+const maxConditionExpansion = 5000
 
 // stageBlockAliasPrefix starts the alias of each column
 // [rowLayers.nestStages] defines; the columns are numbered from the scan up.
@@ -30,6 +30,13 @@ const stageBlockAliasPrefix = "_logql_stages_"
 // stageConditionAliasPrefix starts the alias of the condition a run computes
 // for the filter above it ([stageRun.nestCondition]).
 const stageConditionAliasPrefix = "_logql_kept_"
+
+// maxRunLayers bounds the layers one run nests: each value bound for the ones
+// after it nests their text in one more lambda, and ClickHouse refuses a
+// statement whose text nests deeper than max_parser_depth, 1000 by default.
+// A run past the bound continues in one of its own, which reads the first
+// through its column.
+const maxRunLayers = 32
 
 // nestStages rewrites the stack below consumer when a filter's condition
 // expands past [maxConditionExpansion]. The values up to that filter that a
@@ -139,7 +146,7 @@ func deepFilters(items []chplan.Node, defs map[string]chplan.Expr) int {
 
 // stageRun is the layers of a stack between two of its other nodes: the ones
 // [rowLayers.nestStages] nests, those it leaves as layers, and the node above
-// them, nil for the last run.
+// them, nil for the last run and for one that reached [maxRunLayers].
 type stageRun struct {
 	nested, rest []*chplan.Project
 	end          chplan.Node
@@ -156,6 +163,10 @@ func splitRuns(items []chplan.Node, nested map[*chplan.Project]bool) []*stageRun
 		layer, isLayer := item.(*chplan.Project)
 		switch {
 		case isLayer && nested[layer]:
+			if len(run.nested) == maxRunLayers {
+				run = &stageRun{}
+				runs = append(runs, run)
+			}
 			run.nested = append(run.nested, layer)
 		case isLayer && len(layer.Projections) > 0:
 			run.rest = append(run.rest, layer)

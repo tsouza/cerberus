@@ -90,19 +90,19 @@ func (p pathCounter) of(e chplan.Expr, input chplan.Node) int {
 	return paths
 }
 
-// conditionPathsPerStage bounds what one more stage may add to
-// [conditionPaths] of a query of [TestFilterConditionGrowsLinearlyWithStages].
+// conditionPathsPerStage bounds what each stage may add to [conditionPaths]
+// of a query past [maxConditionExpansion].
 const conditionPathsPerStage = 400
 
 // TestFilterConditionGrowsLinearlyWithStages pins that the condition a label
-// filter hands ClickHouse grows by a bounded amount with each stage ahead of
-// it, whatever the stages are and in log and metric queries alike. Each
-// stage that reads the labels before it several times otherwise multiplies
-// the condition: three renames between parsers took ClickHouse seconds to
-// plan.
+// filter hands ClickHouse stays within [maxConditionExpansion] and a bounded
+// amount for each stage ahead of it, whatever the stages are and in log and
+// metric queries alike. Each stage that reads the labels before it several
+// times otherwise multiplies the condition: three renames between parsers
+// took ClickHouse seconds to plan.
 func TestFilterConditionGrowsLinearlyWithStages(t *testing.T) {
 	t.Parallel()
-	const longest = 6
+	const longest = 9
 	for name, stage := range map[string]string{
 		"rename":                   ` | label_format m1=a`,
 		"rename then logfmt":       ` | label_format m1=a | logfmt`,
@@ -133,16 +133,11 @@ func TestFilterConditionGrowsLinearlyWithStages(t *testing.T) {
 		} {
 			t.Run(name+"/"+kind, func(t *testing.T) {
 				t.Parallel()
-				paths := func(stages int) int {
-					return conditionPaths(t, logPlan(t, wrap[0]+strings.Repeat(stage, stages)+wrap[1], LowerOpts{LogLineLimit: 100}))
-				}
-				before := paths(1)
-				for stages := 2; stages <= longest; stages++ {
-					now := paths(stages)
-					if now-before > conditionPathsPerStage {
-						t.Errorf("%d stages: the condition has %d paths, %d more than with one stage less; want at most %d more", stages, now, now-before, conditionPathsPerStage)
+				for stages := 1; stages <= longest; stages++ {
+					paths := conditionPaths(t, logPlan(t, wrap[0]+strings.Repeat(stage, stages)+wrap[1], LowerOpts{LogLineLimit: 100}))
+					if limit := maxConditionExpansion + conditionPathsPerStage*stages; paths > limit {
+						t.Errorf("%d stages: the condition has %d paths, want at most %d", stages, paths, limit)
 					}
-					before = now
 				}
 			})
 		}
@@ -156,8 +151,8 @@ var nestedStageQueries = []string{
 	`{job="j"} | logfmt | label_format a=num, b=env | logfmt | a > 10 | label_format c=a | logfmt | c < 100`,
 	`{job="j"} | label_format a=num | a > 1 | label_format b=a, a=env | b > 10 | a="prod"`,
 	`{job="j"} | logfmt | label_format a=num | logfmt | a != 7 | label_format b=env | b="prod"`,
-	`{job="j"} | logfmt | label_format a=num | logfmt | a > 10 | __error__=""`,
-	`{job="j"} | logfmt | label_format a=env | logfmt | a > 10 | __error__!=""`,
+	`{job="j"} | logfmt | label_format a=num, b=env | logfmt | a > 10 | __error__=""`,
+	`{job="j"} | logfmt | label_format a=env, b=num | logfmt | a > 10 | __error__!=""`,
 	`{job="j"} | label_format a=lvl, num=env | a > 10 | label_format b=a | num > 1 | b="error"`,
 	`{job="j"} | drop num="70" | label_format a=num | a >= 7 | drop a="7" | label_format b=a | b != 7`,
 	`{job="j"} | logfmt | label_format a=num, env=tenant | logfmt | a > 10 | env="t2"`,
@@ -236,6 +231,24 @@ func TestNestedStageQueriesNest(t *testing.T) {
 	for _, query := range nestedStageQueries {
 		if !nestsStages(logPlan(t, query, LowerOpts{LogLineLimit: 100})) {
 			t.Errorf("%s: no stage nests", query)
+		}
+	}
+}
+
+// TestShortChainsKeepTheirLayers pins that a filter on a parsed label or on a
+// value one conversion fails for reads the layers themselves: on these the
+// nested form took up to 43% more CPU and twice the memory.
+func TestShortChainsKeepTheirLayers(t *testing.T) {
+	t.Parallel()
+	for _, query := range []string{
+		`{job="lf"} | logfmt | n > 1`,
+		`{job="lf"} | logfmt | label_format m1=a | n != 3`,
+		`sum_over_time({job="lf"} | logfmt | unwrap spans | status >= 500 [5m])`,
+		`sum_over_time({job="lf"} | logfmt | unwrap duration(d) | __error__="" [5m])`,
+		`sum by (n) (count_over_time({job="lf"} | logfmt | line_format "{{.msg}}" | logfmt | label_format m="{{.n}}x" | m!="3x" [5m]))`,
+	} {
+		if nestsStages(logPlan(t, query, LowerOpts{LogLineLimit: 100})) {
+			t.Errorf("%s: the stages nest", query)
 		}
 	}
 }
