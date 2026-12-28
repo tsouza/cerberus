@@ -374,9 +374,21 @@ func assertServerMaxThreads(ctx context.Context, t *testing.T, s *server, want s
 // runs a statement on by default.
 const classicServerTwoThreads = "auto(2)"
 
-// TestClassicWindow_OutcomesAcrossBuilds serves the instant
+// TestClassicWindow_OutcomesOnBuild268 checks every probe's outcome on 26.8
+// (checkClassicWindowOutcomes).
+func TestClassicWindow_OutcomesOnBuild268(t *testing.T) {
+	checkClassicWindowOutcomes(t, classicBuild268)
+}
+
+// TestClassicWindow_OutcomesOnBuild266 checks every probe's outcome on 26.6
+// (checkClassicWindowOutcomes).
+func TestClassicWindow_OutcomesOnBuild266(t *testing.T) {
+	checkClassicWindowOutcomes(t, classicBuild266)
+}
+
+// checkClassicWindowOutcomes serves the instant
 // classic-histogram quantile through the production handler under the 1 GiB
-// query memory cap and the default resource bounds, on each build, on a
+// query memory cap and the default resource bounds, on image, on a
 // server running a statement on two threads. Each probe of
 // classicWindowSeriesProbes, classicWindowManySeriesProbes and
 // classicWindowShortSeriesProbes gets the outcome it pins for the build: the
@@ -386,27 +398,24 @@ const classicServerTwoThreads = "auto(2)"
 // per-series ceiling alone, HTTP 422 with the per-series check's message below
 // half the cap. Each single-series statement that reads its whole series uses
 // at most classicTwoThreadPeakThreads threads.
-func TestClassicWindow_OutcomesAcrossBuilds(t *testing.T) {
+func checkClassicWindowOutcomes(t *testing.T, image string) {
+	t.Helper()
 	probes := slices.Concat(classicWindowSeriesProbes, classicWindowManySeriesProbes, classicWindowShortSeriesProbes)
 	checkClassicWindowProbes(t, probes)
-	for _, image := range classicMergeBuilds {
-		t.Run(image, func(t *testing.T) {
-			ctx := context.Background()
-			s := startServer(ctx, t, image)
-			if err := ddl.Apply(ctx, s.admin.Conn(), []ddl.Signal{ddl.Metrics}); err != nil {
-				t.Fatalf("%s: apply DDL: %v", s.image, err)
-			}
-			assertServerMaxThreads(ctx, t, s, classicServerTwoThreads)
-			mux := classicMergeMux(ctx, t, s, "auto")
-			for _, p := range probes {
-				runClassicWindowProbe(ctx, t, s, image, mux, p, classicWindowAtTwoThreads)
-			}
-		})
+	ctx := context.Background()
+	s := startServer(ctx, t, image)
+	if err := ddl.Apply(ctx, s.admin.Conn(), []ddl.Signal{ddl.Metrics}); err != nil {
+		t.Fatalf("%s: apply DDL: %v", s.image, err)
+	}
+	assertServerMaxThreads(ctx, t, s, classicServerTwoThreads)
+	mux := classicMergeMux(ctx, t, s, "auto")
+	for _, p := range probes {
+		runClassicWindowProbe(ctx, t, s, image, mux, p, classicWindowAtTwoThreads)
 	}
 }
 
 // TestClassicWindow_SeriesCeilingAt16Threads serves
-// classicWindowSeriesProbes as TestClassicWindow_OutcomesAcrossBuilds does,
+// classicWindowSeriesProbes as checkClassicWindowOutcomes does,
 // on a server whose default profile runs a statement on sixteen threads, and
 // requires the outcome each probe pins at two threads while its statement
 // uses more than classicTwoThreadPeakThreads threads: the series is read in

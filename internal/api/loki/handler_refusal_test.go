@@ -98,6 +98,110 @@ var vectorMatchRefusals = []vectorMatchRefusal{
 		guard: chplan.GroupingLabelsMessage,
 		want:  lokiGroupingLabels,
 	},
+	// Loki checks the "one" operand for duplicates where the other operand
+	// holds no series at all, and at a step where it holds none.
+	{
+		name:  "one-to-one with no left stream",
+		query: `count_over_time({job="none"}[5m]) * on() count_over_time({job="api"}[5m])`,
+		guard: chplan.ManyToManyMatchMessage,
+		want:  lokiDuplicateRight,
+	},
+	{
+		name:  "group_left with no left stream",
+		query: `count_over_time({job="none"}[5m]) * on(job) group_left() count_over_time({job="api"}[5m])`,
+		guard: chplan.ManyToManyMatchMessage,
+		want:  lokiDuplicateRight,
+	},
+	{
+		name:  "group_right with no right stream",
+		query: `count_over_time({job="api"}[5m]) * on(job) group_right() count_over_time({job="none"}[5m])`,
+		guard: chplan.ManyToManyMatchLeftMessage,
+		want:  lokiDuplicateLeft,
+	},
+	{
+		name:  "a comparison with no left stream",
+		query: `count_over_time({job="none"}[5m]) > on(job) count_over_time({job="api"}[5m])`,
+		guard: chplan.ManyToManyMatchMessage,
+		want:  lokiDuplicateRight,
+	},
+	{
+		name:  "an aggregation by a label outside the match, with no right stream",
+		query: `sum by (job, env) (count_over_time({job="api"}[5m])) * on(job) group_right() count_over_time({job="none"}[5m])`,
+		guard: chplan.ManyToManyMatchLeftMessage,
+		want:  lokiDuplicateLeft,
+	},
+	{
+		name:  "topk with no left stream",
+		query: `count_over_time({job="none"}[5m]) * on(job) topk by (job) (5, count_over_time({job="api"}[5m]))`,
+		guard: chplan.ManyToManyMatchMessage,
+		want:  lokiDuplicateRight,
+	},
+	{
+		name:  "a left operand with samples at other steps only",
+		query: `count_over_time({job="api", env="prod"}[2m] offset 5m) * on(job) count_over_time({job="api"}[5m])`,
+		guard: chplan.ManyToManyMatchMessage,
+		want:  lokiDuplicateRight,
+	},
+}
+
+// vectorMatchAnswer is a LogQL vector-vector operation reference Loki
+// answers over the two streams of vectorMatchStreams, and the number of
+// series in its answer.
+type vectorMatchAnswer struct {
+	name   string
+	query  string
+	series int
+}
+
+// vectorMatchAnswers hold no duplicate on either operand. Each leaves a
+// match group of its "one" operand with nothing to pair with, which must
+// neither refuse the query nor add a series.
+var vectorMatchAnswers = []vectorMatchAnswer{
+	{
+		name:   "one-to-one with no left stream",
+		query:  `count_over_time({job="none"}[5m]) * on(env) count_over_time({job="api"}[5m])`,
+		series: 0,
+	},
+	{
+		name:   "one-to-one with no right stream",
+		query:  `count_over_time({job="api"}[5m]) * on(job) count_over_time({job="none"}[5m])`,
+		series: 0,
+	},
+	{
+		name:   "group_right with no right stream",
+		query:  `sum by (job) (count_over_time({job="api"}[5m])) * on(job) group_right() count_over_time({job="none"}[5m])`,
+		series: 0,
+	},
+	{
+		name:   "one-to-one with one right group unmatched",
+		query:  `count_over_time({env="prod"}[5m]) * on(env) count_over_time({job="api"}[5m])`,
+		series: 1,
+	},
+	{
+		name:   "group_left with one right group unmatched",
+		query:  `count_over_time({env="prod"}[5m]) * on(env) group_left(job) count_over_time({job="api"}[5m])`,
+		series: 1,
+	},
+	{
+		name:   "group_right with one left group unmatched",
+		query:  `count_over_time({job="api"}[5m]) * on(env) group_right(job) count_over_time({env="prod"}[5m])`,
+		series: 1,
+	},
+	{
+		name:   "a bool comparison with one right group unmatched",
+		query:  `count_over_time({env="prod"}[5m]) == bool on(env) count_over_time({job="api"}[5m])`,
+		series: 1,
+	},
+	{
+		name:   "on() with one series on each side",
+		query:  `count_over_time({env="prod"}[5m]) * on() vector(5)`,
+		series: 1,
+	},
+	{
+		name:   "group_left on() with two left series",
+		query:  `count_over_time({job="api"}[5m]) * on() group_left() vector(5)`,
+		series: 2,
+	},
 }
 
 // checkVectorMatchRefusals asks the server at baseURL for tc, as a range
@@ -105,7 +209,52 @@ var vectorMatchRefusals = []vectorMatchRefusal{
 // reference Loki's HTTP 500 and text on both.
 func checkVectorMatchRefusals(t *testing.T, baseURL string, tc vectorMatchRefusal) {
 	t.Helper()
-	query := url.QueryEscape(tc.query)
+	askVectorMatch(t, baseURL, tc.query, func(t *testing.T, kind string, status int, raw []byte) {
+		t.Helper()
+		if status != http.StatusInternalServerError {
+			t.Errorf("%s: status: got %d, want 500; body=%s", kind, status, raw)
+		}
+		var body struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("%s: decode body: %v; body=%s", kind, err, raw)
+		}
+		if body.Error != tc.want {
+			t.Errorf("%s: error: got %q, want %q", kind, body.Error, tc.want)
+		}
+	})
+}
+
+// checkVectorMatchAnswers is checkVectorMatchRefusals for a query reference
+// Loki answers: HTTP 200 with tc.series series.
+func checkVectorMatchAnswers(t *testing.T, baseURL string, tc vectorMatchAnswer) {
+	t.Helper()
+	askVectorMatch(t, baseURL, tc.query, func(t *testing.T, kind string, status int, raw []byte) {
+		t.Helper()
+		if status != http.StatusOK {
+			t.Fatalf("%s: status: got %d, want 200; body=%s", kind, status, raw)
+		}
+		var body struct {
+			Data struct {
+				Result []json.RawMessage `json:"result"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("%s: decode body: %v; body=%s", kind, err, raw)
+		}
+		if len(body.Data.Result) != tc.series {
+			t.Errorf("%s: got %d series, want %d; body=%s", kind, len(body.Data.Result), tc.series, raw)
+		}
+	})
+}
+
+// askVectorMatch asks the server at baseURL for query, as a range query over
+// the vectorMatchBase window and as an instant query inside it, and hands
+// each response to check.
+func askVectorMatch(t *testing.T, baseURL, query string, check func(t *testing.T, kind string, status int, raw []byte)) {
+	t.Helper()
+	query = url.QueryEscape(query)
 	for kind, target := range map[string]string{
 		"range": fmt.Sprintf("/loki/api/v1/query_range?query=%s&start=%d&end=%d&step=60",
 			query, vectorMatchBase.UnixNano(), vectorMatchBase.Add(10*time.Minute).UnixNano()),
@@ -121,18 +270,7 @@ func checkVectorMatchRefusals(t *testing.T, baseURL string, tc vectorMatchRefusa
 		if err != nil {
 			t.Fatalf("%s: read body: %v", kind, err)
 		}
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Errorf("%s: status: got %d, want 500; body=%s", kind, resp.StatusCode, raw)
-		}
-		var body struct {
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatalf("%s: decode body: %v; body=%s", kind, err, raw)
-		}
-		if body.Error != tc.want {
-			t.Errorf("%s: error: got %q, want %q", kind, body.Error, tc.want)
-		}
+		check(t, kind, resp.StatusCode, raw)
 	}
 }
 

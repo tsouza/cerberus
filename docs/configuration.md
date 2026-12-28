@@ -209,6 +209,9 @@ entirely and is **rejected in combination with** `_TLS_CA_FILE` or
 Consulted only under `CERBERUS_CH_PROTOCOL=http`; setting any of them under
 `native` is **rejected at startup** (they would be silently ignored).
 
+HTTP redirects are not followed: a redirect response fails the query. Set
+`CERBERUS_CH_ADDR` and `CERBERUS_CH_HTTP_URL_PATH` to the final endpoint.
+
 | Variable                              | Config file | Type   | Default | Description                                                       |
 | ------------------------------------- | ----------- | ------ | ------- | ----------------------------------------------------------------- |
 | `CERBERUS_CH_HTTP_HEADERS`            | —           | string | (empty) | Extra HTTP request headers, `k=v,k2=v2` (e.g. multi-tenant IDs).  |

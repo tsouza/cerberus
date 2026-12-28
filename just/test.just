@@ -282,7 +282,7 @@ test-agpl-oracle:
     go test -timeout 12m -tags agpl_oracle -count=1 -run '^TestAGPLOracleSweep_' ./internal/logql/lsyntax/
     go test -timeout 12m -race -tags agpl_oracle -count=1 ./test/agpl_oracle/... ./internal/thirdparty/tempopb/... ./test/spec/parityoracle/logql/... ./test/spec/parityoracle/traceql/... ./test/property/oracle/logql/...
     go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^Test(LogQL|TraceQL)ReferenceVerdictsAreCurrent$' ./test/surface-parity/...
-    go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^Test(PipelineErrorMessageMatchesUpstream|VectorMatchRefusalTextMatchesUpstream)$' ./internal/api/loki/...
+    go test -timeout 12m -race -tags agpl_oracle -count=1 -run '^Test(PipelineErrorMessageMatchesUpstream|VectorMatchRefusalTextMatchesUpstream|VectorMatchAnswerMatchesUpstream)$' ./internal/api/loki/...
 
 # Run the schema DDL and command auto-create integration tests against real
 # ClickHouse containers (spun up via testcontainers-go). `-p=1` keeps the two
@@ -500,8 +500,7 @@ query-log-integration:
 # against the pinned builds that bracket its upstream fixes, with container
 # CPU and memory limits. Requires Docker; gated behind the `integration` build
 # tag. See test/chserver/doc.go and .github/workflows/strict-scan.yml. SHARD
-# selects one CI shard: `rest`, a `cancellation-<tag>` id, or a test-family id
-# such as `classic-histogram` or `distinct-spill-harm`, as
+# selects one CI shard, a `cancellation-<tag>` or `tests-<n>` id, as
 # `node .github/scripts/ch-server-safety-shards.mjs plan` lists them; the
 # default `all` runs the whole package. CI runs the pull as a step of its own,
 # `just ch-server-safety-pull`, then this recipe with `--no-deps`, so each

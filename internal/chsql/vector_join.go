@@ -45,6 +45,9 @@ func (e *emitter) emitVectorJoin(j *chplan.VectorJoin) error {
 	outerSide := vectorJoinOuterSide(j)
 
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
+	if j.RefuseUnpairedDuplicates {
+		leftGuard, rightGuard = unpairedGuardRole(leftGuard), unpairedGuardRole(rightGuard)
+	}
 	leftFrag, err := e.vectorJoinSideFrag(j, j.Left, "L", leftRole, leftGuard, sideCollision(j.Card, "L", collision))
 	if err != nil {
 		return err
@@ -68,7 +71,7 @@ func (e *emitter) emitVectorJoin(j *chplan.VectorJoin) error {
 		).
 		From(aliasedFrag(leftFrag, "L")).
 		Join(
-			InnerJoin,
+			guardedJoinKind(leftGuard, rightGuard),
 			aliasedFrag(rightFrag, "R"),
 			guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard),
 		)
@@ -608,6 +611,13 @@ func argAndMaxAs(valCol, byCol, alias string) Frag {
 // any joined row whose side counts exceed one (duplicateSeriesGuardFrag): a
 // duplicate fails the query exactly when the other operand has a row to
 // pair it with.
+//
+// Loki's vectorBinop (pkg/logql/evaluator.go) has the same three checks but
+// no short-circuit: it rejects a duplicated "one" side at every step,
+// whether or not the other operand is empty there
+// ([chplan.VectorJoin.RefuseUnpairedDuplicates], guardOneUnpaired). Such a
+// join keeps every row of its "one" side instead of pairing the duplicated
+// ones (guardedJoinKind).
 type joinGuardRole int
 
 const (
@@ -619,8 +629,13 @@ const (
 	// guardOne marks the "one" side when it can hold a duplicate: each row
 	// flags whether its group is duplicated (joinDuplicateAlias).
 	guardOne
-	// guardOther marks the side opposite guardOne: every row carries the
-	// mark (joinMarkAlias) the ON clause pairs with a duplicated group.
+	// guardOneUnpaired marks the "one" side in place of guardOne where a
+	// duplicate is refused with no other-side row to pair it with. The join
+	// is an outer join that keeps every row of this side, so each of its
+	// groups reaches the guard.
+	guardOneUnpaired
+	// guardOther marks the side opposite the "one" side: every row carries
+	// the mark (joinMarkAlias) the ON clause pairs with a duplicated group.
 	guardOther
 	// guardCount marks both sides of a guarded join whose "one" side cannot
 	// hold a duplicate: each publishes its series count alone, and the ON
@@ -679,6 +694,48 @@ func joinGuardRoles(leftRole, rightRole sideRole, card chplan.VectorCard) (joinG
 	return guardNone, guardNone
 }
 
+// unpairedGuardRole is guard for a join that refuses a duplicate no
+// other-side row pairs with: guardOneUnpaired in place of guardOne, any
+// other role unchanged.
+func unpairedGuardRole(guard joinGuardRole) joinGuardRole {
+	if guard == guardOne {
+		return guardOneUnpaired
+	}
+	return guard
+}
+
+// keepsOneSide reports whether a join with these guard roles keeps every
+// row of its "one" side (guardOneUnpaired on a side).
+func keepsOneSide(leftGuard, rightGuard joinGuardRole) bool {
+	return leftGuard == guardOneUnpaired || rightGuard == guardOneUnpaired
+}
+
+// guardedJoinKind is the kind of a join with these guard roles: the outer
+// join that keeps the guardOneUnpaired side's rows, and an INNER JOIN
+// otherwise.
+//
+// Keeping the side is what makes its check certain. ClickHouse ends an
+// INNER JOIN without reading one input when the other is empty, so a check
+// on that input's rows would not run.
+func guardedJoinKind(leftGuard, rightGuard joinGuardRole) JoinKind {
+	if !keepsOneSide(leftGuard, rightGuard) {
+		return InnerJoin
+	}
+	if one, _ := oneSide(leftGuard); one == "L" {
+		return LeftJoin
+	}
+	return RightJoin
+}
+
+// oneSide returns the aliases of a join's "one" side and of the side
+// opposite it, given that a side is guardOne or guardOneUnpaired.
+func oneSide(leftGuard joinGuardRole) (one, other string) {
+	if leftGuard == guardOne || leftGuard == guardOneUnpaired {
+		return "L", "R"
+	}
+	return "R", "L"
+}
+
 // pairsDuplicates reports whether a join with these guard roles pairs a
 // duplicated "one" group with every other-side row (guardOne on a side).
 func pairsDuplicates(leftGuard, rightGuard joinGuardRole) bool {
@@ -733,6 +790,8 @@ func joinGuardColumnsFrags(guard joinGuardRole, count Frag) []Frag {
 			As(Gt(Col(joinSeriesCountAlias), joinSingleSeries), joinDuplicateAlias),
 			As(joinSingleSeries, joinOneAlias),
 		)
+	case guardOneUnpaired:
+		cols = append(cols, As(joinSingleSeries, joinOneAlias))
 	case guardOther:
 		cols = append(cols, As(joinSingleSeries, joinMarkAlias))
 	}
@@ -740,8 +799,8 @@ func joinGuardColumnsFrags(guard joinGuardRole, count Frag) []Frag {
 }
 
 // guardedMatchPredicateFrag returns a join's ON clause. Unless a side
-// pairs duplicates (pairsDuplicates) it is vectorMatchPredicateFrag
-// unchanged. Such a join ORs two disjuncts:
+// is guardOne or guardOneUnpaired it is vectorMatchPredicateFrag unchanged.
+// A join that pairs duplicates (pairsDuplicates) ORs two disjuncts:
 //
 //	(<match> [AND L.ts = R.ts])
 //	OR (<other>._join_mark = <one>._join_dup [AND L.ts = R.ts])
@@ -753,14 +812,15 @@ func joinGuardColumnsFrags(guard joinGuardRole, count Frag) []Frag {
 // requires an equality between the two tables in every disjunct, so
 // `on()`, whose label match is empty, matches through
 // `<other>._join_mark = <one>._join_one` instead.
+//
+// A guardOneUnpaired side's duplicated groups reach the guard unpaired
+// (guardedJoinKind), so its join's ON clause is the first disjunct alone.
 func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, stepAligned bool, leftGuard, rightGuard joinGuardRole) Frag {
-	if !pairsDuplicates(leftGuard, rightGuard) {
+	pairs := pairsDuplicates(leftGuard, rightGuard)
+	if !pairs && !keepsOneSide(leftGuard, rightGuard) {
 		return vectorMatchPredicateFrag(m, attrsCol, tsCol, stepAligned)
 	}
-	one, other := "R", "L"
-	if leftGuard == guardOne {
-		one, other = "L", "R"
-	}
+	one, other := oneSide(leftGuard)
 	mark := qualColFrag(other, joinMarkAlias)
 	matched := []Frag{Eq(mark, qualColFrag(one, joinOneAlias))}
 	if len(m.Labels) > 0 || !m.On {
@@ -771,6 +831,9 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 		sameStep := Eq(qualColFrag("L", tsCol), qualColFrag("R", tsCol))
 		matched = append(matched, sameStep)
 		duplicated = append(duplicated, sameStep)
+	}
+	if !pairs {
+		return And(matched...)
 	}
 	return Or(Paren(And(matched...)), Paren(And(duplicated...)))
 }
@@ -787,6 +850,19 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 // one:
 //
 //	throwIf(greatest(L._join_n, R._join_n) > 1, '<other side's message>') = 0
+//
+// A join that keeps every row of its "one" side (guardOneUnpaired) also
+// holds the rows no other-side row pairs with, whose other-side count is
+// ClickHouse's default, 0. The clause checks them and then drops them, in
+// the same single conjunct:
+//
+//	throwIf(<paired> + throwIf(<one>._join_n > 1, '<…>') > 1, '<…>') < <paired>
+//
+// where <paired> is ifNull(<other>._join_n, 0). A deployment's
+// join_use_nulls=1 fills the count with NULL instead of 0, and ClickHouse
+// turns an outer join into an INNER JOIN when the WHERE clause cannot hold
+// over the fill values: arithmetic on NULL never does. Over 0 the clause
+// still depends on the "one" side's throwIf, so the join keeps its kind.
 //
 // The other side's message is MultipleMatchesMessage for one-to-one
 // matching and GroupingLabelsMessage for group_x (otherSideMessage). A
@@ -814,15 +890,22 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 // ClickHouse requires `throwIf`'s message to be a compile-time constant.
 func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.VectorCard) Frag {
 	other := otherSideMessage(card)
-	if !pairsDuplicates(leftGuard, rightGuard) {
+	keeps := keepsOneSide(leftGuard, rightGuard)
+	if !keeps && !pairsDuplicates(leftGuard, rightGuard) {
 		return seriesCountGuardFrag(Call("greatest", qualColFrag("L", joinSeriesCountAlias), qualColFrag("R", joinSeriesCountAlias)), other)
 	}
-	oneSide, otherSide, oneMessage := "R", "L", chplan.ManyToManyMatchMessage
-	if leftGuard == guardOne {
-		oneSide, otherSide, oneMessage = "L", "R", chplan.ManyToManyMatchLeftMessage
+	oneAlias, otherAlias := oneSide(leftGuard)
+	oneMessage := chplan.ManyToManyMatchMessage
+	if oneAlias == "L" {
+		oneMessage = chplan.ManyToManyMatchLeftMessage
 	}
-	oneCheck := seriesCountCheckFrag(qualColFrag(oneSide, joinSeriesCountAlias), oneMessage)
-	return seriesCountGuardFrag(Add(qualColFrag(otherSide, joinSeriesCountAlias), oneCheck), other)
+	oneCheck := seriesCountCheckFrag(qualColFrag(oneAlias, joinSeriesCountAlias), oneMessage)
+	otherCount := qualColFrag(otherAlias, joinSeriesCountAlias)
+	if keeps {
+		paired := Call("ifNull", otherCount, InlineLit(int64(0)))
+		return Lt(seriesCountCheckFrag(Add(paired, oneCheck), other), paired)
+	}
+	return seriesCountGuardFrag(Add(otherCount, oneCheck), other)
 }
 
 // seriesCountCheckFrag is `throwIf(<count> > 1, '<message>')`: 0 unless it
