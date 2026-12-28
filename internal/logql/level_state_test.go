@@ -247,3 +247,14 @@ func TestDropMatcherComparesTheLevelsSource(t *testing.T) {
 		t.Errorf("the labels are %q, want them to read the level's source alone", got)
 	}
 }
+
+// TestDropMatcherReadsTheDottedSpellingAfterAParser pins that a `| drop`
+// matcher compares a stream label a parser kept under its dotted spelling: a
+// matcher accepting the empty value must not find the label empty.
+func TestDropMatcherReadsTheDottedSpellingAfterAParser(t *testing.T) {
+	t.Parallel()
+	got := emittedColumn(t, logPlan(t, `{job="j"} | logfmt | drop k8s_pod=""`, LowerOpts{}), "_logql_labels_1")
+	if want := "`_logql_labels_0`['k8s.pod']"; !strings.Contains(got, want) {
+		t.Errorf("the labels are\n%s\nwant them to read %s", got, want)
+	}
+}

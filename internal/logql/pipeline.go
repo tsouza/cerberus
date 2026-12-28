@@ -354,10 +354,14 @@ func derivedLevelMatches(row pipelineRow, lc lowerCtx) func(*labels.Matcher) chp
 	return func(m *labels.Matcher) chplan.Expr { return lc.row.derivedLevelMatches(m, row.s) }
 }
 
-// labelMatches is the predicate that m matches row's label of its name.
+// labelMatches is the predicate that m matches row's label of its name, read
+// as the stages after this one will ([pipelineRow.followed]).
 func labelMatches(row pipelineRow, lc lowerCtx, m *labels.Matcher) chplan.Expr {
 	if isDetectedLevelLabel(m.Name) && !row.level.asDerived() {
 		return row.level.matches(m, lc.row.derivedLevelMatches(m, row.s), row.labels)
+	}
+	if got, ok := row.followed(m.Name); ok && !isDetectedLevelLabel(m.Name) {
+		return matcherOn(got.value, m)
 	}
 	return matcherOn(labelValueOf(row, lc, m.Name), m)
 }

@@ -207,8 +207,8 @@ func dottedStages() []string {
 		`| logfmt | drop zone`,
 		`| logfmt | drop k8s_pod_name=""`,
 		`| logfmt | keep k8s_pod_name="p1", job`,
-		`| logfmt | drop k8s_pod_name="p1" | label_format x="y"`,
-		`| logfmt | drop zone | label_format zone=k8s_pod_name`,
+		`| regexp "status=(?P<status>[0-9]+)" | drop k8s_pod_name="p1" | label_format x="y"`,
+		`| regexp "status=(?P<status>[0-9]+)" | drop zone | label_format zone=k8s_pod_name`,
 		"| pattern `status=<status> <_>` | drop k8s_pod_name=\"p1\" | label_format zone=status",
 	}
 }
