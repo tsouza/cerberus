@@ -224,6 +224,49 @@ func TestLongChainsStayLinear(t *testing.T) {
 	}
 }
 
+// lambdaDepth is how many lambdas of e the innermost one sits in, itself
+// included.
+func lambdaDepth(e chplan.Expr) int {
+	deepest := 0
+	root := true
+	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
+		if root {
+			root = false
+			return true
+		}
+		deepest = max(deepest, lambdaDepth(sub))
+		return false
+	})
+	if _, ok := e.(*chplan.Lambda); ok {
+		deepest++
+	}
+	return deepest
+}
+
+// lambdasOfAValue is more lambdas than a stage's own value nests.
+const lambdasOfAValue = 8
+
+// TestLongChainsStayShallow pins that the lambdas of a chain of stages nest
+// no deeper than one run's: ClickHouse refuses to parse a statement nested
+// 1000 levels deep, which 34 parsers each followed by a rename reached.
+func TestLongChainsStayShallow(t *testing.T) {
+	t.Parallel()
+	const pairs = 90
+	query := `sum by (n) (count_over_time({job="lf"}` + strings.Repeat(` | logfmt | label_format m1=a`, pairs) + ` | n!="3" [5m]))`
+	deepest := 0
+	chplan.Walk(logPlan(t, query, LowerOpts{}), func(n chplan.Node) bool {
+		if p, ok := n.(*chplan.Project); ok {
+			for _, column := range p.Projections {
+				deepest = max(deepest, lambdaDepth(column.Expr))
+			}
+		}
+		return true
+	})
+	if limit := maxRunLayers + lambdasOfAValue; deepest > limit {
+		t.Errorf("%d lambdas nest, want at most %d", deepest, limit)
+	}
+}
+
 // TestNestedStageQueriesNest pins that each of [nestedStageQueries] takes the
 // path its comparison with the reference is there for.
 func TestNestedStageQueriesNest(t *testing.T) {
