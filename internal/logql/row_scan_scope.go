@@ -863,8 +863,8 @@ func filtersLevelSource(items []chplan.Node) bool {
 
 // keeps reports whether the moved layer value stays in the scope, given
 // needed, the columns the moved filters and the layers kept above it
-// read: a value something there reads, one that reads no other value but the
-// stream's keys ([streamKeysAlias]), and with levelBesideSource the normalised detected_level when a moved filter
+// read: a value something there reads, one that reads no other value, and
+// with levelBesideSource the normalised detected_level when a moved filter
 // reads its source.
 func (g *scanGather) keeps(scope *scanScope, value chplan.Projection, needed map[string]bool) bool {
 	if needed[value.Alias] {
@@ -875,18 +875,7 @@ func (g *scanGather) keeps(scope *scanScope, value chplan.Projection, needed map
 			return chplan.ReadsAnyColumn(conjunct, levelSourceAliases)
 		})
 	}
-	if !scope.readsLayer(value.Expr) {
-		return true
-	}
-	read := map[string]bool{}
-	addColumnsRead(read, value.Expr)
-	delete(read, streamKeysAlias)
-	for name := range read {
-		if scope.aliases[name] {
-			return false
-		}
-	}
-	return true
+	return !scope.readsLayer(value.Expr)
 }
 
 // scanScope is the part of a stack [rowLayers.gatherAtScan] has moved into

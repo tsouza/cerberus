@@ -46,11 +46,10 @@ func TestLogfmtConflictRename_BareForm(t *testing.T) {
 	sql := emitSQL(t, `{level="error"} | logfmt | level_extracted="warn"`, s)
 
 	// The rename happens inside a mapApply that wraps
-	// extractKeyValuePairs, over the stream's keys. The lambda body emits a tuple(<rename>, v).
+	// extractKeyValuePairs. The lambda body emits a tuple(<rename>, v).
 	wantFragments := []string{
 		"mapApply((k, v) -> tuple(",
-		"if(has(`_logql_stream_keys`, k), concat(k, ?), k), v)",
-		"CAST(mapKeys(`ResourceAttributes`), ?) AS `_logql_stream_keys`",
+		"if(has(CAST(mapKeys(`ResourceAttributes`), ?), k), concat(k, ?), k), v)",
 		"extractKeyValuePairs(`Body`",
 	}
 	for _, want := range wantFragments {
