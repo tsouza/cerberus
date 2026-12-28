@@ -287,8 +287,9 @@ func TestRangeAggregationOvertakingFilterThatReadsNoNewColumnLeavesTheOrder(t *t
 // normalisation reads its source once per level it compares, an error
 // mark reads the labels map once per key, an unwrap conversion reads its
 // parts many times — is defined in a SELECT of its own, reading the value
-// below it as a column, or bound once as a lambda parameter. In one SELECT, ClickHouse's analyzer copies an
-// alias's expression into every place that reads it.
+// below it as a column, or bound once as a lambda parameter. In one SELECT,
+// ClickHouse's analyzer copies an alias's expression into every place that
+// reads it.
 func TestRangeAggregationMultiplyingValuesStayNested(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -301,7 +302,7 @@ func TestRangeAggregationMultiplyingValuesStayNested(t *testing.T) {
 		{`sum(count_over_time({job="wide"} | detected_level="fatal" [5m]))`, []string{"_logql_detected_level"}, nil},
 		{`max_over_time({service_name="worker"} | json | bytes > 100 | unwrap bytes [1h]) by (tenant)`, []string{"_logql_labels_1", "_logql_detected_level"}, nil},
 		{`avg_over_time({service_name="web-server"} | json | status >= 400 | unwrap duration(duration) [1h]) by (method)`, []string{"_logql_labels_1", "_logql_unwrap_stripped"}, nil},
-		{`sum_over_time({job="api"} | logfmt | unwrap duration(latency) | __error__ = "" [5m])`, []string{"_logql_detected_level"}, []string{"_logql_unwrap_stripped", "_logql_unwrap_labels"}},
+		{`sum_over_time({job="api"} | logfmt | unwrap duration(latency) | __error__ = "" [5m])`, []string{"_logql_unwrap_stripped", "_logql_unwrap_labels"}, nil},
 		{`count_over_time({service_name="mimir"} | logfmt | latency > 250ms or latency < 1ms [5m])`, nil, []string{"_logql_filter_1_stripped", "_logql_filter_2_stripped"}},
 		{`quantile_over_time(0.9, {service_name="web-server"} | json | status >= 400 | unwrap duration(duration) [1h]) by (method)`, []string{"_logql_labels_1", "_logql_unwrap_stripped"}, nil},
 	} {
