@@ -30,7 +30,7 @@ type levelState struct {
 	// inLabels is set when the labels map can hold the label on a row
 	// without the derived level: a stage wrote it there.
 	inLabels bool
-	// extracted is set when it was a parser that wrote it there.
+	// extracted is set once a parser wrote it there.
 	extracted bool
 	// written is what the labels map holds under the label once a stage
 	// deleted it on some rows, over the map that stage ran on, or nil when
@@ -140,7 +140,7 @@ func (l levelState) removeWhere(cond chplan.Expr) levelState {
 // deleted is l after a stage deleted the label.
 func (l levelState) deleted() levelState {
 	l = l.removeWhere(nil)
-	l.inLabels, l.extracted = false, false
+	l.inLabels = false
 	return l
 }
 
@@ -148,7 +148,7 @@ func (l levelState) deleted() levelState {
 // which cond holds; a nil cond holds on every row.
 func (l levelState) set(cond chplan.Expr) levelState {
 	l = l.removeWhere(cond)
-	l.inLabels, l.extracted, l.written = true, false, nil
+	l.inLabels, l.written = true, nil
 	return l
 }
 
