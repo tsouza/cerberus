@@ -155,6 +155,34 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 	}
 }
 
+// TestLower_HistogramFraction_ReadsTheHistogramsItsNamesAdmit checks which
+// histogram tables a histogram_fraction over a selector that pins no one name
+// reads: a regular expression matching a finite set of names leaves out the
+// classic histograms where it holds no `_bucket` name, and the native ones
+// where it holds no other.
+func TestLower_HistogramFraction_ReadsTheHistogramsItsNamesAdmit(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	s := schema.DefaultOTelMetrics()
+	for selector, want := range map[string]struct{ classic, native bool }{
+		`{__name__=~"h_exp_hist|f"}`:                         {native: true},
+		`{__name__=~"c_bucket|d_bucket"}`:                    {classic: true},
+		`{__name__=~"c_bucket|h_exp_hist"}`:                  {classic: true, native: true},
+		`{__name__=~"c_bucket|h_.*"}`:                        {classic: true, native: true},
+		`{__name__!~"c_bucket|d_bucket", job="x"}`:           {classic: true, native: true},
+		`{__name__=~"c_bucket|h", __name__=~"h_exp_hist|h"}`: {native: true},
+		`{job="x"}`: {classic: true, native: true},
+	} {
+		for _, step := range []time.Duration{0, time.Minute} {
+			sql, _ := emitRange(t, fmt.Sprintf(`histogram_fraction(0, 2, %s)`, selector), end.Add(-10*step), end, step)
+			for table, read := range map[string]bool{s.HistogramTable: want.classic, s.ExpHistogramTable: want.native} {
+				if strings.Contains(sql, "`"+table+"`") != read {
+					t.Errorf("%s at step %s reads %s: %v, want %v", selector, step, table, !read, read)
+				}
+			}
+		}
+	}
+}
+
 // TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps checks where
 // a range histogram_fraction is computed: over the samples while each serves
 // perSampleFractionMinSteps steps or more, and over each step's newest one
@@ -182,6 +210,11 @@ func TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps(t *testing.T
 		})
 		if sampled != c.perSample {
 			t.Errorf("%s at step %s: computed per sample = %v, want %v", c.query, c.step, sampled, c.perSample)
+		}
+		// The probe that counts the fan-out's rows reads no value.
+		sql, _ := emitRange(t, c.query, end.Add(-time.Hour), end, c.step)
+		if n := strings.Count(sql, "(_hf_v, _hf_pl, _hf_nl) ->"); n != 1 {
+			t.Errorf("%s at step %s: the statement locates the bounds %d times, want once", c.query, c.step, n)
 		}
 	}
 }
