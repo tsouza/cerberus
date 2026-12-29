@@ -86,7 +86,7 @@ All notable changes to cerberus will be documented in this file. The format roug
   - Such a query peaks at up to 59 MB against 9–39 MB. The peak does not grow with the number of rows.
   - A `| label_format` behind a parser whose labels nothing reads is left out, and costs nothing.
   - A `| pattern` stage can read 7% more bytes, 141 → 151 MB, because the keys of `LogAttributes` are read beside the map.
-  - A log query with three to six `| label_format` renames nothing filters on, between `| json` and `| line_format … | logfmt`, takes 1.2–1.9× the planning CPU on 26.3, 1.4–1.6 → 1.7–3.0 s. On 26.8 it takes less than in v1.25.0.
+  - A log query over many `| logfmt | label_format` pairs plans slower: 28 pairs and a label filter take 4.9 → 26.7 s on 26.3 and 3.2 → 10.3 s on 26.8, 6 pairs 0.8 → 0.9 s and 0.6 → 0.9 s.
   - ClickHouse refuses very long chains sooner. With a label filter after each `| label_format`, a metric query answers up to 29 pairs and a log query up to 45, where v1.25.0 answered at least 120.
 - **LogQL pipeline stages run in ClickHouse rather than the gateway, which costs more ClickHouse CPU and memory (#4943); accepted by the maintainer on 2026-12-24.** Latency-gate medians against v1.25.0, on 26.3 and 26.8:
   - `| pattern` log queries over a few rows: 8–14 → 17–42 ms of CPU and 1.1–1.2 → 2.2–3.6 MiB of peak memory.
