@@ -171,8 +171,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		}
 		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, added), grouped)
 	case streamLevel:
-		own := &chplan.MapAccess{Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, Key: &chplan.LitString{V: DetectedLevelLabel}}
-		identityExpr = fnCall(chplan.FnMapUpdate, identityBase, fnCall(chplan.FnMap, &chplan.LitString{V: DetectedLevelLabel}, fnCall(chplan.FnIf, isHeld(own), own, newLevel)))
+		identityExpr = fnCall(chplan.FnMapUpdate, fnCall(chplan.FnMap, levelAndColumns(newLevel, nil)...), withoutEmptyLabels(identityBase))
 	case raw:
 		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, added)
 	default:
