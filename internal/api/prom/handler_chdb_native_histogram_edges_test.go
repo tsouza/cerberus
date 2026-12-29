@@ -94,6 +94,11 @@ func TestNativeHistogramEdges_ExactReference_ChDB(t *testing.T) {
 		queries[fmt.Sprintf(`histogram_quantile(%s, %s{series=~"nan_(exact|reached|both)"} * -1)`, phi, nativeEdgeName)] = 0
 		queries[fmt.Sprintf(`histogram_quantile(scalar(vector(%s)), %s{series=~"nan_(exact|reached|both)"} * -1)`, phi, nativeEdgeName)] = trimRangeStep
 	}
+	// At phi 1 that Count is reached, by the first bucket the walk yields. A
+	// histogram whose walk starts at an empty bucket is left out: its quantile
+	// is wrong until #5131.
+	queries[fmt.Sprintf(`histogram_quantile(1, %s{series="nan_both"} * -1)`, nativeEdgeName)] = 0
+	queries[fmt.Sprintf(`histogram_quantile(scalar(vector(1)), %s{series="nan_both"} * -1)`, nativeEdgeName)] = trimRangeStep
 	// Scaled counts are fractions, whose sum depends on the order they are
 	// added in.
 	for _, upper := range []string{"0.7", "1.5", "3", "5"} {

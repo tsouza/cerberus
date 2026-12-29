@@ -79,6 +79,10 @@ var nativeArgsQueries = []string{
 	`histogram_fraction(-1, +Inf, nan_exp_hist @ end())`,
 	`histogram_quantile(1, nan_exp_hist)`,
 	`histogram_quantile(scalar(level), nan_exp_hist)`,
+	// A Count below zero, which only the rank of level 1 reaches.
+	`histogram_quantile(0, nan_exp_hist * -1)`,
+	`histogram_quantile(1, nan_exp_hist * -1)`,
+	`histogram_quantile(scalar(level), nan_exp_hist * -1)`,
 	`histogram_fraction(0, 2, {__name__=~"args_exp_hist|pair"})`,
 	`histogram_fraction(0, scalar(bound), {__name__=~"args_exp_hist|nan_exp_hist|pair"})`,
 	`histogram_quantile(1.5, args_exp_hist)`,
