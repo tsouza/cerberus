@@ -274,6 +274,39 @@ func TestSelectedLabelIsReadWhereTheRecordHoldsIt(t *testing.T) {
 	}
 }
 
+// TestLabelsBesideTheStoredOnes: a label read by name does not come back after a
+// stage dropped it, and what only the metadata holds is found where it is kept.
+func TestLabelsBesideTheStoredOnes(t *testing.T) {
+	row := func(pod string) labelStateRow {
+		r := webRow(`x`, "info", nil)
+		r.metadata = map[string]string{"app.zone": pod}
+		return r
+	}
+	const dropped = `count_over_time({job="web"} | drop app_zone [5m])`
+	const labels = `detected_level="info", env="prod", job="web"`
+	requireEngineSeries(t, []labelStateRow{row("a"), row("a"), row("b")}, [][2]string{
+		{`max by (app_zone) (` + dropped + `)`, `{} "" 3`},
+		{`topk by (app_zone) (1, ` + dropped + `)`, `{` + labels + `} "" 3`},
+		{`max by (app_zone) (count_over_time({job="web"} | drop other [5m]))`, `{app_zone="a"} "" 2` + "\n" + `{app_zone="b"} "" 1`},
+	})
+}
+
+// TestLevelStoredUnderADottedKey: a reader that names `detected_level` finds the
+// one the stream stores as `detected.level`.
+func TestLevelStoredUnderADottedKey(t *testing.T) {
+	row := func(level, method string) labelStateRow {
+		r := webRow(`x`, "info", map[string]string{"detected.level": level, "method": method})
+		r.level = level
+		return r
+	}
+	const rng = `count_over_time({job="web"}[5m])`
+	requireEngineSeries(t, []labelStateRow{row("a", "get"), row("a", "get"), row("b", "put")}, [][2]string{
+		{`max by (detected_level) (` + rng + `)`, `{detected_level="a"} "" 2` + "\n" + `{detected_level="b"} "" 1`},
+		{`max by (detected_level, method) (` + rng + `)`, `{detected_level="a", method="get"} "" 2` + "\n" + `{detected_level="b", method="put"} "" 1`},
+		{`topk by (detected_level) (1, ` + rng + ` > 0)`, `{detected_level="a", env="prod", job="web", method="get"} "" 2` + "\n" + `{detected_level="b", env="prod", job="web", method="put"} "" 1`},
+	})
+}
+
 // TestReplacedLabelLeavesSeriesApart: two series keep their samples when a
 // label_replace gives them one label set, also where a reader names the label.
 func TestReplacedLabelLeavesSeriesApart(t *testing.T) {

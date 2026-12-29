@@ -128,6 +128,8 @@ func TestSeriesIdentityReadsNamedLabelsOnce(t *testing.T) {
 		`max by (zone) (count_over_time({job="a"} | logfmt [5m]))`,
 		`max by (zone) (count_over_time({TraceId=~"a.+"}[5m]))`,
 		`max by (TraceId) (count_over_time({job="a"}[5m]))`,
+		`max by (level) (count_over_time({job="a"}[5m]))`,
+		`max by (__error__) (count_over_time({job="a"}[5m]))`,
 	} {
 		if got := seriesIdentityOf(t, q); strings.HasSuffix(got, stored+`))`) {
 			t.Errorf("%s: the identity is that of the stored labels\n%s", q, got)
