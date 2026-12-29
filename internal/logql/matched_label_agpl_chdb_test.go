@@ -336,6 +336,8 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 		`sum by (service_name) (count_over_time({service_name="api"} | label_format service_name="x" [5m]))`,
 		`max(count_over_time({service_name="api"} | label_format service_name="{{__line__}}" [5m]))`,
 		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) by (service_name)`,
+		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) without (pod)`,
+		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) without (service_name)`,
 		`max(max_over_time({service_name=~"a.+"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]))`,
 	} {
 		t.Run(q, func(t *testing.T) {
@@ -364,6 +366,26 @@ func TestSeriesDropUnwrappedMatchedLabel(t *testing.T) {
 		`count(sum_over_time({TraceId=~".+"} | unwrap TraceId [5m]))`,
 	} {
 		requireReferenceAnswer(t, db, streams, oracle.Query{Expr: q, Start: seriesKeyInstant.Start, End: seriesKeyInstant.End})
+	}
+}
+
+// TestErrorSeriesHoldsMatchedColumnOnce: a sample whose unwrap failed has every
+// label of its record, whatever the grouping
+// (pkg/logql/log/labels.go::LabelsBuilder.GroupedLabels). The reference's engine
+// answers a query with such a series by its error alone.
+func TestErrorSeriesHoldsMatchedColumnOnce(t *testing.T) {
+	db := logsTable(t, []string{
+		logRow(seriesKeyStart, map[string]string{"service_name": "api"}, "info", "n=x", map[string]string{"job": "web", "service.name": "api"}, nil),
+	})
+	const q = `max_over_time({service_name="api"} | logfmt | unwrap n [5m]) by (job)`
+	want := map[string]string{"job": "web", "service_name": "api", DetectedLevelLabel: "info", "n": "x", "__error__": "SampleExtractionErr"}
+	got := seriesKeyAnswer(t, db, oracle.Query{Expr: q, Start: seriesKeyInstant.Start, End: seriesKeyInstant.End})
+	if len(got) != 1 {
+		t.Fatalf("%s answers %v, want one series", q, got)
+	}
+	delete(got[0].Labels, "__error_details__")
+	if !maps.Equal(got[0].Labels, want) {
+		t.Errorf("%s answers %v, want %v", q, got[0].Labels, want)
 	}
 }
 

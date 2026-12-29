@@ -292,11 +292,8 @@ func TestDetectedLevel_GroupingDetectedLevelCanonical(t *testing.T) {
 // short alias does NOT apply in label-filter context — pipelines like
 // `{job="api"} | logfmt | level="error"` resolve `level` through the
 // labels map (so parser-extracted keys still win) rather than routing
-// to the SeverityText-derived expression. This is the boundary case
-// the [isDetectedLevelGroupingLabel] / [isDetectedLevelLabel] split
-// guards: matchers take the strict path so parser stages keep
-// working, aggregation grouping takes the broader path so
-// `by (level)` matches upstream Loki.
+// to the SeverityText-derived expression, which `by (level)` reads as
+// upstream Loki does ([groupKeys]).
 func TestDetectedLevel_LabelFilterLevelDoesNotAlias(t *testing.T) {
 	t.Parallel()
 
