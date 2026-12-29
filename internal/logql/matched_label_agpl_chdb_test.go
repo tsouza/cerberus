@@ -343,11 +343,15 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 // query whose stages read a label that the record holds in its column alone.
 func TestLogQueryReadsMatchedLabel(t *testing.T) {
 	at := seriesKeyStart
+	const text, json = `TraceId=parsed`, `{"TraceId":"parsed"}`
 	db := logsTable(t, []string{
 		logRow(at, map[string]string{"TraceId": "abc", "service_name": "api"}, "info", "a", map[string]string{"job": "web"}, nil),
 		logRow(at, map[string]string{"TraceId": "abd", "service_name": "api"}, "info", "b", map[string]string{"job": "web", "service.name": "api"}, nil),
+		logRow(at, map[string]string{"TraceId": "stream", "service_name": "other"}, "info", text, map[string]string{"job": "web"}, nil),
+		logRow(at, map[string]string{"TraceId": "stream", "service_name": "other"}, "info", json, map[string]string{"job": "web"}, nil),
 	})
 	streams := []oracle.Stream{
+		{Labels: map[string]string{"job": "web", "TraceId": "stream", "service_name": "other"}, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: text}, {TMillis: at.UnixMilli(), Line: json}}},
 		{Labels: map[string]string{"job": "web", "TraceId": "abc", "service_name": "api"}, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: "a"}}},
 		{Labels: map[string]string{"job": "web", "TraceId": "abd", "service_name": "api"}, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: "b"}}},
 	}
@@ -360,6 +364,14 @@ func TestLogQueryReadsMatchedLabel(t *testing.T) {
 		`{TraceId=~"ab.", service_name="api"} | TraceId="abd" | service_name="api"`: {"b"},
 		`{TraceId=~"ab."} | label_format id=TraceId | id="abc"`:                     {"a"},
 		`{TraceId=~"ab."} | drop TraceId="abc" | TraceId=""`:                        {"a"},
+		// A parser names a key of that name otherwise.
+		`{TraceId="stream"} | logfmt | TraceId="stream" | TraceId_extracted="parsed"`:                            {text},
+		`{TraceId="stream"} | logfmt TraceId | TraceId="stream" | TraceId_extracted="parsed"`:                    {text},
+		`{TraceId="stream"} | json | TraceId="stream" | TraceId_extracted="parsed"`:                              {json},
+		`{TraceId="stream"} | json TraceId="TraceId" | TraceId="stream" | TraceId_extracted="parsed"`:            {json},
+		"{TraceId=\"stream\"} | pattern `TraceId=<TraceId>` | TraceId=\"stream\" | TraceId_extracted=\"parsed\"": {text},
+		"{TraceId=\"stream\"} | regexp `=(?P<TraceId>.+)` | TraceId=\"stream\" | TraceId_extracted=\"parsed\"":   {text},
+		`{TraceId="stream"} | logfmt | TraceId="parsed"`:                                                         nil,
 	} {
 		counted, err := oracle.Evaluate(t, streams, oracle.Query{Expr: `sum(count_over_time(` + q + `[5m]))`, Start: at.Add(time.Minute), End: at.Add(time.Minute)})
 		if err != nil {

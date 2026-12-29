@@ -169,6 +169,12 @@ func TestGroupingReadsLabelAsStagesLeftIt(t *testing.T) {
 		{query: `sum by (k8s_pod_name) (count_over_time({job="web"} | drop k8s_pod_name="kp1" | drop k8s_pod_name="kp2" | label_format k8s_pod_name=job [5m]))`, want: []string{`{} "" 3`}},
 		{query: `sum by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]) > 0)`, want: []string{`{env="web"} "" 3`}},
 		{query: `max by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]))`, want: []string{`{env="web"} "" 1`}},
+		{query: `sum by (k8s_pod_name) (count_over_time({job="web"} | keep k8s_pod_name="kp1" | label_format k8s_pod_name="x" [5m]))`, want: []string{
+			`{k8s_pod_name="x"} "" 1`, `{} "" 2`,
+		}},
+		// A stage deletes no label that a record does not have.
+		{query: `sum by (tenant) (count_over_time({job="web"} | keep tenant="a" | label_format tenant="x" [5m]))`, want: []string{`{tenant="x"} "" 3`}},
+		{query: `sum by (tenant) (count_over_time({job="web"} | drop tenant | label_format tenant="x" [5m]))`, want: []string{`{tenant="x"} "" 3`}},
 		// The label the format writes is the one stored under k8s.pod.name.
 		{query: `count_over_time({job="web"} | drop detected_level | label_format k8s_pod_name=job [5m])`, want: []string{
 			`{env="prod", k8s_pod_name="web"} "" 3`,
