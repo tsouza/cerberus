@@ -582,8 +582,8 @@ func TestMetricResponse_StreamsWhatWriteJSONWrites(t *testing.T) {
 		}
 	}
 	const vector = `{"status":"success","data":{"resultType":"vector","result":[` +
-		`{"metric":{"job":"b","msg":"\u003c\"x\"\u003e"},"value":[1700000000.005,"+Inf"]},` +
-		`{"metric":{"job":"a","k8s_pod_name":"p"},"value":[1700000000.005,"2"]}]}}` + "\n"
+		`{"metric":{"job":"a","k8s_pod_name":"p"},"value":[1700000000.005,"2"]},` +
+		`{"metric":{"job":"b","msg":"\u003c\"x\"\u003e"},"value":[1700000000.005,"+Inf"]}]}}` + "\n"
 	const matrix = `{"status":"success","data":{"resultType":"matrix","result":[` +
 		`{"metric":{"job":"b","msg":"\u003c\"x\"\u003e"},"values":[[1700000000.005,"NaN"],[1700000001.005,"+Inf"]]},` +
 		`{"metric":{"job":"a","k8s_pod_name":"p"},"values":[[1700000000.005,"1.5"],[1700000001.005,"2"]]}]}}` + "\n"
@@ -593,9 +593,8 @@ func TestMetricResponse_StreamsWhatWriteJSONWrites(t *testing.T) {
 		data *QueryData
 		want string
 	}{
+		{"vector", &QueryData{ResultType: "vector", Result: toVector(samples(2, 1)[1:3], at)}, vector},
 		// The cursor numbers the label sets, or none does.
-		{"vector", &QueryData{ResultType: "vector", Result: toVector(samples(2, 1), at)}, vector},
-		{"vector without numbers", &QueryData{ResultType: "vector", Result: toVector(samples(0, 0), at)}, vector},
 		{"matrix", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(2, 1), at, at.Add(time.Second), time.Second)}, matrix},
 		{"matrix without numbers", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(0, 0), at, at.Add(time.Second), time.Second)}, matrix},
 		{"no series", &QueryData{ResultType: "vector", Result: toVector(nil, at)}, empty},
@@ -637,5 +636,20 @@ func TestToVector_HoldsEachLabelSetOnce(t *testing.T) {
 		if s.Labels != nil {
 			t.Errorf("a sample still holds %v", s.Labels)
 		}
+	}
+}
+
+// TestToVector_AnswersSeriesOfOneLabelSet: a label_replace that overwrites a
+// label can leave two series with one label set, and Loki answers both.
+func TestToVector_AnswersSeriesOfOneLabelSet(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1700000000, 0)
+	lbls := map[string]string{"k8s_pod_name": "all"}
+	got := toVector([]chclient.Sample{
+		{SeriesID: 1, Labels: lbls, Timestamp: at, Value: 1},
+		{SeriesID: 1, Labels: lbls, Timestamp: at, Value: 2},
+	}, at)
+	if len(got) != 2 || got[0].Value[1] != "1" || got[1].Value[1] != "2" || !maps.Equal(got[1].Metric, lbls) {
+		t.Errorf("the vector is %v, want both series", got)
 	}
 }

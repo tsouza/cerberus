@@ -1188,24 +1188,16 @@ func (o *seriesOrdinals) of(s *chclient.Sample) (ordinal int, first bool) {
 	return next, true
 }
 
-// toVector picks the latest of samples per label set. It takes the labels out of
-// samples, so that a response of many series holds each label set once.
+// toVector is samples as the vector of an instant query, which has one row for
+// each series of its result. A `label_replace` can give two series one label
+// set, and the reference answers both. It takes the labels out of samples, so
+// that a response of many series holds each label set once.
 func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
-	var series seriesOrdinals
-	var latest []*chclient.Sample
+	out := make([]VectorSample, len(samples))
+	var stamp any = float64(ts.UnixMilli()) / msToSeconds
 	for i := range samples {
 		s := &samples[i]
-		n, first := series.of(s)
-		if first {
-			latest = append(latest, s)
-		} else if s.Timestamp.After(latest[n].Timestamp) {
-			latest[n] = s
-		}
-	}
-	out := make([]VectorSample, len(latest))
-	var stamp any = float64(ts.UnixMilli()) / msToSeconds
-	for n, s := range latest {
-		out[n] = VectorSample{
+		out[i] = VectorSample{
 			Metric: format.NormalizeLabelMap(dropEmptyLabelValues(s.Labels)),
 			Value:  [2]any{stamp, strconv.FormatFloat(s.Value, 'f', -1, 64)},
 		}
@@ -1491,13 +1483,10 @@ func (h *Handler) respondError(ctx context.Context, w http.ResponseWriter, err e
 	writeError(w, http.StatusInternalServerError, ErrInternal, err)
 }
 
-// writeJSON wraps [httperr.WriteJSON] so package-local callsites stay
-// unqualified. The shared helper handles Content-Type + status + body
-// encoding identically across all three handlers.
 // writeQueryData answers data. It writes the series of a metric query as it
 // encodes them: a query without a grouping can answer hundreds of megabytes,
-// of which [httperr.WriteJSON] would hold two copies. Their numbers are strings and a
-// time, so no series fails to encode once the status is on the wire.
+// of which [httperr.WriteJSON] would hold two copies. Their numbers are strings
+// and a time, so no series fails to encode once the status is on the wire.
 func writeQueryData(w http.ResponseWriter, data *QueryData) {
 	switch series := data.Result.(type) {
 	case []VectorSample:
@@ -1536,6 +1525,9 @@ func streamSeries[S VectorSample | MatrixSample](w http.ResponseWriter, resultTy
 	_ = out.Flush()
 }
 
+// writeJSON wraps [httperr.WriteJSON] so package-local callsites stay
+// unqualified. The shared helper handles Content-Type + status + body
+// encoding identically across all three handlers.
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	httperr.WriteJSON(w, status, body)
 }
