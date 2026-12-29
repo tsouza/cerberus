@@ -164,6 +164,7 @@ func TestGroupingReadsLabelAsStagesLeftIt(t *testing.T) {
 		{query: `sum by (env, k8s_pod_name) (count_over_time({job="web"} | drop k8s_pod_name="kp1" | label_format k8s_pod_name=job [5m]))`, want: []string{
 			`{env="prod"} "" 1`, `{env="prod", k8s_pod_name="web"} "" 2`,
 		}},
+		{query: `sum by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]) > 0)`, want: []string{`{env="web"} "" 3`}},
 		{query: `max by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]))`, want: []string{`{env="web"} "" 1`}},
 	})
 }

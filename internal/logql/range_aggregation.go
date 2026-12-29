@@ -66,7 +66,8 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	switch {
 	case e.Grouping != nil && !e.Grouping.Without:
 		innerLc.groupedBy = groupKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left))
-	case merged:
+	case merged && lc.enclosing.Left == syntax.SampleExpr(e):
+		// The reference groups the samples themselves.
 		innerLc.groupedBy = lc.OuterByLabels
 	}
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)

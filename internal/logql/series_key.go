@@ -22,23 +22,49 @@ import (
 
 // mergesSeries reports whether the vector aggregation around the range
 // aggregation being lowered answers the same whether that keeps two series of
-// one group apart or merges them: a `sum` of a function that adds up over its
-// samples, grouped by names or not at all. These are the aggregations whose
-// grouping the reference pushes into the sample extractor
-// (pkg/logql/syntax/ast.go::canInjectVectorGrouping).
+// one group apart or merges them: a `sum` of what adds up over the samples
+// ([addsUp]), grouped by names or not at all.
 func (c lowerCtx) mergesSeries() bool {
-	if c.enclosing == nil || c.enclosing.Operation != syntax.OpTypeSum || excludesLabels(c.enclosing.Grouping) {
-		return false
-	}
-	inner, ok := c.enclosing.Left.(*syntax.RangeAggregationExpr)
-	if !ok {
-		return false
-	}
-	switch inner.Operation {
-	case syntax.OpRangeTypeBytes, syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeSum, syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
-		return true
+	return c.enclosing != nil && c.enclosing.Operation == syntax.OpTypeSum && !excludesLabels(c.enclosing.Grouping) && addsUp(c.enclosing.Left)
+}
+
+// addsUp reports whether the value e has over the samples of two series is the
+// sum of those it has over each: a range aggregation whose grouping the
+// reference pushes into the sample extractor
+// (pkg/logql/syntax/ast.go::canInjectVectorGrouping), the same times a number,
+// or compared with zero where it is always more.
+func addsUp(e syntax.SampleExpr) bool {
+	switch e := e.(type) {
+	case *syntax.RangeAggregationExpr:
+		switch e.Operation {
+		case syntax.OpRangeTypeBytes, syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeSum, syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
+			return true
+		}
+	case *syntax.BinOpExpr:
+		if _, ok := e.SampleExpr.(*syntax.LiteralExpr); ok {
+			return e.Op == syntax.OpTypeMul && addsUp(e.RHS)
+		}
+		number, ok := e.RHS.(*syntax.LiteralExpr)
+		if !ok {
+			return false
+		}
+		switch e.Op {
+		case syntax.OpTypeMul:
+			return addsUp(e.SampleExpr)
+		case syntax.OpTypeDiv:
+			return number.Val != 0 && addsUp(e.SampleExpr)
+		case syntax.OpTypeGT, syntax.OpTypeGTE, syntax.OpTypeNEQ:
+			return number.Val == 0 && !e.Opts.ReturnBool && countsLines(e.SampleExpr)
+		}
 	}
 	return false
+}
+
+// countsLines reports whether e is a range aggregation that has a value above
+// zero for every series it has.
+func countsLines(e syntax.SampleExpr) bool {
+	r, ok := e.(*syntax.RangeAggregationExpr)
+	return ok && (r.Operation == syntax.OpRangeTypeCount || r.Operation == syntax.OpRangeTypeRate && r.Left.Unwrap == nil)
 }
 
 // readsOnlyGroups reports whether the vector aggregation around the range

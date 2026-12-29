@@ -99,6 +99,10 @@ func seriesKeyQueries() []string {
 		`sum(max(` + count + `))`,
 
 		`sum(` + count + ` > 5)`,
+		`sum(` + count + ` > 0)`,
+		`sum by (LABEL) (` + count + ` >= 0)`,
+		`sum(rate(SEL | logfmt | label_format n="-{{.n}}" | unwrap n [5m]) > 0)`,
+		`sum(sum_over_time(SEL | logfmt | unwrap n [5m]) != 0)`,
 		`sum(` + count + `) / sum(bytes_over_time(SEL[5m]))`,
 		`max(` + count + `) / count(` + count + `)`,
 		count + ` / bytes_over_time(SEL[5m])`,
@@ -217,6 +221,19 @@ func seriesKeyMetadataQueries() []string {
 	return queries
 }
 
+// seriesKeyScaledQueries aggregate the series times a number, or another
+// function of their value. In them LABEL and SEL are as in [seriesKeyQueries].
+func seriesKeyScaledQueries() []string {
+	const count = `count_over_time(SEL[5m])`
+	return []string{
+		`sum(` + count + ` > bool 0)`,
+		`sum(` + count + ` - 1)`,
+		`sum(rate(SEL[5m]) * 60)`,
+		`sum by (LABEL) (2 * (` + count + ` / 4))`,
+		`sum(2 / ` + count + `)`,
+	}
+}
+
 // logRow is the VALUES tuple of one row of [logsTable].
 func logRow(at time.Time, columns map[string]string, level, line string, resource, attributes map[string]string) string {
 	return fmt.Sprintf("(toDateTime64('%s', 9), '%s', '%s', '%s', '%s', 0, '%s', %s, %s)",
@@ -256,32 +273,44 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 	}
 	db := logsTable(t, rows)
 
+	plain, scaled := seriesKeyQueries(), seriesKeyScaledQueries()
 	for _, sel := range seriesKeySelectors {
-		plain := seriesKeyQueries()
-		for i, template := range append(plain, seriesKeyMetadataQueries()...) {
-			expr := strings.NewReplacer("SEL", sel.selector, "LABEL", sel.label).Replace(template)
-			for _, q := range sel.queries {
-				q.Expr = expr
-				t.Run(fmt.Sprintf("%s step %v", expr, q.Step), func(t *testing.T) {
-					want, err := oracle.Evaluate(t, seriesKeyReferenceStreams(sel.label, i >= len(plain)), q)
-					if err != nil {
-						t.Fatalf("reference engine: %v", err)
-					}
-					got := seriesKeyAnswer(t, db, q)
-					if !q.IsRange() {
-						// The HTTP response stamps an instant query's samples.
-						for i := range got {
-							got[i].TMillis = q.End.UnixMilli()
-						}
-					}
-					slices.SortFunc(got, compareSamples)
-					slices.SortFunc(want, compareSamples)
-					if !slices.EqualFunc(got, want, sameSample) {
-						t.Errorf("answers differ from the reference\n got  %v\n want %v", got, want)
-					}
-				})
+		ask := func(templates []string, metadata bool, evaluations ...oracle.Query) {
+			for _, template := range templates {
+				for _, q := range evaluations {
+					q.Expr = strings.NewReplacer("SEL", sel.selector, "LABEL", sel.label).Replace(template)
+					t.Run(fmt.Sprintf("%s step %v", q.Expr, q.Step), func(t *testing.T) {
+						requireReferenceAnswer(t, db, seriesKeyReferenceStreams(sel.label, metadata), q)
+					})
+				}
 			}
 		}
+		ask(plain, false, sel.queries...)
+		ask(seriesKeyMetadataQueries(), true, sel.queries...)
+		// A range query of these answers an error (#5126).
+		ask(scaled, false, seriesKeyInstant)
+	}
+}
+
+// requireReferenceAnswer requires of ClickHouse the samples the reference's
+// engine answers q with over streams.
+func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q oracle.Query) {
+	t.Helper()
+	want, err := oracle.Evaluate(t, streams, q)
+	if err != nil {
+		t.Fatalf("reference engine: %v", err)
+	}
+	got := seriesKeyAnswer(t, db, q)
+	if !q.IsRange() {
+		// The HTTP response stamps an instant query's samples.
+		for i := range got {
+			got[i].TMillis = q.End.UnixMilli()
+		}
+	}
+	slices.SortFunc(got, compareSamples)
+	slices.SortFunc(want, compareSamples)
+	if !slices.EqualFunc(got, want, sameSample) {
+		t.Errorf("answers differ from the reference\n got  %v\n want %v", got, want)
 	}
 }
 
