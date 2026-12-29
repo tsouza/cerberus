@@ -112,11 +112,9 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	if err != nil {
 		return err
 	}
-	// The compact form writes the input once for the read and the probe: a
-	// second rendering is what hoists it (emit_shared_subplan.go).
-	probeInner := inner
-	if e.literals != nil {
-		if probeInner, err = e.subqueryFrag(r.Input); err != nil {
+	probeInner, probeInput := inner, fanoutProbeInput(r.Input, inputTimestamp)
+	if probeInput != r.Input {
+		if probeInner, err = e.subqueryFrag(probeInput); err != nil {
 			return err
 		}
 	}
@@ -672,4 +670,27 @@ func rangeBucketFanoutPartialGroupsProbe(source, anchor Frag, aggFuncs []chplan.
 		Mul(InlineLit(partialGroupUnitsPerWidth), Col(partialGroupsWidthAlias)),
 	)), "n"))
 	return total, nil
+}
+
+// fanoutProbeInput is input as the row-count probe reads it. The probe counts
+// the anchors of each row's timestamp, so of a projection that walks each
+// row's buckets it needs the timestamp alone: ClickHouse analyses the walk
+// before it drops it. Any other input is read as it is.
+func fanoutProbeInput(input chplan.Node, timestamp string) chplan.Node {
+	project, ok := input.(*chplan.Project)
+	if !ok {
+		return input
+	}
+	var probed []chplan.Projection
+	computes := false
+	for _, projection := range project.Projections {
+		if projection.Alias == timestamp {
+			probed = []chplan.Projection{projection}
+		}
+		computes = computes || walksBuckets(projection.Expr)
+	}
+	if probed == nil || !computes {
+		return input
+	}
+	return &chplan.Project{Input: project.Input, Projections: probed, Roles: project.Roles}
 }

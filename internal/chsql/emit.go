@@ -244,12 +244,10 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 		e := newEmitter(ctx)
 		e.rootPlan = n
 		e.mapCastFree = mapCastFree
-		hoistFloor := minSharedSubplanHoistBytes
+		e.shared = newSharedSubplans(repeated, hoistScalars)
 		if form != fullForm {
-			hoistFloor = minCompactSubplanHoistBytes
-			e.literals = newLiteralTables(form == compactUnprunedForm)
+			e.literals = newLiteralTables(n, form == compactUnprunedForm)
 		}
-		e.shared = newSharedSubplans(hoistFloor, repeated, hoistScalars)
 		if err := e.emitBound(scope, n); err != nil || repeated != nil {
 			return e, err
 		}

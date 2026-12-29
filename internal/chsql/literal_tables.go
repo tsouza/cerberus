@@ -54,9 +54,8 @@ import (
 //     query of several native-histogram functions computes each over its own
 //     relation with the same lambdas, which are most of its statement.
 //     ClickHouse resolves the names a lambda's body reads where the alias is
-//     used, as it does where the lambda is written;
-//   - a sub-statement rendered more than once is written once from
-//     minCompactSubplanHoistBytes on (emit_shared_subplan.go).
+//     used, as it does where the lambda is written. A plan stacking more than
+//     maxNamedLambdaLevels range-vector levels writes its lambdas out.
 //
 // The compact form computes what the comparisons compute. A binary
 // comparison of a NULL value is NULL, and so is a chain of them under
@@ -96,6 +95,13 @@ const namedLambdaPrefix = "_fn_"
 // add, so that naming one pays from about its second use.
 const minNamedLambdaBytes = 24
 
+// maxNamedLambdaLevels is the most range-vector levels ([gridCarrierNesting])
+// a plan whose lambdas are named may stack. Each level reads the relation under
+// it at least twice, so past it what the emitted-statement bound refuses is a
+// query whose reads, and not only its text, have multiplied: a fourth level
+// over a mixed relation runs past any query timeout.
+const maxNamedLambdaLevels = 3
+
 // literalTables are the lists of literals a statement in the compact form
 // reads, each declared once on the statement. byHash finds a list by the
 // hash of its literals, compared with Equal only where the hashes agree.
@@ -107,16 +113,19 @@ type literalTables struct {
 	seed          maphash.Seed
 	unprunedFolds bool
 
-	// lambdas are the lambdas the statement names, each after the ones its
+	// nameLambdas makes the statement declare its lambdas. lambdas are the lambdas the statement names, each after the ones its
 	// body reads; lambdaAt is each one's position by its rendering.
-	lambdas  []PreRenderedSQL
-	lambdaAt map[renderedKey]int
+	nameLambdas bool
+	lambdas     []PreRenderedSQL
+	lambdaAt    map[renderedKey]int
 }
 
-func newLiteralTables(unprunedFolds bool) *literalTables {
+// newLiteralTables returns the empty tables of a statement for n.
+func newLiteralTables(n chplan.Node, unprunedFolds bool) *literalTables {
+	levels, _ := gridCarrierNesting(n)
 	return &literalTables{
 		byHash: map[uint64][]int{}, seed: maphash.MakeSeed(), unprunedFolds: unprunedFolds,
-		lambdaAt: map[renderedKey]int{},
+		nameLambdas: levels <= maxNamedLambdaLevels, lambdaAt: map[renderedKey]int{},
 	}
 }
 
@@ -124,7 +133,7 @@ func newLiteralTables(unprunedFolds bool) *literalTables {
 // ok=false when r is written where it is read: a short one, or one that holds
 // a subquery, which may read a CTE of the scope it is written in.
 func (t *literalTables) lambdaAlias(r PreRenderedSQL) (name string, ok bool) {
-	if inlinedLength(len(r.SQL), r.Args) < minNamedLambdaBytes || strings.Contains(r.SQL, "SELECT ") {
+	if !t.nameLambdas || inlinedLength(len(r.SQL), r.Args) < minNamedLambdaBytes || strings.Contains(r.SQL, "SELECT ") {
 		return "", false
 	}
 	key := keyOfRendering(r)

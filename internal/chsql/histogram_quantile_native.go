@@ -400,6 +400,28 @@ func withoutUnreadValue(n chplan.Node) chplan.Node {
 		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
 			return &c
 		}
+	case *chplan.RangeBucketFanout:
+		others := slices.Clone(v.GroupBy)
+		for _, f := range v.AggFuncs {
+			if f.Alias != hqValueColumn {
+				others = append(others, f.Args...)
+			}
+		}
+		if readsValue(others) {
+			return n
+		}
+		c := *v
+		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
+			return &c
+		}
+	case *chplan.Filter:
+		if readsValue([]chplan.Expr{v.Predicate}) {
+			return n
+		}
+		c := *v
+		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
+			return &c
+		}
 	case *chplan.HistogramQuantileNative:
 		if readsSubquery(v) {
 			return n

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func TestLower_HistogramValueFns_InstantLatestSample(t *testing.T) {
 				t.Fatalf("instant GroupBy len = %d, want 1 (series identity)", len(agg.GroupBy))
 			}
 			assertSelectorIdentityKey(t, s, "instant GroupBy[0]", agg.GroupBy[0])
-			assertArgMaxLatestAggs(t, s, agg.AggFuncs)
+			assertArgMaxLatestAggs(t, s, latestColumns(q, s), agg.AggFuncs)
 		})
 	}
 }
@@ -125,7 +126,13 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 				t.Fatalf("range GroupBy len = %d, want 1 (series identity)", len(fanout.GroupBy))
 			}
 			assertSelectorIdentityKey(t, s, "range GroupBy[0]", fanout.GroupBy[0])
-			assertArgMaxLatestAggs(t, s, fanout.AggFuncs)
+			want := latestColumns(q, s)
+			if strings.HasPrefix(q, "histogram_fraction") {
+				// Each sample serves several steps, so the fraction is
+				// computed below the fan-out.
+				want = []string{s.ValueColumn}
+			}
+			assertArgMaxLatestAggs(t, s, want, fanout.AggFuncs)
 			// The single-pass fan-out must NOT contain the old O(rows × N)
 			// StepGrid CROSS JOIN scaffold.
 			var sawStepGrid, sawCrossJoin bool
@@ -145,6 +152,37 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 				t.Errorf("range fan-out must not contain a CrossJoin (single-pass invariant)")
 			}
 		})
+	}
+}
+
+// TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps checks where
+// a range histogram_fraction is computed: over the samples while each serves
+// perSampleFractionMinSteps steps or more, and over each step's newest one
+// past that, or where a step computes a bound.
+func TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	const lookback = 5 * time.Minute
+	for _, c := range []struct {
+		query     string
+		step      time.Duration
+		perSample bool
+	}{
+		{`histogram_fraction(0, 2, request_size_exp_hist)`, lookback / 3, true},
+		{`histogram_fraction(0, 2, request_size_exp_hist)`, lookback/3 + time.Second, false},
+		{`histogram_fraction(0, scalar(level), request_size_exp_hist)`, time.Minute, false},
+	} {
+		sampled := false
+		chplan.Walk(lowerRange(t, c.query, end.Add(-time.Hour), end, c.step), func(n chplan.Node) bool {
+			if fanout, ok := n.(*chplan.RangeBucketFanout); ok && slices.ContainsFunc(fanout.AggFuncs, func(a chplan.AggFunc) bool {
+				return a.Alias == schema.DefaultOTelMetrics().ValueColumn
+			}) {
+				sampled = true
+			}
+			return true
+		})
+		if sampled != c.perSample {
+			t.Errorf("%s at step %s: computed per sample = %v, want %v", c.query, c.step, sampled, c.perSample)
+		}
 	}
 }
 
@@ -308,21 +346,30 @@ func emitPlan(t *testing.T, query string, plan chplan.Node) (string, []any) {
 	return sql, args
 }
 
-// assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly
-// the eight argMax(<col>, TimeUnix) selections, one per exp-hist column
-// the value math reads, each aliased back to its source column.
-func assertArgMaxLatestAggs(t *testing.T, s schema.Metrics, aggs []chplan.AggFunc) {
-	t.Helper()
-	want := []string{
-		s.CountColumn,
-		s.SumColumn,
+// latestColumns are the exp-hist columns the value math of query reads off
+// each series' newest sample: histogram_fraction reads whether Sum is NaN as
+// the sign of Count.
+func latestColumns(query string, s schema.Metrics) []string {
+	columns := []string{s.CountColumn}
+	if !strings.HasPrefix(query, "histogram_fraction") {
+		columns = append(columns, s.SumColumn)
+	}
+	return append(
+		columns,
 		s.ScaleColumn,
 		s.ZeroCountColumn,
 		s.PositiveOffsetColumn,
 		s.PositiveBucketCountsColumn,
 		s.NegativeOffsetColumn,
 		s.NegativeBucketCountsColumn,
-	}
+	)
+}
+
+// assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly
+// the argMax(<col>, TimeUnix) selections of the columns want, each aliased
+// back to its source column.
+func assertArgMaxLatestAggs(t *testing.T, s schema.Metrics, want []string, aggs []chplan.AggFunc) {
+	t.Helper()
 	if len(aggs) != len(want) {
 		t.Fatalf("AggFuncs len = %d, want %d", len(aggs), len(want))
 	}
@@ -337,7 +384,11 @@ func assertArgMaxLatestAggs(t *testing.T, s schema.Metrics, aggs []chplan.AggFun
 		if len(a.Args) != 2 {
 			t.Fatalf("AggFuncs[%d] args len = %d, want 2", i, len(a.Args))
 		}
-		if got := colName(t, a.Args[0]); got != col {
+		if _, signed := a.Args[0].(*chplan.FuncCall); signed && col == s.CountColumn {
+			if !chplan.ReadsAnyColumn(a.Args[0], map[string]struct{}{s.SumColumn: {}}) {
+				t.Errorf("AggFuncs[%d]'s signed Count does not read %s", i, s.SumColumn)
+			}
+		} else if got := colName(t, a.Args[0]); got != col {
 			t.Errorf("AggFuncs[%d] argMax value col = %q, want %q", i, got, col)
 		}
 		if got := colName(t, a.Args[1]); got != s.TimestampColumn {

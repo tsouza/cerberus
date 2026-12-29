@@ -72,11 +72,6 @@ import (
 // stays byte-identical.
 const minSharedSubplanHoistBytes = 8192
 
-// minCompactSubplanHoistBytes is [minSharedSubplanHoistBytes] in the compact
-// form (literal_tables.go), which is rendered for its size alone: past the
-// bytes the CTE's declaration and references add.
-const minCompactSubplanHoistBytes = 256
-
 // sharedSubplanKey identifies one rendering of a plan node.
 type sharedSubplanKey struct {
 	node       chplan.Node
@@ -125,14 +120,12 @@ type sharedSubplanRendering struct {
 // between an emitter and its sub-emitters because their text is spliced into
 // the same statement.
 type sharedSubplans struct {
-	// floor is the smallest rendering a repeated key is hoisted at.
-	floor int
 	// hoist is nil during pass 1 and holds pass 1's repeated keys in pass 2.
 	hoist map[sharedSubplanKey]bool
 	// firstRender caches every key's first-occurrence rendering from pass 1.
 	firstRender map[sharedSubplanKey]sharedSubplanRendering
 	// repeated records every key pass 1 rendered more than once with a
-	// first rendering at or above floor.
+	// first rendering at or above minSharedSubplanHoistBytes.
 	repeated map[sharedSubplanKey]bool
 	// declared maps a pass-2 hoisted key to its reference once its body is
 	// registered.
@@ -153,9 +146,8 @@ type sharedSubplans struct {
 	declaredScalars map[renderedKey]string
 }
 
-func newSharedSubplans(floor int, hoist map[sharedSubplanKey]bool, hoistScalars map[renderedKey]bool) *sharedSubplans {
+func newSharedSubplans(hoist map[sharedSubplanKey]bool, hoistScalars map[renderedKey]bool) *sharedSubplans {
 	return &sharedSubplans{
-		floor:           floor,
 		hoist:           hoist,
 		firstRender:     map[sharedSubplanKey]sharedSubplanRendering{},
 		repeated:        map[sharedSubplanKey]bool{},
@@ -187,7 +179,7 @@ func (e *emitter) renderShared(n chplan.Node) (sql string, args []any, physicalS
 	key := sharedSubplanKey{node: n, spansTable: e.spansTable}
 	if s.hoist == nil {
 		if cached, ok := s.firstRender[key]; ok {
-			if len(cached.sql) >= s.floor {
+			if len(cached.sql) >= minSharedSubplanHoistBytes {
 				s.repeated[key] = true
 				sql, args, err = sharedSubplanRefSQL(sharedSubplanCTEPrefix + strconv.Itoa(e.nextCTESeq()))
 				return sql, args, 0, true, err
