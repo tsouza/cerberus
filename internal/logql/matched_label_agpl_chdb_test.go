@@ -229,7 +229,7 @@ func seriesKeyScaledQueries() []string {
 		`sum(` + count + ` > bool 0)`,
 		`sum(` + count + ` - 1)`,
 		`sum(rate(SEL[5m]) * 60)`,
-		`sum by (LABEL) (2 * (` + count + ` / 4))`,
+		`sum(2 * (` + count + ` / 4))`,
 		`sum(2 / ` + count + `)`,
 	}
 }
