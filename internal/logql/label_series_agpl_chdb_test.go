@@ -3,6 +3,7 @@
 package logql
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -19,9 +20,7 @@ type seriesCase struct {
 // webRow is a record of one stream with line.
 func webRow(line, level string, extra map[string]string) labelStateRow {
 	r := labelStateRow{line: line, severity: level, level: level, resource: map[string]string{"job": "web", "env": "prod"}}
-	for k, v := range extra {
-		r.resource[k] = v
-	}
+	maps.Copy(r.resource, extra)
 	return r
 }
 
