@@ -23,8 +23,9 @@
 // checks the observed server behaviour against the version policy
 // internal/chopt records for that build.
 //
-// One test measures cerberus's own statement cost rather than a server
-// mechanism: the Loki compatibility lane's unwrap query, sent as many at once
+// Two tests measure cerberus's own statement cost rather than a server
+// mechanism. A LogQL label filter behind several pipeline stages must plan in
+// time linear in the stages. The Loki compatibility lane's unwrap query, sent as many at once
 // as the lane's driver sends, must answer within the driver's request timeout
 // on a server bounded to a fraction of one CPU.
 //

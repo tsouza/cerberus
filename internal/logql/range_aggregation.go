@@ -399,6 +399,7 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 		return nil, pipelineRow{}, nil, fmt.Errorf("logql: range-aggregation inner is %T (not MatchersExpr or PipelineExpr)", lr.Left)
 	}
 	rows = newRowLayers(lowerMatchers(stream, s, lc))
+	rows.maps = logMapColumns(s)
 	source, level := defineDetectedLevel(rows, s)
 	// No pipeline — the ResourceAttributes column, and no line expression:
 	// a nil line is the stored body (see [rangeValueExpr]).
