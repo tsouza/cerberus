@@ -57,11 +57,11 @@ const (
 	// DetectedLevelLabel is the name of the synthesized level label,
 	// reference Loki's constants.LevelLabel.
 	DetectedLevelLabel = "detected_level"
-	// levelLabelAlias is the short alias Loki accepts as equivalent to
-	// `detected_level` once severity detection settles. The aggregation
-	// grouping path (by/without) routes both forms through the same
-	// SeverityText-derived expression so a query that uses either form
-	// returns the same series set. Label-filter / stream-selector matchers
+	// levelLabelAlias is the short alias of `detected_level`. The
+	// aggregation grouping path (by/without) routes both forms through
+	// the same SeverityText-derived expression, so a query that uses
+	// either form returns the same series set, unless a stage named
+	// either ([stagesTouchLevel]). Label-filter / stream-selector matchers
 	// keep the literal-key semantics so a `| logfmt | level="error"`
 	// pipeline still resolves `level` against the parser-extracted map.
 	levelLabelAlias = "level"
@@ -76,19 +76,6 @@ const (
 // labelsExpr.
 func isDetectedLevelLabel(name string) bool {
 	return name == DetectedLevelLabel
-}
-
-// isDetectedLevelGroupingLabel reports whether `name` references the
-// synthesized severity dimension in an aggregation `by(...)` / `without(...)`
-// clause. Both `detected_level` and its `level` short alias resolve here
-// because the downstream identity map (Project + RangeWindow) carries
-// only the canonical `detected_level` key — never a raw `level` —
-// regardless of whether the user wrote one form or the other. Matchers
-// take the stricter [isDetectedLevelLabel] path because parser stages
-// produce a real `level` key in the labels map that should win over
-// the synthesized expression.
-func isDetectedLevelGroupingLabel(name string) bool {
-	return name == DetectedLevelLabel || name == levelLabelAlias
 }
 
 // allowedLevelFields is the structured-metadata key set cerberus scans

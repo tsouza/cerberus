@@ -54,19 +54,12 @@ type lowerCtx struct {
 
 	// OuterByLabels carries the by-clause labels of an enclosing
 	// vector aggregation (`sum by (SeverityText, ServiceName) (rate(...))`)
-	// down into the inner range aggregation's identity Project. When
-	// one of these labels names a top-level OTel-CH scalar column
-	// (SeverityText, ServiceName, SeverityNumber, ...) that lives
-	// outside ResourceAttributes, the inner range Project surfaces it
-	// into the augmented identity map so the outer Aggregate's
-	// `ResourceAttributes[<label>]` lookup resolves to the column's
-	// per-row value rather than the empty string. Without this plumb,
-	// `sum by (SeverityText) (rate({}[5m]))` collapsed every row into
-	// one series `{SeverityText:""}` because `SeverityText` is a
-	// top-level otel_logs column, not a key inside the
-	// ResourceAttributes Map. See [withDetectedLevel] for the wrap
-	// that consumes this list and [topLevelLogColumnFor] for the
-	// label→column resolution.
+	// down into the inner range aggregation's identity Project, as
+	// [groupKeys] names them. The identity is all of a sample that
+	// outlives the window, so the Project puts each of these labels
+	// there with its per-row value ([pipelineRow.groupedValues]),
+	// wherever that lives: a top-level OTel-CH scalar column, a
+	// structured-metadata key, the stream, or what a stage wrote.
 	OuterByLabels []string
 
 	// enclosing is the vector aggregation whose operand is the range
