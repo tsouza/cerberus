@@ -183,6 +183,21 @@ func TestLower_HistogramFraction_ReadsTheHistogramsItsNamesAdmit(t *testing.T) {
 	}
 }
 
+// TestLower_HistogramFraction_RefusesACollisionPerInstant checks what a
+// histogram_fraction over a classic and a native histogram of one label set is
+// refused by: the label set at each step of a range query, and the label set
+// alone in an instant one, whose halves stamp the server's clock each.
+func TestLower_HistogramFraction_RefusesACollisionPerInstant(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	const perStep = "GROUP BY `Attributes`, `TimeUnix` HAVING (throwIf("
+	for step, want := range map[time.Duration]bool{0: false, time.Minute: true} {
+		sql, _ := emitRange(t, `histogram_fraction(0, 2, {job="x"})`, end.Add(-10*step), end, step)
+		if got := strings.Contains(sql, perStep); got != want {
+			t.Errorf("at step %s the check is per step: %v, want %v; SQL:\n%s", step, got, want, sql)
+		}
+	}
+}
+
 // TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps checks where
 // a range histogram_fraction is computed: over the samples while each serves
 // perSampleFractionMinSteps steps or more, and over each step's newest one

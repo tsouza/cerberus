@@ -217,14 +217,20 @@ func TestNativeHistogramStoredZeroThreshold_ExactReference_ChDB(t *testing.T) {
 	}
 }
 
-// newUnpinnedFractionServer serves the histograms of trimSeed beside two
-// classic ones and answers a statement within maxSQLBytes, or the default
-// bound for 0. "clash" holds the label set of a native histogram of
+// newUnpinnedFractionServer serves the histograms of trimSeed, each sampled
+// twice a second apart, beside two classic ones, and answers a statement within
+// maxSQLBytes, or the default bound for 0. "clash" holds the label set of a native histogram of
 // trim_exp_hist.
 func newUnpinnedFractionServer(t *testing.T, maxSQLBytes int64) (*httptest.Server, []oracle.Series) {
 	t.Helper()
-	series := trimOracleSeries()
-	seed := trimSeed() + classicHistogramTableDDL
+	var histograms []trimHistogram
+	for _, h := range trimHistograms {
+		older := h
+		older.age += time.Second
+		histograms = append(histograms, older, h)
+	}
+	series := nativeHistogramSeries(histograms)
+	seed := nativeHistogramSeed(histograms) + classicHistogramTableDDL
 	for name, label := range map[string]string{"classic": "c", "clash": "h"} {
 		seed += fmt.Sprintf("INSERT INTO otel_metrics_histogram (MetricName,Attributes,TimeUnix,Count,Sum,BucketCounts,ExplicitBounds) VALUES ('%s', map('series','%s'), toDateTime64('%s',9), 10, 5, [2,3,5], [1,2]);\n",
 			name, label, trimSeedTime.Format(time.DateTime))
