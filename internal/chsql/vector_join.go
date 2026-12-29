@@ -206,7 +206,26 @@ func defaultMatchRole(nameVaries bool) sideRole {
 // and outer SELECT continue to reference `L.Attributes` / `R.Value`
 // naturally.
 func (e *emitter) vectorJoinSideFrag(j *chplan.VectorJoin, n chplan.Node, side string, role sideRole, guard joinGuardRole, collision *manyCollision) (Frag, error) {
+	if role == roleMany && guard == guardNone && collision == nil && !matchesOnName(j.Match) && joinsWholeLabelSets(j, n) {
+		return e.subqueryFrag(n)
+	}
 	return e.joinSideFrag(j.Match, j.MetricNameColumn, j.AttributesColumn, j.TimestampColumn, j.ValueColumn, j.StepAligned, j.ArgAndMaxFusion, vectorJoinSideNeedsName(j, side), n, role, guard, sideNames(j.Match, side, vectorJoinSampleColumns(j), n), collision)
+}
+
+// joinsWholeLabelSets reports whether n is a one-to-one join on the full label
+// set, whose rows are already what j's roleMany aggregation would make of
+// them: one a label set, and a step in a step-aligned join, with the label set
+// in canonical order. Aggregating them again costs ClickHouse's analyzer more
+// than the rows: it hashes the whole subquery a GROUP BY key reads from,
+// several times a level, so a chain of joins takes time quadratic in its
+// length.
+func joinsWholeLabelSets(j *chplan.VectorJoin, n chplan.Node) bool {
+	in, ok := n.(*chplan.VectorJoin)
+	if !ok || in.StepAligned != j.StepAligned || vectorJoinSampleColumns(in) != vectorJoinSampleColumns(j) {
+		return false
+	}
+	left, right := vectorJoinRoles(in)
+	return left == roleMany && right == roleMany
 }
 
 // joinSideFrag is vectorJoinSideFrag's body, generalised to plain
