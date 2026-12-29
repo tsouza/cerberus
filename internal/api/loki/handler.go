@@ -1,7 +1,9 @@
 package loki
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -474,10 +477,7 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 	if bodyTTLBoundaryCrossed(h.BodyTTL, ts.Add(-qlcommon.InstantLookback), time.Now()) {
 		w.Header().Set(HeaderBodyTTLWindow, bodyTTLWindowWarning)
 	}
-	writeJSON(w, http.StatusOK, Response{
-		Status: "success",
-		Data:   data,
-	})
+	writeQueryData(w, data)
 }
 
 func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
@@ -565,10 +565,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 	if bodyTTLBoundaryCrossed(h.BodyTTL, start, time.Now()) {
 		w.Header().Set(HeaderBodyTTLWindow, bodyTTLWindowWarning)
 	}
-	writeJSON(w, http.StatusOK, Response{
-		Status: "success",
-		Data:   data,
-	})
+	writeQueryData(w, data)
 }
 
 // langForRequest builds a per-request *logql.Lang carrying the request's
@@ -1162,33 +1159,62 @@ func clampLogRows(rows []chclient.LogRow, limit int, dir logDirection) []chclien
 	return rows
 }
 
-// toVector groups samples by label set, picks the latest per series.
-func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
-	type latest struct {
-		labels map[string]string
-		ts     time.Time
-		value  float64
+// seriesOrdinals numbers the label sets of samples from zero, in the order they
+// come.
+type seriesOrdinals struct {
+	byID  map[uint32]int
+	byKey map[string]int
+}
+
+// of is the number of the label set of s, and whether s is its first sample. A
+// cursor has told the label sets apart already ([chclient.Sample.SeriesID]).
+func (o *seriesOrdinals) of(s *chclient.Sample) (ordinal int, first bool) {
+	if o.byID == nil {
+		o.byID, o.byKey = map[uint32]int{}, map[string]int{}
 	}
-	bySeries := map[string]latest{}
-	for _, s := range samples {
-		key := format.CanonicalKey(s.Labels)
-		cur, ok := bySeries[key]
-		if !ok || s.Timestamp.After(cur.ts) {
-			bySeries[key] = latest{labels: s.Labels, ts: s.Timestamp, value: s.Value}
+	next := len(o.byID) + len(o.byKey)
+	if s.SeriesID != 0 {
+		if n, ok := o.byID[s.SeriesID]; ok {
+			return n, false
+		}
+		o.byID[s.SeriesID] = next
+		return next, true
+	}
+	key := format.CanonicalKey(s.Labels)
+	if n, ok := o.byKey[key]; ok {
+		return n, false
+	}
+	o.byKey[key] = next
+	return next, true
+}
+
+// toVector picks the latest of samples per label set. It takes the labels out of
+// samples, so that a response of many series holds each label set once.
+func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
+	var series seriesOrdinals
+	var latest []*chclient.Sample
+	for i := range samples {
+		s := &samples[i]
+		n, first := series.of(s)
+		if first {
+			latest = append(latest, s)
+		} else if s.Timestamp.After(latest[n].Timestamp) {
+			latest[n] = s
 		}
 	}
-	out := make([]VectorSample, 0, len(bySeries))
-	stamp := float64(ts.UnixMilli()) / msToSeconds
-	for _, l := range bySeries {
-		out = append(out, VectorSample{
-			Metric: format.NormalizeLabelMap(dropEmptyLabelValues(l.labels)),
-			Value:  [2]any{stamp, strconv.FormatFloat(l.value, 'f', -1, 64)},
-		})
+	out := make([]VectorSample, len(latest))
+	var stamp any = float64(ts.UnixMilli()) / msToSeconds
+	for n, s := range latest {
+		out[n] = VectorSample{
+			Metric: format.NormalizeLabelMap(dropEmptyLabelValues(s.Labels)),
+			Value:  [2]any{stamp, strconv.FormatFloat(s.Value, 'f', -1, 64)},
+		}
+		s.Labels = nil
 	}
 	return out
 }
 
-// dropEmptyLabelValues returns a copy of `in` with every empty-valued
+// dropEmptyLabelValues returns `in`, or a copy of it with every empty-valued
 // entry removed — the metric/vector-result twin of [normalizeMetadata]'s
 // same rule for per-line structured metadata. A `by (<generic structured
 // metadata key>)` grouping resolves an ABSENT key to the empty string
@@ -1209,7 +1235,11 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 // toStreams' `format.NormalizeLabelMap(a.labels)` is left alone rather
 // than widening this rule to a path it was never observed to affect.
 func dropEmptyLabelValues(in map[string]string) map[string]string {
-	if len(in) == 0 {
+	hasEmpty := false
+	for _, v := range in {
+		hasEmpty = hasEmpty || v == ""
+	}
+	if !hasEmpty {
 		return in
 	}
 	out := make(map[string]string, len(in))
@@ -1248,34 +1278,31 @@ func dropEmptyLabelValues(in map[string]string) map[string]string {
 // The `step` argument is preserved for signature symmetry with the
 // pre-PR call shape but is unused: the per-row anchor timestamp is
 // authoritative.
+//
+// It takes the labels out of samples, as [toVector] does.
 func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Duration) []MatrixSample {
-	type seriesState struct {
-		labels map[string]string
-		rows   []chclient.Sample
-	}
-	bySeries := map[string]*seriesState{}
-	for _, s := range samples {
-		key := format.CanonicalKey(s.Labels)
-		st, ok := bySeries[key]
-		if !ok {
-			st = &seriesState{labels: s.Labels}
-			bySeries[key] = st
+	var series seriesOrdinals
+	var rows [][]*chclient.Sample
+	for i := range samples {
+		s := &samples[i]
+		n, first := series.of(s)
+		if first {
+			rows = append(rows, nil)
 		}
-		st.rows = append(st.rows, s)
-	}
-	for _, st := range bySeries {
-		sort.Slice(st.rows, func(i, j int) bool { return st.rows[i].Timestamp.Before(st.rows[j].Timestamp) })
+		rows[n] = append(rows[n], s)
 	}
 
-	out := make([]MatrixSample, 0, len(bySeries))
-	for _, st := range bySeries {
-		ms := MatrixSample{Metric: format.NormalizeLabelMap(dropEmptyLabelValues(st.labels))}
-		for _, r := range st.rows {
-			if r.Timestamp.Before(start) || r.Timestamp.After(end) {
+	out := make([]MatrixSample, 0, len(rows))
+	for _, points := range rows {
+		slices.SortStableFunc(points, func(a, b *chclient.Sample) int { return a.Timestamp.Compare(b.Timestamp) })
+		ms := MatrixSample{Metric: format.NormalizeLabelMap(dropEmptyLabelValues(points[0].Labels))}
+		for _, p := range points {
+			p.Labels = nil
+			if p.Timestamp.Before(start) || p.Timestamp.After(end) {
 				continue
 			}
-			stamp := float64(r.Timestamp.UnixMilli()) / msToSeconds
-			ms.Values = append(ms.Values, [2]any{stamp, strconv.FormatFloat(r.Value, 'f', -1, 64)})
+			stamp := float64(p.Timestamp.UnixMilli()) / msToSeconds
+			ms.Values = append(ms.Values, [2]any{stamp, strconv.FormatFloat(p.Value, 'f', -1, 64)})
 		}
 		if len(ms.Values) > 0 {
 			out = append(out, ms)
@@ -1467,6 +1494,48 @@ func (h *Handler) respondError(ctx context.Context, w http.ResponseWriter, err e
 // writeJSON wraps [httperr.WriteJSON] so package-local callsites stay
 // unqualified. The shared helper handles Content-Type + status + body
 // encoding identically across all three handlers.
+// writeQueryData answers data. It writes the series of a metric query as it
+// encodes them: a query without a grouping can answer hundreds of megabytes,
+// of which [httperr.WriteJSON] would hold two copies. Their numbers are strings and a
+// time, so no series fails to encode once the status is on the wire.
+func writeQueryData(w http.ResponseWriter, data *QueryData) {
+	switch series := data.Result.(type) {
+	case []VectorSample:
+		streamSeries(w, data.ResultType, series)
+	case []MatrixSample:
+		streamSeries(w, data.ResultType, series)
+	default:
+		writeJSON(w, http.StatusOK, Response{Status: "success", Data: data})
+	}
+}
+
+// seriesWriteBuffer is how much of a response [streamSeries] gathers for a write.
+const seriesWriteBuffer = 64 << 10
+
+// streamSeries writes the bytes [writeJSON] would of a [Response] that holds
+// series.
+func streamSeries[S VectorSample | MatrixSample](w http.ResponseWriter, resultType string, series []S) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	out := bufio.NewWriterSize(w, seriesWriteBuffer)
+	_, _ = out.WriteString(`{"status":"success","data":{"resultType":"` + resultType + `","result":[`)
+	for i := range series {
+		if i > 0 {
+			_ = out.WriteByte(',')
+		}
+		body, err := json.Marshal(series[i])
+		if err == nil {
+			_, err = out.Write(body)
+		}
+		if err != nil {
+			// The client is gone.
+			return
+		}
+	}
+	_, _ = out.WriteString("]}}\n")
+	_ = out.Flush()
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	httperr.WriteJSON(w, status, body)
 }

@@ -1,6 +1,11 @@
 package loki
 
 import (
+	"maps"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"testing"
@@ -23,9 +28,7 @@ import (
 // clipping, and label-set canonicalisation.
 
 // stepGridFixture wires the boilerplate every case shares: epoch
-// anchor, helper to add a sample at a step-offset, deterministic
-// output ordering for assertion (toMatrixStepGrid iterates a map,
-// so the output series order is non-deterministic).
+// anchor and a helper to add a sample at a step-offset.
 type stepGridFixture struct {
 	epoch time.Time
 }
@@ -43,8 +46,8 @@ func (f stepGridFixture) at(offsetSec int) time.Time {
 }
 
 // sortByMetric returns the matrix sorted by canonical-key of Metric.
-// Necessary because toMatrixStepGrid groups by map and emits series
-// in non-deterministic order — assertions need a stable comparison.
+// toMatrixStepGrid emits series in the order of their first samples; the
+// assertions that use this name them in label order.
 func sortByMetric(m []MatrixSample) []MatrixSample {
 	out := make([]MatrixSample, len(m))
 	copy(out, m)
@@ -558,4 +561,81 @@ func mapsEqual(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// TestMetricResponse_StreamsWhatWriteJSONWrites: the series of a metric query,
+// which are written one by one, are the bytes of the whole response, in the order
+// ClickHouse answered them.
+func TestMetricResponse_StreamsWhatWriteJSONWrites(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1700000000, 5e6).UTC()
+	sample := func(id uint32, ts time.Time, value float64, lbls map[string]string) chclient.Sample {
+		return chclient.Sample{SeriesID: id, Labels: lbls, Timestamp: ts, Value: value}
+	}
+	b, a := map[string]string{"job": "b", "msg": "<\"x\">"}, map[string]string{"job": "a", "k8s.pod.name": "p", "empty": ""}
+	samples := func(ids ...uint32) []chclient.Sample {
+		return []chclient.Sample{
+			sample(ids[0], at, math.NaN(), b),
+			sample(ids[1], at.Add(time.Second), 2, a),
+			sample(ids[0], at.Add(time.Second), math.Inf(1), b),
+			sample(ids[1], at, 1.5, a),
+		}
+	}
+	const vector = `{"status":"success","data":{"resultType":"vector","result":[` +
+		`{"metric":{"job":"b","msg":"\u003c\"x\"\u003e"},"value":[1700000000.005,"+Inf"]},` +
+		`{"metric":{"job":"a","k8s_pod_name":"p"},"value":[1700000000.005,"2"]}]}}` + "\n"
+	const matrix = `{"status":"success","data":{"resultType":"matrix","result":[` +
+		`{"metric":{"job":"b","msg":"\u003c\"x\"\u003e"},"values":[[1700000000.005,"NaN"],[1700000001.005,"+Inf"]]},` +
+		`{"metric":{"job":"a","k8s_pod_name":"p"},"values":[[1700000000.005,"1.5"],[1700000001.005,"2"]]}]}}` + "\n"
+	const empty = `{"status":"success","data":{"resultType":"vector","result":[]}}` + "\n"
+	for _, c := range []struct {
+		name string
+		data *QueryData
+		want string
+	}{
+		// The cursor numbers the label sets, or none does.
+		{"vector", &QueryData{ResultType: "vector", Result: toVector(samples(2, 1), at)}, vector},
+		{"vector without numbers", &QueryData{ResultType: "vector", Result: toVector(samples(0, 0), at)}, vector},
+		{"matrix", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(2, 1), at, at.Add(time.Second), time.Second)}, matrix},
+		{"matrix without numbers", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(0, 0), at, at.Add(time.Second), time.Second)}, matrix},
+		{"no series", &QueryData{ResultType: "vector", Result: toVector(nil, at)}, empty},
+	} {
+		whole, streamed := httptest.NewRecorder(), httptest.NewRecorder()
+		writeJSON(whole, http.StatusOK, Response{Status: "success", Data: c.data})
+		writeQueryData(streamed, c.data)
+		if got := streamed.Body.String(); got != c.want || got != whole.Body.String() {
+			t.Errorf("%s: streamed\n%swant\n%swhole\n%s", c.name, got, c.want, whole.Body)
+		}
+		if !maps.Equal(headerOf(streamed), headerOf(whole)) || streamed.Code != http.StatusOK {
+			t.Errorf("%s: headers %v, status %d, want %v", c.name, streamed.Header(), streamed.Code, whole.Header())
+		}
+	}
+}
+
+func headerOf(r *httptest.ResponseRecorder) map[string]string {
+	out := map[string]string{}
+	for k := range r.Header() {
+		out[k] = r.Header().Get(k)
+	}
+	return out
+}
+
+// TestToVector_HoldsEachLabelSetOnce: the labels of a series are let go of once
+// the response has them, so that a million series are not held twice.
+func TestToVector_HoldsEachLabelSetOnce(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1700000000, 0)
+	rows := func() []chclient.Sample {
+		lbls := map[string]string{"k8s.pod.name": "p"}
+		return []chclient.Sample{{SeriesID: 1, Labels: lbls, Timestamp: at}, {SeriesID: 1, Labels: lbls, Timestamp: at.Add(time.Second)}}
+	}
+	matrix := rows()
+	toMatrixStepGrid(matrix, at, at.Add(time.Second), time.Second)
+	vector := rows()[1:]
+	toVector(vector, at)
+	for _, s := range slices.Concat(matrix, vector) {
+		if s.Labels != nil {
+			t.Errorf("a sample still holds %v", s.Labels)
+		}
+	}
 }
