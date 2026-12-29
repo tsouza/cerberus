@@ -239,16 +239,19 @@ func TestUngroupedInnerAggregationDropsOuterByLabels(t *testing.T) {
 	}
 }
 
-// TestUngroupedInnerTopKKeepsOuterByLabels: a `topk` answers series of its
-// operand, so their identity holds the labels that what is around it reads.
-func TestUngroupedInnerTopKKeepsOuterByLabels(t *testing.T) {
+// TestInnerAggregationKeepsOuterByLabels: a `topk` answers series of its operand
+// and a `without` leaves labels of them, so the operand's identity holds the
+// labels that what is around it reads.
+func TestInnerAggregationKeepsOuterByLabels(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
-	const query = `sum by (ServiceName) (topk(2, rate({app="api"}[5m])))`
-
-	identity := lowerNestedIdentity(t, query, s)
-	if !surfacedIdentityHasKey(t, identity, s.ServiceNameColumn) {
-		t.Fatalf("%s: innermost identity map is missing the surfaced %q key", query, s.ServiceNameColumn)
+	for _, query := range []string{
+		`sum by (ServiceName) (topk(2, rate({app="api"}[5m])))`,
+		`sum by (ServiceName) (max without (env) (rate({app="api"}[5m])))`,
+	} {
+		if !surfacedIdentityHasKey(t, lowerNestedIdentity(t, query, s), s.ServiceNameColumn) {
+			t.Errorf("%s: the innermost identity has no %q", query, s.ServiceNameColumn)
+		}
 	}
 }
