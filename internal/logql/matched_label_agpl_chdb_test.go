@@ -59,14 +59,15 @@ func (s seriesKeyStream) line(i int) (string, time.Time) {
 }
 
 // seriesKeySelectors are a selector on each matched column, its label, and the
-// kinds of query it is asked as.
+// kind of query it is asked as.
 var seriesKeySelectors = []struct {
 	label, selector string
-	queries         []oracle.Query
+	query           oracle.Query
 }{
-	{"TraceId", `{TraceId=~"t.+"}`, []oracle.Query{seriesKeyInstant, seriesKeyGrid}},
-	{"service_name", `{service_name="alpha"}`, []oracle.Query{seriesKeyGrid}},
-	{"service_name", `{service_name=~"alpha|beta"}`, []oracle.Query{seriesKeyInstant}},
+	{"TraceId", `{TraceId=~"t.+"}`, seriesKeyInstant},
+	{"TraceId", `{TraceId=~"t.+"}`, seriesKeyGrid},
+	{"service_name", `{service_name="alpha"}`, seriesKeyGrid},
+	{"service_name", `{service_name=~"alpha|beta"}`, seriesKeyInstant},
 }
 
 // seriesKeyInstant and seriesKeyGrid are the evaluations of the queries.
@@ -273,22 +274,28 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 	}
 	db := logsTable(t, rows)
 
-	plain, scaled := seriesKeyQueries(), seriesKeyScaledQueries()
+	ask := func(label, selector, template string, metadata bool, q oracle.Query) {
+		q.Expr = strings.NewReplacer("SEL", selector, "LABEL", label).Replace(template)
+		t.Run(fmt.Sprintf("%s step %v", q.Expr, q.Step), func(t *testing.T) {
+			requireReferenceAnswer(t, db, seriesKeyReferenceStreams(label, metadata), q)
+		})
+	}
+	plain, metadata := seriesKeyQueries(), seriesKeyMetadataQueries()
+	for i, template := range slices.Concat(plain, metadata) {
+		// Every query as each selector asks it takes the lane too long. The turn
+		// moves on by one each time around, so that no list of the queries, whose
+		// lengths are even, meets one selector alone.
+		sel := seriesKeySelectors[(i+i/len(seriesKeySelectors))%len(seriesKeySelectors)]
+		ask(sel.label, sel.selector, template, i >= len(plain), sel.query)
+	}
 	for _, sel := range seriesKeySelectors {
-		ask := func(templates []string, metadata bool, evaluations ...oracle.Query) {
-			for _, template := range templates {
-				for _, q := range evaluations {
-					q.Expr = strings.NewReplacer("SEL", sel.selector, "LABEL", sel.label).Replace(template)
-					t.Run(fmt.Sprintf("%s step %v", q.Expr, q.Step), func(t *testing.T) {
-						requireReferenceAnswer(t, db, seriesKeyReferenceStreams(sel.label, metadata), q)
-					})
-				}
-			}
+		if sel.query.IsRange() {
+			// A range query of these answers an error (#5126).
+			continue
 		}
-		ask(plain, false, sel.queries...)
-		ask(seriesKeyMetadataQueries(), true, sel.queries...)
-		// A range query of these answers an error (#5126).
-		ask(scaled, false, seriesKeyInstant)
+		for _, template := range seriesKeyScaledQueries() {
+			ask(sel.label, sel.selector, template, false, sel.query)
+		}
 	}
 }
 

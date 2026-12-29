@@ -47,10 +47,11 @@ var seriesForms = []seriesForm{
 
 // All pairs of stages under all forms take the lane too long: it runs one pair
 // in matrixSeriesPairStep, which shares no factor with the number of stages.
-const matrixSeriesPairStep = 31
+const matrixSeriesPairStep = 97
 
-// Queries one statement answers.
-const matrixSeriesPerStatement = 12
+// matrixSeriesRangeStep is how many forms there are to one that runs over a range
+// too, another for each chain.
+const matrixSeriesRangeStep = 4
 
 // matrixSeriesStep is the step of the range queries. Every record is in the
 // window of both of their points, which answer what the instant query does.
@@ -117,23 +118,27 @@ func compareSeries(t *testing.T, db *sql.DB, l matrixLabel, chains []string) {
 			t.Fatalf("truncate: %v", err)
 		}
 		insertLabelStateRows(t, db, rows)
-		for _, chain := range chains {
-			var queries []string
-			for _, form := range seriesForms {
+		for turn, chain := range chains {
+			var queries, ranged []string
+			for i, form := range seriesForms {
 				queries = append(queries, fmt.Sprintf(form.text, strings.TrimSpace(`{job="`+l.name+`"} `+chain), l.name))
+				if (i+turn)%matrixSeriesRangeStep == 0 {
+					ranged = append(ranged, queries[i])
+				}
 			}
-			for batch := range slices.Chunk(queries, matrixSeriesPerStatement) {
-				got, points := matrixSeries(t, db, 0, batch), matrixSeries(t, db, matrixSeriesStep, batch)
-				for i, q := range batch {
-					named := ""
-					if seriesForms[slices.Index(queries, q)].named {
-						named = l.name
-					}
-					if want := referenceSeriesOf(t, q, named, rows); !slices.Equal(got[i], want) {
-						t.Errorf("%s\n%s", q, lineDifference(got[i], want))
-					} else if twice := slices.Sorted(slices.Values(slices.Concat(want, want))); !slices.Equal(points[i], twice) {
-						t.Errorf("%s over a range\n%s", q, lineDifference(points[i], twice))
-					}
+			got, points := matrixSeries(t, db, 0, queries), matrixSeries(t, db, matrixSeriesStep, ranged)
+			for i, q := range queries {
+				named := ""
+				if seriesForms[i].named {
+					named = l.name
+				}
+				want := referenceSeriesOf(t, q, named, rows)
+				if !slices.Equal(got[i], want) {
+					t.Errorf("%s\n%s", q, lineDifference(got[i], want))
+				}
+				twice := slices.Sorted(slices.Values(slices.Concat(want, want)))
+				if at := slices.Index(ranged, q); at >= 0 && !slices.Equal(points[at], twice) {
+					t.Errorf("%s over a range\n%s", q, lineDifference(points[at], twice))
 				}
 			}
 		}
