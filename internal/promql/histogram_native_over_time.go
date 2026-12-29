@@ -145,9 +145,12 @@ func lowerExpHistogramOverTimeRange(shape histogramAggShape, s schema.Metrics, c
 // order. avg_over_time divides the compensated sum by the histogram-sample
 // count; every field receives the same divisor.
 func expHistogramValuedOverTimeFold(fn string) histogramWindowTimeFold {
-	return expHistogramOverTimeFold(fn, func(ordered chplan.Expr) chplan.Expr {
-		return hvCall(chplan.FnArrayReduce, &chplan.LitString{V: expHistogramKahanAggName}, ordered)
-	})
+	return expHistogramOverTimeFold(fn, expHistogramKahanSum)
+}
+
+// expHistogramKahanSum is ClickHouse's compensated sum of ordered.
+func expHistogramKahanSum(ordered chplan.Expr) chplan.Expr {
+	return hvCall(chplan.FnArrayReduce, &chplan.LitString{V: expHistogramKahanAggName}, ordered)
 }
 
 // expHistogramOverTimeFold is sum_over_time's or avg_over_time's reduction

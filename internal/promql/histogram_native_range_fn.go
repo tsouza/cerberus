@@ -824,9 +824,19 @@ func expHistogramWindowSumFold(windowFn string, in histogramWindowInputs, fold h
 		in.nonFinite = true
 		return histogramWindowFold(windowFn, in)
 	case sumOverTimeWindowFn, avgOverTimeWindowFn:
-		return expHistogramOverTimeFold(windowFn, promHistogramKahanSum)
+		return expHistogramOverTimeFold(windowFn, nonFiniteKahanSum)
 	}
 	return fold
+}
+
+// nonFiniteKahanSum is the compensated sum of ordered, or its plain sum where
+// that is infinite or NaN: the reference drops the compensation there, which
+// ClickHouse's sumKahan turns into NaN.
+func nonFiniteKahanSum(ordered chplan.Expr) chplan.Expr {
+	return hqLet(paramIncreaseSorted, ordered, func(values chplan.Expr) chplan.Expr {
+		plain := func() chplan.Expr { return hvCall(chplan.FnArraySum, chplan.CloneExpr(values)) }
+		return hvCall(chplan.FnIf, hvOr(hvCall(chplan.FnIsInfinite, plain()), isNaNExpr(plain())), plain(), expHistogramKahanSum(values))
+	})
 }
 
 // expHistogramValuedWindowScalars is the window-reduced Count and Sum

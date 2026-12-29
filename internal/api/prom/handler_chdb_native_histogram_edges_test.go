@@ -217,16 +217,14 @@ func TestNativeHistogramStoredZeroThreshold_ExactReference_ChDB(t *testing.T) {
 	}
 }
 
-// TestHistogramFractionUnpinnedSelector_ExactReference_ChDB holds
-// histogram_fraction over a selector that pins no one name to the reference
-// engine: it answers the native histograms and the classic ones the selector
-// matches, skips the floats, and refuses a native and a classic histogram of
-// one label set.
-func TestHistogramFractionUnpinnedSelector_ExactReference_ChDB(t *testing.T) {
-	const labelsetCollision = "vector cannot contain metrics with the same labelset"
+// newUnpinnedFractionServer serves the histograms of trimSeed beside two
+// classic ones and answers a statement within maxSQLBytes, or the default
+// bound for 0. "clash" holds the label set of a native histogram of
+// trim_exp_hist.
+func newUnpinnedFractionServer(t *testing.T, maxSQLBytes int64) (*httptest.Server, []oracle.Series) {
+	t.Helper()
 	series := trimOracleSeries()
 	seed := trimSeed() + classicHistogramTableDDL
-	// "clash" holds the label set of a native histogram of trim_exp_hist.
 	for name, label := range map[string]string{"classic": "c", "clash": "h"} {
 		seed += fmt.Sprintf("INSERT INTO otel_metrics_histogram (MetricName,Attributes,TimeUnix,Count,Sum,BucketCounts,ExplicitBounds) VALUES ('%s', map('series','%s'), toDateTime64('%s',9), 10, 5, [2,3,5], [1,2]);\n",
 			name, label, trimSeedTime.Format(time.DateTime))
@@ -240,9 +238,37 @@ func TestHistogramFractionUnpinnedSelector_ExactReference_ChDB(t *testing.T) {
 	client := chclienttest.NewChDB(t)
 	client.Seed(t, seed)
 	mux := http.NewServeMux()
-	prom.New(client, schema.DefaultOTelMetrics(), nil).Mount(mux)
+	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
+	h.Engine.MaxEmittedSQLBytes = maxSQLBytes
+	h.Mount(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	return srv, series
+}
+
+// TestHistogramFractionUnpinnedSelector_CompactForm_ChDB holds a sum of
+// histogram_fraction()s past the emitted-statement bound, which is written in
+// the compact form, to the reference engine. The bound is one that sums of two
+// pass, written out in full.
+func TestHistogramFractionUnpinnedSelector_CompactForm_ChDB(t *testing.T) {
+	const maxSQLBytes = 60_000
+	srv, series := newUnpinnedFractionServer(t, maxSQLBytes)
+	const query = `histogram_fraction(-1, 1.5, {__name__=~"trim_exp_hist|classic_bucket"}) + histogram_fraction(-2, 1.7, {__name__=~"trim_exp_hist|classic_bucket"})`
+	for _, step := range []time.Duration{0, trimRangeStep} {
+		t.Run(fmt.Sprintf("step=%s", step), func(t *testing.T) {
+			assertNativeFloatExactOver(t, srv, series, query, step)
+		})
+	}
+}
+
+// TestHistogramFractionUnpinnedSelector_ExactReference_ChDB holds
+// histogram_fraction over a selector that pins no one name to the reference
+// engine: it answers the native histograms and the classic ones the selector
+// matches, skips the floats, and refuses a native and a classic histogram of
+// one label set.
+func TestHistogramFractionUnpinnedSelector_ExactReference_ChDB(t *testing.T) {
+	const labelsetCollision = "vector cannot contain metrics with the same labelset"
+	srv, series := newUnpinnedFractionServer(t, 0)
 
 	answered := map[string]time.Duration{}
 	for _, selector := range []string{`{__name__=~"trim_exp_hist|trim_float"}`, `{__name__=~"trim_exp_hist|classic_bucket|trim_float"}`} {
@@ -252,17 +278,9 @@ func TestHistogramFractionUnpinnedSelector_ExactReference_ChDB(t *testing.T) {
 		answered[fmt.Sprintf(`histogram_fraction(-1, scalar(trim_point), %s)`, selector)] = trimRangeStep
 	}
 	// The enclosing subquery picks each step's newest sample itself.
-	answered[`max_over_time(histogram_fraction(-1, 1.5, {__name__=~"trim_exp_hist|classic_bucket"})[2s:1s])`] = 0
-	// Sums too long to write every term out in full.
-	for terms, step := range map[int]time.Duration{12: 0, 8: trimRangeStep} {
-		sum := make([]string, terms)
-		for i := range sum {
-			sum[i] = fmt.Sprintf(`histogram_fraction(%d, 1.%d, {__name__=~"trim_exp_hist|classic_bucket"})`, -1-i, i)
-		}
-		answered[strings.Join(sum, " + ")] = step
-	}
+	answered[`max_over_time(histogram_fraction(-1, 1.5, {__name__=~"trim_exp_.*"})[2s:1s])`] = 0
 	for query, step := range answered {
-		t.Run(fmt.Sprintf("%.90s/%d", query, len(query)), func(t *testing.T) {
+		t.Run(query, func(t *testing.T) {
 			assertNativeFloatExactOver(t, srv, series, query, step)
 		})
 	}

@@ -679,14 +679,15 @@ func histogramFractionBound(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chpl
 // histogramVarianceExpr renders the bucket-midpoint variance estimate
 // (reference histogramVariance, promql/functions.go):
 //
-//	( Σ_pos c_i·(√(base^(PO+i-1)·base^(PO+i)) − mean)²
-//	+ Σ_neg c_i·(−√(base^(NO+i-1)·base^(NO+i)) − mean)²
+//	( Σ_pos c_i·(√base^(2(PO+i-1)+1) − mean)²
+//	+ Σ_neg c_i·(−√base^(2(NO+i-1)+1) − mean)²
 //	+ ZeroCount·(0 − mean)² ) / Count
 //
 // i is arrayEnumerate's 1-based index, so the absolute bucket index of
 // element i is Offset + (i−1) and the geometric midpoint of the
-// standard exponential bucket (base^k, base^(k+1)] is √(base^k·base^(k+1)),
-// infinite as the reference's is where that product overflows. An empty
+// standard exponential bucket (base^k, base^(k+1)] is the root of its two
+// bounds' product base^(2k+1), infinite as the reference's is where that
+// product overflows, which base^(k+0.5) does not. An empty
 // bucket adds nothing, as the reference skips it: beside an infinite
 // mean, 0·(m − mean)² would be NaN.
 func histogramVarianceExpr(s schema.Metrics, mean, countF chplan.Expr) chplan.Expr {
@@ -694,9 +695,8 @@ func histogramVarianceExpr(s schema.Metrics, mean, countF chplan.Expr) chplan.Ex
 		return hvCall(chplan.FnIf, hvBin(chplan.OpEq, count(), hvLit(0)), hvLit(0), hvMul(count(), square))
 	}
 	sumSide := func(bucketsCol, offsetCol string, negate bool) chplan.Expr {
-		bound := func(index chplan.Expr) chplan.Expr { return hvPow(hvBase(s), index) }
-		k := func() chplan.Expr { return hvAdd(hvCol(offsetCol), hvSub(hvBare("i"), hvLit(1))) }
-		mid := hvCall(chplan.FnSqrt, hvMul(bound(k()), bound(hvAdd(k(), hvLit(1)))))
+		k := hvAdd(hvCol(offsetCol), hvSub(hvBare("i"), hvLit(1)))
+		mid := hvCall(chplan.FnSqrt, hvPow(hvBase(s), hvAdd(hvMul(hvLit(2), k), hvLit(1))))
 		if negate {
 			mid = hvSub(hvLit(0), mid)
 		}
