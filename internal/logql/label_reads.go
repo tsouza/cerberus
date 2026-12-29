@@ -270,9 +270,6 @@ func (r labelReads) without(name string) labelReads {
 // label of is written with [duplicateSuffix].
 func (r pipelineRow) parsedReads(names map[string]chplan.Expr) *labelReads {
 	writes := func(name string) bool {
-		if _, matched := r.stream.find(name); matched {
-			return false
-		}
 		_, extracted := names[strings.TrimSuffix(name, duplicateSuffix)]
 		return names == nil || extracted
 	}
