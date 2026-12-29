@@ -222,8 +222,8 @@ func seriesKeyMetadataQueries() []string {
 	return queries
 }
 
-// seriesKeyScaledQueries aggregate the series times a number, or another
-// function of their value. In them LABEL and SEL are as in [seriesKeyQueries].
+// seriesKeyScaledQueries aggregate something else than the series: their value
+// times a number, a join, another aggregation or a label_replace. In them LABEL and SEL are as in [seriesKeyQueries].
 func seriesKeyScaledQueries() []string {
 	const count = `count_over_time(SEL[5m])`
 	return []string{
@@ -232,6 +232,12 @@ func seriesKeyScaledQueries() []string {
 		`sum(rate(SEL[5m]) * 60)`,
 		`sum(2 * (` + count + ` / 4))`,
 		`sum(2 / ` + count + `)`,
+		`sum by (LABEL) (` + count + ` * 2)`,
+		`max without (LABEL) (2 * ` + count + `)`,
+		`max(` + count + ` / ` + count + `)`,
+		`sum by (job) (max by (job, LABEL) (` + count + `))`,
+		`count by (LABEL) (sort(` + count + `))`,
+		`sum by (x) (label_replace(` + count + `, "x", "$1", "LABEL", "(.*)"))`,
 	}
 }
 
