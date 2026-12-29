@@ -241,6 +241,9 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		if out.reads == nil {
 			out.reads = row.parsedReads(nil)
 		}
+		if bare, ok := stage.(*syntax.LogfmtParserExpr); ok && !bare.KeepEmpty {
+			out.reads.empty = row.reads.empty
+		}
 		return out, err
 	}
 	switch st := stage.(type) {
@@ -548,8 +551,16 @@ func lowerLabelFormat(formats []syntax.LabelFmt, row pipelineRow, lc lowerCtx, d
 // returns the predicate of the rows it writes the label on and that of the
 // structured-metadata keys it deletes.
 func renameLabel(cur *pipelineRow, lc lowerCtx, f syntax.LabelFmt) (where, drop chplan.Expr) {
-	found := labelPresenceOf(*cur, lc, f.Value)
 	value := labelValueOf(*cur, lc, f.Value)
+	found := labelPresenceOf(*cur, lc, f.Value)
+	if cur.reads.absentIfEmpty(f.Value) {
+		switch {
+		case !isDetectedLevelLabel(f.Value):
+			found = isHeld(value)
+		case !cur.level.asDerived():
+			found = foldConditions(orExpr(cur.level.left(), isHeld(cur.level.held(cur.labels).value)))
+		}
+	}
 	set := fnCall(chplan.FnIf, found,
 		fnCall(chplan.FnMap, &chplan.LitString{V: f.Name}, value),
 		emptyLabelMap())

@@ -86,7 +86,7 @@ func TestLevelFilterComparesTheLabelTheStagesLeft(t *testing.T) {
 		// zone as the record holds it, or as the pipeline's second stage, a
 		// parser, extracted it.
 		zone1    = firstHeldSQL("`ResourceAttributes`['zone']", "`LogAttributes`['zone']", "`_logql_labels_1`['zone']")
-		hasZone1 = "(((`ResourceAttributes`['zone'] != '') OR (`LogAttributes`['zone'] != '')) OR mapContains(`_logql_labels_1`, 'zone'))"
+		hasZone1 = "(" + zone1 + " != '')"
 	)
 	for pipeline, want := range map[string][]string{
 		// The label as it was stored.
@@ -323,9 +323,11 @@ func TestRenameTakesTheLabelWhereTheRowHasIt(t *testing.T) {
 		`| drop zone | label_format x=k8s_pod`:                                   held,
 		`| drop k8s_pod="q" | label_format x=k8s_pod`:                            "(" + held + " AND not((" + value + " = 'q')))",
 		`| label_format zone=job | label_format x=zone`:                          "(" + hasJob + " OR ((`ResourceAttributes`['zone'] != '') OR (`LogAttributes`['zone'] != '')))",
-		`| logfmt | drop zone | label_format x=pod`:                              "(((`ResourceAttributes`['pod'] != '') OR (`LogAttributes`['pod'] != '')) OR mapContains(`_logql_labels_0`, 'pod'))",
+		`| logfmt | drop zone | label_format x=pod`:                              "(" + firstHeldSQL("`ResourceAttributes`['pod']", "`LogAttributes`['pod']", "`_logql_labels_0`['pod']") + " != '')",
 		`| drop detected_level="error" | label_format x=detected_level`:          leftLevel,
-		`| drop detected_level="error" | logfmt | label_format x=detected_level`: "(" + leftLevel + " OR mapContains(`_logql_labels_1`, 'detected_level'))",
+		`| drop detected_level="error" | logfmt | label_format x=detected_level`: "(" + leftLevel + " OR (`_logql_labels_1`['detected_level'] != ''))",
+		`| logfmt pod | logfmt | label_format x=pod`:                             "(((`ResourceAttributes`['pod'] != '') OR (`LogAttributes`['pod'] != '')) OR mapContains(`_logql_labels_1`, 'pod'))",
+		`| logfmt --keep-empty | label_format x=pod`:                             "(((`ResourceAttributes`['pod'] != '') OR (`LogAttributes`['pod'] != '')) OR mapContains(`_logql_labels_0`, 'pod'))",
 	} {
 		t.Run(pipeline, func(t *testing.T) {
 			t.Parallel()

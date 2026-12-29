@@ -94,7 +94,16 @@ func (l levelState) grouped(level, labelsMap chplan.Expr, s schema.Logs) chplan.
 	if l.asDerived() || l.deletes || !l.inLabels {
 		return l.derived(level, s)
 	}
-	return l.lookup(firstHeld(append(streamLevels(s), chplan.CloneExpr(level))), labelsMap)
+	derived := firstHeld(append(streamLevels(s), chplan.CloneExpr(level)))
+	if l.removed {
+		return l.lookup(derived, labelsMap)
+	}
+	// ClickHouse evaluates the arms of an `if` lazily, and then computes what
+	// the level is derived from again for each level it compares. The elements
+	// of an array are evaluated once.
+	return fnCall(chplan.FnArrayElement,
+		fnCall(chplan.FnArray, l.held(labelsMap).value, derived),
+		fnCall(chplan.FnIf, l.left(), &chplan.LitInt{V: 2}, &chplan.LitInt{V: 1}))
 }
 
 // held is what labelsMap, the labels map, holds under the label: the label

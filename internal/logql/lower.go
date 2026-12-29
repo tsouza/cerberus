@@ -644,29 +644,19 @@ func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Exp
 	}
 }
 
-// renameIdentifierOnCollision returns a chplan.Expr that resolves at
-// query time to either `<id>` (when the stream's label set does not
-// contain `<id>`) or `<id>_extracted` (when it does). Applied by
-// [parsedFieldMap] for the typed `| logfmt foo="..."` / typed
-// `| json foo="..."` / `| regexp` lowerings, where each destination
-// identifier is known statically — the rename is a per-key
-// `if(mapContains(<stream>, '<id>'), '<id>_extracted', '<id>')`
-// evaluated once per row instead of via mapApply.
+// renameIdentifierOnCollision is the name a parser with fixed names writes id
+// under: `<id>_extracted` where the stream has a label of that name, and id
+// elsewhere. A label the stream stores under a dotted spelling of id is one of
+// that name unless its value is empty.
 func renameIdentifierOnCollision(s schema.Logs, id string) chplan.Expr {
-	return &chplan.FuncCall{
-		Fn: chplan.FnIf,
-		Args: []chplan.Expr{
-			&chplan.FuncCall{
-				Fn: chplan.FnMapContainsKey,
-				Args: []chplan.Expr{
-					&chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-					&chplan.LitString{V: id},
-				},
-			},
-			&chplan.LitString{V: id + duplicateSuffix},
-			&chplan.LitString{V: id},
-		},
+	stream := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
+	var held chplan.Expr = fnCall(chplan.FnMapContainsKey, stream, &chplan.LitString{V: id})
+	for _, spelling := range labelSpellings(id) {
+		if spelling != id {
+			held = orExpr(held, isHeld(&chplan.MapAccess{Map: stream, Key: &chplan.LitString{V: spelling}}))
+		}
 	}
+	return fnCall(chplan.FnIf, held, &chplan.LitString{V: id + duplicateSuffix}, &chplan.LitString{V: id})
 }
 
 // extractKVPairs renders the CH built-in

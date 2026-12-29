@@ -31,6 +31,10 @@ type labelReads struct {
 	label func(labels chplan.Expr, name string) keyRead
 	// parsed reports whether a parser can have put name in the labels map.
 	parsed func(name string) bool
+	// empty reports whether the row can have the label name with an empty
+	// value. The reference's bare `| logfmt` extracts no such label, and
+	// cerberus's puts one in the labels map ([labelReads.absentIfEmpty]).
+	empty func(name string) bool
 	// changed is set once a stage other than a parser changed a label.
 	changed bool
 }
@@ -55,6 +59,7 @@ func storedReads(s schema.Logs) labelReads {
 		record: record,
 		label:  func(_ chplan.Expr, name string) keyRead { return record(name) },
 		parsed: func(string) bool { return false },
+		empty:  func(string) bool { return false },
 	}
 }
 
@@ -151,6 +156,7 @@ func (r pipelineRow) through(after func(name string, before keyRead) keyRead) *l
 		record:  func(name string) keyRead { return after(name, r.reads.record(name)) },
 		label:   func(_ chplan.Expr, name string) keyRead { return after(name, r.reads.label(r.labels, name)) },
 		parsed:  r.reads.parsed,
+		empty:   r.reads.empty,
 		changed: true,
 	}
 }
@@ -201,6 +207,7 @@ func (r pipelineRow) keptReads(entries []syntax.NamedLabelMatcher) *labelReads {
 // row when it is nil.
 func (r labelReads) written(name string, where chplan.Expr) labelReads {
 	out := r.without(name)
+	out.empty = func(read string) bool { return read == name || r.empty(read) }
 	if where != nil {
 		out.record = func(read string) keyRead {
 			if read != name {
@@ -242,6 +249,7 @@ func (r labelReads) without(name string) labelReads {
 			return r.label(labelsMap, read)
 		},
 		parsed:  r.parsed,
+		empty:   r.empty,
 		changed: true,
 	}
 }
@@ -263,6 +271,13 @@ func (r pipelineRow) parsedReads(names map[string]chplan.Expr) *labelReads {
 			return r.reads.record(name).orInMap(labelsMap, name)
 		},
 		parsed:  func(name string) bool { return writes(name) || r.reads.parsed(name) },
+		empty:   func(name string) bool { return writes(name) || r.reads.empty(name) },
 		changed: r.reads.changed,
 	}
+}
+
+// absentIfEmpty reports whether name is in the labels map from a bare
+// `| logfmt` alone, so that an empty value there stands for no label.
+func (r labelReads) absentIfEmpty(name string) bool {
+	return r.parsed(name) && !r.empty(name)
 }
