@@ -1812,9 +1812,7 @@ func (sh classicBucketShaping) reshape(
 	if sh.sumMap {
 		mergedExpr = classicBucketSumMapMergedExpr()
 	}
-	merged := make([]chplan.Projection, 0, len(passthrough)+1)
-	merged = append(merged, passthrough...)
-	merged = append(merged, chplan.Projection{Expr: mergedExpr, Alias: hqAggMergedAlias})
+	merged := append(slices.Clone(passthrough), chplan.Projection{Expr: mergedExpr, Alias: hqAggMergedAlias})
 
 	// Layer 2: the ladder and the layout unpacked into the BucketCounts /
 	// ExplicitBounds slots HistogramQuantile reads.
