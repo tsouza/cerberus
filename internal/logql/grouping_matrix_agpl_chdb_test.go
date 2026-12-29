@@ -204,6 +204,69 @@ func TestVectorMatchReadsDottedLabels(t *testing.T) {
 	})
 }
 
+// TestReadersInsideReadersNameLabels: a reader by name inside another leaves the
+// series the labels that the outer one names, here one of the metadata.
+func TestReadersInsideReadersNameLabels(t *testing.T) {
+	row := func(env, pod string) labelStateRow {
+		r := webRow(`x`, "info", map[string]string{"env": env})
+		r.metadata = map[string]string{"k8s.pod.name": pod}
+		return r
+	}
+	const rng = `count_over_time({job="web"}[5m])`
+	const labels = `detected_level="info", env="dev", job="web"`
+	requireEngineSeries(t, []labelStateRow{row("dev", "a"), row("dev", "a"), row("dev", "b")}, [][2]string{
+		{
+			`topk by (k8s_pod_name) (1, label_replace(` + rng + `, "x", "$1", "env", "(.*)"))`,
+			`{` + labels + `, k8s_pod_name="a", x="dev"} "" 2` + "\n" + `{` + labels + `, k8s_pod_name="b", x="dev"} "" 1`,
+		},
+		{
+			`topk by (k8s_pod_name) (1, ` + rng + ` / on (env) group_left () sum by (env) (` + rng + `) * 3)`,
+			`{` + labels + `, k8s_pod_name="a"} "" 2` + "\n" + `{` + labels + `, k8s_pod_name="b"} "" 1`,
+		},
+		{
+			`label_replace(label_replace(` + rng + `, "x", "$1", "env", "(.*)"), "y", "$1", "k8s_pod_name", "(.*)")`,
+			`{` + labels + `, k8s_pod_name="a", x="dev", y="a"} "" 2` + "\n" + `{` + labels + `, k8s_pod_name="b", x="dev", y="b"} "" 1`,
+		},
+	})
+}
+
+// TestSelectedLabelIsReadWhereTheRecordHoldsIt: a matcher tells that the stream
+// has a label only where it rejects the empty value.
+func TestSelectedLabelIsReadWhereTheRecordHoldsIt(t *testing.T) {
+	inStream := webRow(`x`, "info", map[string]string{"app.zone": "a"})
+	inMetadata := webRow(`x`, "info", nil)
+	inMetadata.metadata = map[string]string{"app.zone": "b"}
+	rows := []labelStateRow{inStream, inStream, inMetadata}
+	const a, b = `{app_zone="a"} "" 2`, `{app_zone="b"} "" 1`
+	var cases [][2]string
+	for selector, want := range map[string]string{
+		`{job="web"}`:                    a + "\n" + b,
+		`{job="web", app_zone=~".*"}`:    a + "\n" + b,
+		`{job="web", app_zone!="other"}`: a + "\n" + b,
+	} {
+		cases = append(cases, [2]string{`max by (app_zone) (count_over_time(` + selector + `[5m]))`, want})
+	}
+	requireEngineSeries(t, rows, cases)
+	for _, selector := range []string{`{job="web", app_zone="a"}`, `{job="web", app_zone!=""}`, `{job="web", app_zone=~".+"}`} {
+		requireEngineSeries(t, rows[:2], [][2]string{{`max by (app_zone) (count_over_time(` + selector + `[5m]))`, a}})
+	}
+}
+
+// TestReplacedLabelLeavesSeriesApart: two series keep their samples when a
+// label_replace gives them one label set, also where a reader names the label.
+func TestReplacedLabelLeavesSeriesApart(t *testing.T) {
+	row := func(pod string) labelStateRow {
+		return webRow(`x`, "info", map[string]string{"k8s.pod.name": pod})
+	}
+	const all = `label_replace(count_over_time({job="web"}[5m]), "k8s_pod_name", "all", "env", ".+")`
+	const series = `{detected_level="info", env="prod", job="web", k8s_pod_name="all"} "" `
+	requireEngineSeries(t, []labelStateRow{row("a"), row("a"), row("b")}, [][2]string{
+		{all, series + "1\n" + series + "2"},
+		{`topk by (k8s_pod_name) (5, ` + all + `)`, series + "1\n" + series + "2"},
+		{all + ` unless on (k8s_pod_name) vector(1)`, series + "1\n" + series + "2"},
+	})
+}
+
 // requireEngineSeries requires each query of cases to answer the series beside
 // it over rows, and the reference engine too.
 func requireEngineSeries(t *testing.T, rows []labelStateRow, cases [][2]string) {

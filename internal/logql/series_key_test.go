@@ -101,6 +101,40 @@ func TestSeriesIdentityHoldsWhatItsReaderNeeds(t *testing.T) {
 	}
 }
 
+// TestSeriesIdentityReadsNamedLabelsOnce: a label that is read by name adds to the
+// identity of the stored labels only the places that a record can hold it in
+// beside them.
+func TestSeriesIdentityReadsNamedLabelsOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		level  = "map('detected_level', `_logql_detected_level`)"
+		stored = "mapFilter((k, v) -> (v != ''), `ResourceAttributes`)"
+	)
+	for q, want := range map[string]string{
+		`count_over_time({job="a"}[5m])`:                                          level,
+		`max by (job) (count_over_time({job="a"}[5m]))`:                           level,
+		`max by (job, job) (count_over_time({job=~"a.*", job!=""}[5m]))`:          level,
+		`label_replace(count_over_time({job="a"}[5m]), "x", "$1", "job", "(.*)")`: level,
+		// The metadata is read at the scan.
+		`max by (zone) (count_over_time({job="a", zone!="x"}[5m]))`: "mapFilter((k, v) -> (v != ''), map('detected_level', `_logql_detected_level`, 'zone', `_logql_scan_key_0`))",
+	} {
+		if got := seriesIdentityOf(t, q); got != `mapSort(mapUpdate(`+want+`, `+stored+`))` {
+			t.Errorf("%s\n%s\nwant the stored labels and %s", q, got, want)
+		}
+	}
+	// What a stage wrote or a column holds is not in the stored labels.
+	for _, q := range []string{
+		`max by (zone) (count_over_time({job="a"} | drop zone [5m]))`,
+		`max by (zone) (count_over_time({job="a"} | logfmt [5m]))`,
+		`max by (zone) (count_over_time({TraceId=~"a.+"}[5m]))`,
+		`max by (TraceId) (count_over_time({job="a"}[5m]))`,
+	} {
+		if got := seriesIdentityOf(t, q); strings.HasSuffix(got, stored+`))`) {
+			t.Errorf("%s: the identity is that of the stored labels\n%s", q, got)
+		}
+	}
+}
+
 // TestMatchedLabels: the labels a selector tells of are those of a top-level
 // column that a matcher requires to hold something.
 func TestMatchedLabels(t *testing.T) {

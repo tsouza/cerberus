@@ -132,9 +132,17 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// that label of the stream or none.
 	readsLevel := !merged || slices.Contains(lc.OuterByLabels, DetectedLevelLabel)
 	whole := e.Left.Unwrap == nil && !prow.parsed && len(lc.OuterByLabels) == 0 && !lc.readsOnlyGroups()
-	streamLevel := readsLevel && (raw || whole) && prow.level.asDerived() && e.Grouping == nil && len(matched) == 0 &&
-		!slices.ContainsFunc(lc.OuterByLabels, func(name string) bool { return name != DetectedLevelLabel })
-	if readsLevel && !streamLevel && prow.level.asDerived() {
+	var beside []chplan.Expr
+	named := false
+	if len(lc.OuterByLabels) > 0 && !merged && e.Left.Unwrap == nil && !hasParserMergedLabels(prow.labels, s) {
+		beside, named = prow.besideStream(lc.OuterByLabels, e.Left.Left.Matchers())
+	}
+	streamLevel := readsLevel && prow.level.asDerived() && e.Grouping == nil && len(matched) == 0 &&
+		(named || (raw || whole) && !slices.ContainsFunc(lc.OuterByLabels, func(name string) bool { return name != DetectedLevelLabel }))
+	// A `detected_level` read by name can be stored under a dotted key, which is
+	// not in identityBase then.
+	levelByName := named && slices.Contains(lc.OuterByLabels, DetectedLevelLabel)
+	if readsLevel && (!streamLevel || levelByName) && prow.level.asDerived() {
 		newLevel = firstHeld(append(streamLevels(s), newLevel))
 	}
 	if !stagesName(e.Left.Left, levelLabelAlias) {
@@ -177,7 +185,11 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		}
 		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, added), grouped)
 	case streamLevel:
-		identityExpr = fnCall(chplan.FnMapUpdate, fnCall(chplan.FnMap, levelAndColumns(newLevel, nil)...), withoutEmptyLabels(identityBase))
+		added := fnCall(chplan.FnMap, levelAndColumns(newLevel, beside)...)
+		if len(beside) > 0 {
+			added = withoutEmptyLabels(added)
+		}
+		identityExpr = fnCall(chplan.FnMapUpdate, added, withoutEmptyLabels(identityBase))
 	case raw:
 		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, added)
 	default:

@@ -238,6 +238,36 @@ func (r pipelineRow) groupedValues(keys []string, newLevelValue func() chplan.Ex
 	return out
 }
 
+// besideStream is the names and the values of the labels names that the record
+// can hold elsewhere than under those names in its stream labels, which win over
+// them, and whether that holds of every one of names: no stage changed a label
+// and none is read from a column. The records are those that matchers select. The
+// level, which every identity holds, is not among them.
+func (r pipelineRow) besideStream(names []string, matchers []*labels.Matcher) (beside []chplan.Expr, ok bool) {
+	if !r.labelsAsStored() || len(r.stream.matched) > 0 {
+		return nil, false
+	}
+	stream, metadata := &chplan.ColumnRef{Name: r.s.ResourceAttributesColumn}, &chplan.ColumnRef{Name: r.s.AttributesColumn}
+	var seen []string
+	for _, name := range names {
+		if _, column := topLevelLogColumnFor(name, r.s); column || name == levelLabelAlias || isErrorLabel(name) {
+			return nil, false
+		}
+		if name == DetectedLevelLabel || slices.Contains(seen, name) {
+			continue
+		}
+		seen = append(seen, name)
+		values := spelledValues(stream, name)[1:]
+		if metadata.Name != "" && !storesLabel(matchers, name, r.s) {
+			values = append(values, spelledValues(metadata, name)...)
+		}
+		if len(values) > 0 {
+			beside = append(beside, &chplan.LitString{V: name}, firstHeld(values))
+		}
+	}
+	return beside, true
+}
+
 // deletedByDrop is the predicate that a `| drop` with entries deletes the label
 // name from row, or nil when it names it nowhere.
 func deletedByDrop(entries []syntax.NamedLabelMatcher, row pipelineRow, lc lowerCtx, name string) chplan.Expr {

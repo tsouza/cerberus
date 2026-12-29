@@ -50,6 +50,14 @@ func matchedLabels(stream *syntax.MatchersExpr, s schema.Logs) []matchedLabel {
 	return out
 }
 
+// storesLabel reports whether every record that matchers select has a value for
+// the label name in its ResourceAttributes map: one of them rejects the empty
+// value and reads that map alone.
+func storesLabel(matchers []*labels.Matcher, name string, s schema.Logs) bool {
+	return !isDetectedLevelLabel(name) && !matchesThroughColumn(name, s) &&
+		slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return m.Name == name && !m.Matches("") })
+}
+
 // matchesThroughColumn reports whether [matcherLHS] reads a top-level column that
 // holds a label of its own: the level is none, and what a materialized column
 // holds the map does too.
