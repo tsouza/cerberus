@@ -204,6 +204,28 @@ func TestVectorMatchReadsDottedLabels(t *testing.T) {
 	})
 }
 
+// TestUnwrappedLabelIsNoLabelOfTheSeries: the series of an unwrap do not have
+// the label it unwraps. A `by` that names it still has it where the reference
+// groups while it reads the line: in the range aggregation's own grouping, and in
+// a `sum` of `sum_over_time`.
+func TestUnwrappedLabelIsNoLabelOfTheSeries(t *testing.T) {
+	row := func(status, method string) labelStateRow {
+		return webRow(`status=`+status+` method=`+method, "info", nil)
+	}
+	const unwrap = `sum_over_time({job="web"} | logfmt | unwrap status [5m])`
+	const labels = `detected_level="info", env="prod", job="web"`
+	requireEngineSeries(t, []labelStateRow{row("200", "get"), row("300", "get"), row("400", "put")}, [][2]string{
+		{`max by (status) (` + unwrap + `)`, `{} "" 500`},
+		{`sum by (status, method) (` + unwrap + `)`, `{method="get", status="200"} "" 200` + "\n" + `{method="get", status="300"} "" 300` + "\n" + `{method="put", status="400"} "" 400`},
+		{`sum by (status) (` + unwrap + ` > 0)`, `{} "" 900`},
+		{`max without (status) (` + unwrap + `)`, `{` + labels + `, method="get"} "" 500` + "\n" + `{` + labels + `, method="put"} "" 400`},
+		{`topk by (status) (1, ` + unwrap + `)`, `{` + labels + `, method="get"} "" 500`},
+		{`sum by (method) (` + unwrap + `) / on (status, method) sum by (method) (` + unwrap + `)`, `{method="get"} "" 1` + "\n" + `{method="put"} "" 1`},
+		{`count(` + unwrap + ` and on (status) vector(1))`, `{} "" 2`},
+		{`max by (status) (max_over_time({job="web"} | logfmt | unwrap status [5m]) by (status, method))`, `{status="200"} "" 200` + "\n" + `{status="300"} "" 300` + "\n" + `{status="400"} "" 400`},
+	})
+}
+
 // TestReadersInsideReadersNameLabels: a reader by name inside another leaves the
 // series the labels that the outer one names, here one of the metadata.
 func TestReadersInsideReadersNameLabels(t *testing.T) {
