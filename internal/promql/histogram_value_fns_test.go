@@ -363,6 +363,9 @@ func TestLower_HistogramKernelOverFloats_EvaluatesItsScalars(t *testing.T) {
 		`histogram_fraction(0, %s, vector(1))`,
 		`histogram_fraction(0, %s, rate(req_bucket[1ms/2]))`,
 		`histogram_quantile(%s, rate(req_exp_hist[1ms/2]))`,
+		// max_over_time() has no answer over native histograms.
+		`histogram_quantile(%s, max_over_time(req_exp_hist[5m]))`,
+		`histogram_fraction(0, %s, max_over_time(req_exp_hist[5m]))`,
 	} {
 		t.Run(call, func(t *testing.T) {
 			sql, _ := emitRange(t, fmt.Sprintf(call, `scalar(up / on () up)`), end.Add(-time.Hour), end, time.Minute)
