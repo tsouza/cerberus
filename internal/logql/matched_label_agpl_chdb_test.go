@@ -346,9 +346,10 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 	}
 }
 
-// TestSeriesDropUnwrappedMatchedLabel: an unwrap takes the label it reads out of
-// the series, also one that a selector matched in a column.
-func TestSeriesDropUnwrappedMatchedLabel(t *testing.T) {
+// TestSeriesDropMatchedLabel: an unwrap takes the label it reads out of the series
+// and a stage the one it deletes or writes, also one that a selector matched in a
+// column.
+func TestSeriesDropMatchedLabel(t *testing.T) {
 	at := seriesKeyStart
 	db := logsTable(t, []string{
 		logRow(at, map[string]string{"TraceId": "7"}, "info", "a", map[string]string{"job": "web"}, nil),
@@ -364,6 +365,9 @@ func TestSeriesDropUnwrappedMatchedLabel(t *testing.T) {
 	for _, q := range []string{
 		`sum_over_time({TraceId="7"} | unwrap TraceId [5m])`,
 		`count(sum_over_time({TraceId=~".+"} | unwrap TraceId [5m]))`,
+		`sum by (TraceId) (count_over_time({TraceId=~".+"} | drop TraceId [5m]))`,
+		`sum by (TraceId) (count_over_time({TraceId=~".+"} | drop TraceId="7" [5m]))`,
+		`max by (TraceId) (count_over_time({TraceId=~".+"} | label_format TraceId="x" [5m]))`,
 	} {
 		requireReferenceAnswer(t, db, streams, oracle.Query{Expr: q, Start: seriesKeyInstant.Start, End: seriesKeyInstant.End})
 	}
