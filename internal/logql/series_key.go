@@ -167,24 +167,6 @@ func (g *groupedLabels) value(name string, value chplan.Expr) chplan.Expr {
 	return foldConditions(fnCall(chplan.FnIf, g.labels[i].deleted, &chplan.LitString{V: ""}, value))
 }
 
-// without is identity less the labels a stage deleted and a later one can have
-// written, whose [groupedLabels.value] is added to it.
-func (g *groupedLabels) without(identity chplan.Expr) chplan.Expr {
-	if g == nil {
-		return identity
-	}
-	var keys []string
-	for _, l := range g.labels {
-		if l.rewritten {
-			keys = append(keys, labelSpellings(l.name)...)
-		}
-	}
-	if keys == nil {
-		return identity
-	}
-	return &chplan.MapWithoutKeys{Map: identity, Keys: keys}
-}
-
 // oneSpelling is labelsMap, the labels sel leaves, holding once each label that a
 // `| label_format` of sel wrote or that is of grouped, whose values are added to
 // it. The record can store such a label under a dotted key

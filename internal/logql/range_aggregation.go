@@ -115,7 +115,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, identityBase, prow.labels, unwrapHasErrorMarks)
 	}
 	if merged {
-		identityBase = prow.grouped.without(narrowIdentityByProjection(identityBase, e.Left.Left))
+		identityBase = narrowIdentityByProjection(identityBase, e.Left.Left)
 	}
 
 	// The level is a column of the row stage ([projectedLevelColumn]); several

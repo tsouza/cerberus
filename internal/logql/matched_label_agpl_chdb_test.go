@@ -332,10 +332,38 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 		`max by (service_name) (count_over_time({service_name="api"}[5m]))`,
 		`max without (pod) (count_over_time({service_name=~"a.+"}[5m]))`,
 		`sum by (service_name) (count_over_time({service_name="api"}[5m]))`,
+		`sum by (service_name) (count_over_time({service_name="api"} | drop service_name [5m]))`,
+		`sum by (service_name) (count_over_time({service_name="api"} | label_format service_name="x" [5m]))`,
+		`max(count_over_time({service_name="api"} | label_format service_name="{{__line__}}" [5m]))`,
+		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) by (service_name)`,
+		`max(max_over_time({service_name=~"a.+"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]))`,
 	} {
 		t.Run(q, func(t *testing.T) {
 			requireReferenceAnswer(t, db, streams, oracle.Query{Expr: q, Start: seriesKeyInstant.Start, End: seriesKeyInstant.End})
 		})
+	}
+}
+
+// TestSeriesDropUnwrappedMatchedLabel: an unwrap takes the label it reads out of
+// the series, also one that a selector matched in a column.
+func TestSeriesDropUnwrappedMatchedLabel(t *testing.T) {
+	at := seriesKeyStart
+	db := logsTable(t, []string{
+		logRow(at, map[string]string{"TraceId": "7"}, "info", "a", map[string]string{"job": "web"}, nil),
+		logRow(at, map[string]string{"TraceId": "8"}, "info", "b", map[string]string{"job": "web"}, nil),
+	})
+	var streams []oracle.Stream
+	for id, line := range map[string]string{"7": "a", "8": "b"} {
+		streams = append(streams, oracle.Stream{
+			Labels:  map[string]string{"job": "web", "TraceId": id, DetectedLevelLabel: "info"},
+			Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: line}},
+		})
+	}
+	for _, q := range []string{
+		`sum_over_time({TraceId="7"} | unwrap TraceId [5m])`,
+		`count(sum_over_time({TraceId=~".+"} | unwrap TraceId [5m]))`,
+	} {
+		requireReferenceAnswer(t, db, streams, oracle.Query{Expr: q, Start: seriesKeyInstant.Start, End: seriesKeyInstant.End})
 	}
 }
 
