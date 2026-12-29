@@ -124,9 +124,11 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// label on every row and the key is left out of the identity entirely.
 	newLevel := prow.level.value(level, prow.labels, s)
 	// The stream's own `detected_level` is the label where it has one. The
-	// identity alone reads it where streamLevel is set.
+	// identity alone reads it where streamLevel is set: its labels map then has
+	// that label of the stream or none.
 	readsLevel := !merged || slices.Contains(lc.OuterByLabels, DetectedLevelLabel)
-	streamLevel := readsLevel && raw && prow.level.asDerived() && e.Grouping == nil && len(matched) == 0 &&
+	whole := e.Left.Unwrap == nil && !prow.parsed && len(lc.OuterByLabels) == 0 && !lc.readsOnlyGroups()
+	streamLevel := readsLevel && (raw || whole) && prow.level.asDerived() && e.Grouping == nil && len(matched) == 0 &&
 		!slices.ContainsFunc(lc.OuterByLabels, func(name string) bool { return name != DetectedLevelLabel })
 	if readsLevel && !streamLevel && prow.level.asDerived() {
 		newLevel = firstHeld(append(streamLevels(s), newLevel))
