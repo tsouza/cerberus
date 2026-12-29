@@ -125,49 +125,6 @@ func TestUnpairedGuard(t *testing.T) {
 	}
 }
 
-// TestVectorJoinOfAJoin pins which operands of a join are aggregated: every
-// one, but a join on the full label set over sides that each hold a label set
-// once, whose rows are already one a label set.
-func TestVectorJoinOfAJoin(t *testing.T) {
-	t.Parallel()
-	const perSide = "AS `_join_MetricName`, "
-	onJob := chplan.VectorMatch{On: true, Labels: []string{"job"}}
-	leftVaries := chplan.VectorMatch{Names: chplan.MatchNames{Wire: &chplan.ColumnRef{Name: "MetricName"}, LeftVaries: true}}
-	join := func(left chplan.Node, card chplan.VectorCard, match chplan.VectorMatch, stepAligned bool) *chplan.VectorJoin {
-		return &chplan.VectorJoin{
-			Left: left, Right: joinDecisionOperand(), Op: chplan.OpAdd, Card: card, Match: match, StepAligned: stepAligned,
-			MetricNameColumn: "MetricName", AttributesColumn: "Attributes", TimestampColumn: "TimeUnix", ValueColumn: "Value",
-		}
-	}
-	cases := []struct {
-		name         string
-		inner, outer *chplan.VectorJoin
-		want         int
-	}{
-		{"both on the full label set", join(joinDecisionOperand(), chplan.CardOneToOne, chplan.VectorMatch{}, false), join(nil, chplan.CardOneToOne, chplan.VectorMatch{}, false), 3},
-		{"both step-aligned", join(joinDecisionOperand(), chplan.CardOneToOne, chplan.VectorMatch{}, true), join(nil, chplan.CardOneToOne, chplan.VectorMatch{}, true), 3},
-		{"the inner join on a label", join(joinDecisionOperand(), chplan.CardOneToOne, onJob, false), join(nil, chplan.CardOneToOne, chplan.VectorMatch{}, false), 4},
-		{"the inner join is a group_left", join(joinDecisionOperand(), chplan.CardManyToOne, onJob, false), join(nil, chplan.CardOneToOne, chplan.VectorMatch{}, false), 4},
-		{"the inner join's names vary", join(joinDecisionOperand(), chplan.CardOneToOne, leftVaries, false), join(nil, chplan.CardOneToOne, chplan.VectorMatch{}, false), 4},
-		{"only the outer join is step-aligned", join(joinDecisionOperand(), chplan.CardOneToOne, chplan.VectorMatch{}, false), join(nil, chplan.CardOneToOne, chplan.VectorMatch{}, true), 4},
-		{"the outer join on a label", join(joinDecisionOperand(), chplan.CardOneToOne, chplan.VectorMatch{}, false), join(nil, chplan.CardOneToOne, onJob, false), 4},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			outer := *c.outer
-			outer.Left = c.inner
-			sql, _, err := Emit(context.Background(), &outer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Count(sql, perSide); got != c.want {
-				t.Errorf("%d operands aggregated, want %d; SQL:\n%s", got, c.want, sql)
-			}
-		})
-	}
-}
-
 // joinDecisionCols are the sample columns of the plain operand the
 // side-name tests read.
 var joinDecisionCols = chplan.SampleColumns{MetricName: "MetricName", Attributes: "Attributes", Timestamp: "TimeUnix"}

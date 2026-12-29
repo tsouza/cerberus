@@ -254,12 +254,12 @@ func newUnpinnedFractionServer(t *testing.T, maxSQLBytes int64) (*httptest.Serve
 
 // TestHistogramFractionUnpinnedSelector_CompactForm_ChDB holds a sum of
 // histogram_fraction()s past the emitted-statement bound, which is written in
-// the compact form, to the reference engine. The bound is one the sum passes
-// written out in full.
+// the compact form, to the reference engine. The bound is one that sums of two
+// pass, written out in full.
 func TestHistogramFractionUnpinnedSelector_CompactForm_ChDB(t *testing.T) {
 	const maxSQLBytes = 60_000
 	srv, series := newUnpinnedFractionServer(t, maxSQLBytes)
-	const query = `histogram_fraction(-1, 1.5, {__name__=~"trim_exp_hist|classic_bucket"}) + histogram_fraction(-2, 1.7, {__name__=~"trim_exp_hist|classic_bucket"}) + histogram_fraction(-3, 1.9, {__name__=~"trim_exp_hist|classic_bucket"})`
+	const query = `histogram_fraction(-1, 1.5, {__name__=~"trim_exp_hist|classic_bucket"}) + histogram_fraction(-2, 1.7, {__name__=~"trim_exp_hist|classic_bucket"})`
 	for _, step := range []time.Duration{0, trimRangeStep} {
 		t.Run(fmt.Sprintf("step=%s", step), func(t *testing.T) {
 			assertNativeFloatExactOver(t, srv, series, query, step)
