@@ -320,10 +320,10 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 	at := seriesKeyStart
 	columns := map[string]string{"service_name": "api"}
 	db := logsTable(t, []string{
-		logRow(at, columns, "info", "a", map[string]string{"job": "web"}, nil),
+		logRow(at, columns, "info", "api", map[string]string{"job": "web"}, nil),
 		logRow(at, columns, "info", "b", map[string]string{"job": "web", "service.name": "api"}, nil),
 	})
-	entries := []oracle.Entry{{TMillis: at.UnixMilli(), Line: "a"}, {TMillis: at.UnixMilli(), Line: "b"}}
+	entries := []oracle.Entry{{TMillis: at.UnixMilli(), Line: "api"}, {TMillis: at.UnixMilli(), Line: "b"}}
 	streams := []oracle.Stream{{Labels: map[string]string{"job": "web", "service_name": "api", DetectedLevelLabel: "info"}, Entries: entries}}
 	for _, q := range []string{
 		`count_over_time({service_name="api"}[5m])`,
@@ -335,6 +335,8 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 		`sum by (service_name) (count_over_time({service_name="api"} | drop service_name [5m]))`,
 		`sum by (service_name) (count_over_time({service_name="api"} | label_format service_name="x" [5m]))`,
 		`max(count_over_time({service_name="api"} | label_format service_name="{{__line__}}" [5m]))`,
+		// The rename writes on one line the label the other keeps.
+		`count(count_over_time({service_name="api"} | regexp "^(?P<name>api)$" | label_format service_name=name [5m]))`,
 		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) by (service_name)`,
 		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) without (pod)`,
 		`max_over_time({service_name="api"} | regexp "(?P<n>.*)" | label_format n="2" | unwrap n [5m]) without (service_name)`,
@@ -380,6 +382,7 @@ func TestSeriesDropMatchedLabel(t *testing.T) {
 func TestErrorSeriesHoldsMatchedColumnOnce(t *testing.T) {
 	db := logsTable(t, []string{
 		logRow(seriesKeyStart, map[string]string{"service_name": "api"}, "info", "n=x", map[string]string{"job": "web", "service.name": "api"}, nil),
+		logRow(seriesKeyStart, map[string]string{"service_name": "api"}, "info", "n=x", map[string]string{"job": "web"}, nil),
 	})
 	const q = `max_over_time({service_name="api"} | logfmt | unwrap n [5m]) by (job)`
 	want := map[string]string{"job": "web", "service_name": "api", DetectedLevelLabel: "info", "n": "x", "__error__": "SampleExtractionErr"}
