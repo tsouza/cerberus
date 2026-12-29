@@ -32,7 +32,7 @@ func TestLowerVectorAggregationGroupsWhatItsOperandHas(t *testing.T) {
 	} {
 		start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 		for _, step := range []time.Duration{0, time.Minute} {
-			q := `sum by (job) (` + operand + `)`
+			q := `sum by (job, level, SeverityText) (` + operand + `)`
 			expr, err := syntax.ParseExpr(q)
 			if err != nil {
 				t.Fatalf("ParseExpr(%q): %v", q, err)
@@ -42,7 +42,10 @@ func TestLowerVectorAggregationGroupsWhatItsOperandHas(t *testing.T) {
 				t.Fatalf("lower(%q): %v", q, err)
 			}
 			keys := plan.(*chplan.Project).Input.(*chplan.Aggregate).GroupBy
-			wantKeys := []string{"`" + want.labels + "`['job']"}
+			var wantKeys []string
+			for _, key := range []string{"job", DetectedLevelLabel, "SeverityText"} {
+				wantKeys = append(wantKeys, "`"+want.labels+"`['"+key+"']")
+			}
 			if step > 0 {
 				wantKeys = append(wantKeys, "`"+want.step+"`")
 			}
