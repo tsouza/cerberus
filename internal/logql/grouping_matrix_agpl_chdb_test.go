@@ -177,20 +177,46 @@ func TestOperandsKeepTheirSeries(t *testing.T) {
 	row := func(method, status, id string) labelStateRow {
 		return webRow(`method=`+method+` status=`+status+` id=`+id, "info", nil)
 	}
-	rows := []labelStateRow{row("get", "200", "1"), row("get", "200", "2"), row("put", "200", "3"), row("put", "500", "4")}
-	db := labelStateTable(t)
-	insertLabelStateRows(t, db, rows)
-	for _, c := range []struct{ query, want string }{
+	requireEngineSeries(t, []labelStateRow{row("get", "200", "1"), row("get", "200", "2"), row("put", "200", "3"), row("put", "500", "4")}, [][2]string{
 		// The two series of a group are a half each.
 		{`sum(` + rng + ` / on (method, status) group_left () sum by (method, status) (` + rng + `))`, `{} "" 3`},
 		{`count(` + rng + ` and on (id) (sum by (id) (` + rng + `) > 0))`, `{} "" 4`},
-	} {
-		want := strings.Split(c.want, "\n")
-		if got, err := engineSeries(t, c.query, rows); err != nil || !slices.Equal(got, want) {
-			t.Fatalf("%s: the reference answers %v\n%s", c.query, err, lineDifference(got, want))
+	})
+}
+
+// TestVectorMatchReadsDottedLabels: a label that the stream stores under a dotted
+// key is the one an `ignoring (...)` leaves out and a `group_left (...)` takes.
+func TestVectorMatchReadsDottedLabels(t *testing.T) {
+	row := func(pod, node string) labelStateRow {
+		return webRow(`x`, "info", map[string]string{"k8s.pod.name": pod, "k8s.node.name": node})
+	}
+	const rng = `count_over_time({job="web"}[5m])`
+	const labels = `detected_level="info", env="prod", job="web"`
+	requireEngineSeries(t, []labelStateRow{row("a", "n"), row("a", "n"), row("b", "n")}, [][2]string{
+		{
+			rng + ` / ignoring (k8s_pod_name) group_left () max without (k8s_pod_name) (` + rng + `)`,
+			`{` + labels + `, k8s_node_name="n", k8s_pod_name="a"} "" 1` + "\n" + `{` + labels + `, k8s_node_name="n", k8s_pod_name="b"} "" 0.5`,
+		},
+		{
+			`sum by (job) (` + rng + `) / on (job) group_left (k8s_pod_name) topk(1, ` + rng + `)`,
+			`{job="web", k8s_pod_name="a"} "" 1.5`,
+		},
+	})
+}
+
+// requireEngineSeries requires each query of cases to answer the series beside
+// it over rows, and the reference engine too.
+func requireEngineSeries(t *testing.T, rows []labelStateRow, cases [][2]string) {
+	t.Helper()
+	db := labelStateTable(t)
+	insertLabelStateRows(t, db, rows)
+	for _, c := range cases {
+		query, want := c[0], strings.Split(c[1], "\n")
+		if got, err := engineSeries(t, query, rows); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s: the reference answers %v\n%s", query, err, lineDifference(got, want))
 		}
-		if got := matrixSeries(t, db, 0, []string{c.query})[0]; !slices.Equal(got, want) {
-			t.Errorf("%s\n%s", c.query, lineDifference(got, want))
+		if got := matrixSeries(t, db, 0, []string{query})[0]; !slices.Equal(got, want) {
+			t.Errorf("%s\n%s", query, lineDifference(got, want))
 		}
 	}
 }
