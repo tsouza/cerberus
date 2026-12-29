@@ -164,8 +164,18 @@ func TestGroupingReadsLabelAsStagesLeftIt(t *testing.T) {
 		{query: `sum by (env, k8s_pod_name) (count_over_time({job="web"} | drop k8s_pod_name="kp1" | label_format k8s_pod_name=job [5m]))`, want: []string{
 			`{env="prod"} "" 1`, `{env="prod", k8s_pod_name="web"} "" 2`,
 		}},
+		{query: "sum by (env) (count_over_time({job=\"web\"} | drop env | regexp `msg=(?P<env>.)` [5m]))", want: []string{`{} "" 3`}},
+		{query: `sum by (env) (count_over_time({job="web"} | label_format was=env | label_format env=job [5m]))`, want: []string{`{} "" 3`}},
+		{query: `sum by (k8s_pod_name) (count_over_time({job="web"} | drop k8s_pod_name="kp1" | drop k8s_pod_name="kp2" | label_format k8s_pod_name=job [5m]))`, want: []string{`{} "" 3`}},
 		{query: `sum by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]) > 0)`, want: []string{`{env="web"} "" 3`}},
 		{query: `max by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]))`, want: []string{`{env="web"} "" 1`}},
+		// The label the format writes is the one stored under k8s.pod.name.
+		{query: `count_over_time({job="web"} | drop detected_level | label_format k8s_pod_name=job [5m])`, want: []string{
+			`{env="prod", k8s_pod_name="web"} "" 3`,
+		}},
+		{query: `count_over_time({job="web"} | drop detected_level | label_format k8s_pod_name=absent [5m])`, want: []string{
+			`{env="prod", job="web", k8s_pod_name="kp1"} "" 1`, `{env="prod", job="web", k8s_pod_name="kp2"} "" 2`,
+		}},
 	})
 }
 
@@ -231,6 +241,16 @@ func TestGroupingReadsLabelWhereRecordHoldsIt(t *testing.T) {
 		{query: `max_over_time({job="web"} | logfmt | unwrap n [5m]) by (tenant)`, named: "tenant", want: []string{
 			`{tenant="parsed"} "" 1`, `{tenant="metadata"} "" 1`, `{tenant="stream"} "" 1`,
 		}},
+	})
+}
+
+// TestSeriesHoldLabelOnce: a label the stream stores under a dotted key and the
+// structured metadata under its own is one label of the series.
+func TestSeriesHoldLabelOnce(t *testing.T) {
+	metadata := webRow(`n=1`, "info", nil)
+	metadata.metadata = map[string]string{"k8s_pod_name": "kp1"}
+	requireSeries(t, []labelStateRow{webRow(`n=1`, "info", map[string]string{"k8s.pod.name": "kp1"}), metadata}, []seriesCase{
+		{query: `max by (k8s_pod_name) (count_over_time({job="web"} [5m]))`, named: "k8s_pod_name", want: []string{`{k8s_pod_name="kp1"} "" 2`}},
 	})
 }
 

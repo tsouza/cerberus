@@ -314,6 +314,31 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 	}
 }
 
+// TestSeriesHoldMatchedColumnOnce: the label a selector matched in the ServiceName
+// column is one with what the stream stores under service.name.
+func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
+	at := seriesKeyStart
+	columns := map[string]string{"service_name": "api"}
+	db := logsTable(t, []string{
+		logRow(at, columns, "info", "a", map[string]string{"job": "web"}, nil),
+		logRow(at, columns, "info", "b", map[string]string{"job": "web", "service.name": "api"}, nil),
+	})
+	entries := []oracle.Entry{{TMillis: at.UnixMilli(), Line: "a"}, {TMillis: at.UnixMilli(), Line: "b"}}
+	streams := []oracle.Stream{{Labels: map[string]string{"job": "web", "service_name": "api", DetectedLevelLabel: "info"}, Entries: entries}}
+	for _, q := range []string{
+		`count_over_time({service_name="api"}[5m])`,
+		`count_over_time({service_name=~"a.+"} | drop pod [5m])`,
+		`max(count_over_time({service_name=~"a.+"} | drop pod [5m]))`,
+		`max by (service_name) (count_over_time({service_name="api"}[5m]))`,
+		`max without (pod) (count_over_time({service_name=~"a.+"}[5m]))`,
+		`sum by (service_name) (count_over_time({service_name="api"}[5m]))`,
+	} {
+		t.Run(q, func(t *testing.T) {
+			requireReferenceAnswer(t, db, streams, oracle.Query{Expr: q, Start: seriesKeyInstant.Start, End: seriesKeyInstant.End})
+		})
+	}
+}
+
 // TestLogQueryReadsMatchedLabel requires the lines the reference answers of a log
 // query whose stages read a label that the record holds in its column alone.
 func TestLogQueryReadsMatchedLabel(t *testing.T) {
