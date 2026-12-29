@@ -127,7 +127,7 @@ func TestMergeParsedFields_CapHintMutantKilled(t *testing.T) {
 					value: &chplan.LitString{V: "v"},
 				})
 			}
-			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, s, parsed)
+			merged := mergeParsedFields(&chplan.ColumnRef{Name: s.AttributesColumn}, storedStream(s), parsed)
 			outer := capHintExprArgs(t, merged, "mergeParsedFields result")
 			if len(outer) != 2 {
 				t.Fatalf("mapMerge carries %d args; want the previous labels and the map literal", len(outer))

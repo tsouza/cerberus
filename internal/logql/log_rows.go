@@ -72,7 +72,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	}
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
 	source, level := defineDetectedLevel(rows, s)
-	row := newPipelineRow(s)
+	row := newPipelineRow(s).selectedBy(stream)
 	if pipeline != nil {
 		lc.row.level, lc.row.levelState.source = level, source
 		var err error

@@ -41,6 +41,8 @@ type pipelineRow struct {
 	line   chplan.Expr
 	labels chplan.Expr
 	s      schema.Logs
+	// stream is the labels of the record's stream.
+	stream streamLabels
 	// level is what the stages did to `detected_level`, which labels does
 	// not hold.
 	level levelState
@@ -75,8 +77,18 @@ func newPipelineRow(s schema.Logs) pipelineRow {
 		line:   &chplan.ColumnRef{Name: s.BodyColumn},
 		labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
 		s:      s,
-		reads:  storedReads(s),
+		stream: storedStream(s),
+		reads:  storedReads(s, nil),
 	}
+}
+
+// selectedBy is r, a row before any stage, of a record stream selects.
+func (r pipelineRow) selectedBy(stream *syntax.MatchersExpr) pipelineRow {
+	if matched := matchedLabels(stream, r.s); len(matched) > 0 {
+		r.stream.matched = matched
+		r.reads = storedReads(r.s, matched)
+	}
+	return r
 }
 
 // lineIsStored reports whether the row's line is still the stored body.
@@ -138,7 +150,7 @@ func checksKeyPresence(stage syntax.StageExpr) bool {
 // statically-known destination identifier in a per-key `if(...)`.
 func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, rows *rowLayers) (pipelineRow, error) {
 	lc.row.rows = rows
-	row := newPipelineRow(s)
+	row := newPipelineRow(s).selectedBy(e.Left)
 	row.level = lc.row.levelState
 	row.grouped = newGroupedLabels(lc.groupedBy)
 	for i, stage := range reorderLineFilters(e.MultiStages) {
@@ -306,7 +318,6 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 
 // lowerParserStage lowers one parser stage against row.
 func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefine) (stageResult, error) {
-	s := row.s
 	switch st := stage.(type) {
 	case *syntax.LineParserExpr:
 		switch st.Op {
@@ -320,13 +331,13 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 			// The labels are read from the packed payload, before the
 			// stage replaces the line with its `_entry` member.
 			return stageResult{
-				labels: unpackMergeLabels(row.labels, s, row.line),
+				labels: unpackMergeLabels(row.labels, row.stream, row.line),
 				line:   unpackLineExpr(row.line),
 			}, nil
 		case syntax.OpParserTypeJSON:
-			return stageResult{labels: jsonBareMergeLabels(row.labels, s, row.line)}, nil
+			return stageResult{labels: jsonBareMergeLabels(row.labels, row.stream, row.line)}, nil
 		case syntax.OpParserTypeRegexp:
-			merged, err := regexpMergeLabels(row.labels, s, row.line, st.Param)
+			merged, err := regexpMergeLabels(row.labels, row.stream, row.line, st.Param)
 			return stageResult{labels: merged}, err
 		}
 		return stageResult{}, fmt.Errorf("logql: parser stage `| %s` is not yet supported", st.Op)
@@ -337,18 +348,18 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		// and always drops bare keys (no KeepEmpty equivalent), which
 		// matches Loki's non-strict default semantics for the common
 		// case.
-		return stageResult{labels: logfmtMergeLabels(row.labels, s, row.line)}, nil
+		return stageResult{labels: logfmtMergeLabels(row.labels, row.stream, row.line)}, nil
 	case *syntax.JSONExpressionParserExpr:
 		// Typed `| json foo="response.code", bar="status"` — maps
 		// caller-chosen local names to specific JSON paths. Resulting
 		// labels expose only the named fields (no implicit merge of all
 		// top-level keys).
-		merged, err := jsonExpressionMergeLabels(row.labels, s, row.line, st.Expressions)
+		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	case *syntax.LogfmtExpressionParserExpr:
 		// Typed `| logfmt foo="bar", baz="qux"` — maps caller-chosen
 		// local names to specific logfmt keys.
-		merged, err := logfmtExpressionMergeLabels(row.labels, s, row.line, st.Expressions)
+		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	}
 	return stageResult{}, fmt.Errorf("logql: pipeline stage %T is not yet supported", stage)
@@ -829,6 +840,9 @@ func patternMatcher(src string) (compiledPattern, error) {
 // patternNameCollides reports whether capture name n lands under
 // `<n>_extracted`: a stream label or a structured-metadata key has it.
 func patternNameCollides(row pipelineRow, n string) chplan.Expr {
+	if _, matched := row.stream.find(n); matched {
+		return &chplan.LitBool{V: true}
+	}
 	collides := fnCall(chplan.FnMapContainsKey, &chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, &chplan.LitString{V: n})
 	if row.s.AttributesColumn != "" {
 		collides = &chplan.Binary{Op: chplan.OpOr, Left: collides, Right: structuredMetadataPresence(row.s, n)}

@@ -401,7 +401,7 @@ func TestStoredReadWithoutStructuredMetadata(t *testing.T) {
 	t.Parallel()
 	s := schema.DefaultOTelLogs()
 	s.AttributesColumn = ""
-	got := storedReads(s).record("pod")
+	got := storedReads(s, nil).record("pod")
 	if present, value := emittedSQL(t, got.present), emittedSQL(t, got.value); present != "(`ResourceAttributes`['pod'] != '')" || value != "`ResourceAttributes`['pod']" {
 		t.Errorf("the label is %s where %s", value, present)
 	}

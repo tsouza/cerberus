@@ -73,10 +73,6 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	if err != nil {
 		return nil, err
 	}
-	// sv reads the structured metadata the pipeline leaves; see
-	// [pipelineRow]. Every label lookup below goes through it.
-	sv := prow.s
-
 	unwrapped, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, rows, prow, level)
 	if err != nil {
 		return nil, err
@@ -103,8 +99,16 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	var errorBypassLabels chplan.Expr
 	// raw is set where the identity is the raw column with what is added below.
 	raw := e.Left.Unwrap == nil && (merged || len(lc.OuterByLabels) == 0 && !hasParserMergedLabels(prow.labels, s))
-	if !raw {
-		identityBase = oneSpelling(prow.labels, e.Left.Left, lc.OuterByLabels)
+	var matched []string
+	varies := false
+	if !merged {
+		matched, varies = prow.seriesMatched(e, lc)
+	}
+	switch {
+	case !raw:
+		identityBase = oneSpelling(prow.labels, e.Left.Left, slices.Concat(lc.OuterByLabels, prow.stream.matchedNames()))
+	case !merged:
+		identityBase = prow.stream.withoutMatched(identityBase)
 	}
 	if e.Left.Unwrap != nil {
 		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, identityBase, prow.labels, unwrapHasErrorMarks)
@@ -138,25 +142,29 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// matrix to a single empty-level series (loki-compat
 	// exhaustive/aggregations.yaml#Max avg duration by level without
 	// service_name).
-	groupBy, err := rangeAggregationGroupBy(e, prow, identityBase, newLevelValue)
+	ungrouped := identityBase
+	if len(matched) > 0 {
+		ungrouped = fnCall(chplan.FnMapUpdate, identityBase, fnCall(chplan.FnMap, prow.groupedValues(matched, newLevelValue)...))
+	}
+	groupBy, err := rangeAggregationGroupBy(e, prow, ungrouped, newLevelValue)
 	if err != nil {
 		return nil, err
 	}
 
-	outerBy := prow.groupedValues(lc.OuterByLabels, newLevelValue)
+	added := prow.groupedValues(slices.Concat(lc.OuterByLabels, matched), newLevelValue)
 	newLevel = prow.grouped.value(DetectedLevelLabel, newLevelValue())
 	var identityExpr chplan.Expr
 	switch {
-	case raw:
-		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, outerBy)
-	case e.Left.Unwrap == nil && lc.readsOnlyGroups() && hasParserMergedLabels(prow.labels, s):
-		grouped := outerBy
+	case lc.readsOnlyGroups() && (varies || e.Left.Unwrap == nil && hasParserMergedLabels(prow.labels, s)):
+		grouped := prow.groupedValues(lc.OuterByLabels, newLevelValue)
 		if newLevel != nil && slices.Contains(lc.OuterByLabels, DetectedLevelLabel) {
 			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
 		}
-		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, outerBy), grouped)
+		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, added), grouped)
+	case raw:
+		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, added)
 	default:
-		identityExpr = labelSetOf(identityBase, newLevel, outerBy)
+		identityExpr = labelSetOf(identityBase, newLevel, added)
 	}
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
@@ -171,7 +179,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		identityExpr = groupBy
 	}
 	if errorBypassLabels != nil {
-		identityExpr = errorBypassIdentityExpr(sv, errorBypassLabels, identityExpr, newLevelValue())
+		identityExpr = errorBypassIdentityExpr(prow, errorBypassLabels, identityExpr, newLevelValue)
 	}
 	projections := []chplan.Projection{
 		{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn},
@@ -414,9 +422,9 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 	}
 	rows = newRowLayers(lowerMatchers(stream, s, lc))
 	source, level := defineDetectedLevel(rows, s)
-	// No pipeline — the ResourceAttributes column, and no line expression:
-	// a nil line is the stored body (see [rangeValueExpr]).
-	row = pipelineRow{labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, s: s}
+	// No pipeline: the labels the stream has, and no line expression. A nil line
+	// is the stored body (see [rangeValueExpr]).
+	row = pipelineRow{labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, s: s, stream: storedStream(s)}.selectedBy(stream)
 	if pipeline != nil {
 		lc.row.level, lc.row.levelState.source = level, source
 		// A detected_level filter reads the source where WHERE order holds,
@@ -613,7 +621,7 @@ const (
 // removes it from the error series too. Reference's bypass is scoped to
 // the by/without grouping; the pipeline's own drop/keep stages have
 // already mutated the LabelsBuilder by then, error or not.
-func errorBypassIdentityExpr(s schema.Logs, fullLabels, identity, levelValue chplan.Expr) chplan.Expr {
+func errorBypassIdentityExpr(row pipelineRow, fullLabels, identity chplan.Expr, levelValue func() chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
@@ -621,7 +629,7 @@ func errorBypassIdentityExpr(s schema.Logs, fullLabels, identity, levelValue chp
 				Fn:   chplan.FnMapContainsKey,
 				Args: []chplan.Expr{fullLabels, &chplan.LitString{V: syntax.ErrorLabel}},
 			},
-			labelSetOf(fullLabels, levelValue, nil),
+			labelSetOf(row.stream.withoutMatched(fullLabels), levelValue(), row.groupedValues(row.stream.matchedNames(), levelValue)),
 			identity,
 		},
 	}

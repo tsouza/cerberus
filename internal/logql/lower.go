@@ -477,8 +477,8 @@ const duplicateSuffix = "_extracted"
 // `key=value` text into a `Map(String, String)`; the separator /
 // pair-delimiter / quote arguments mirror Loki's logfmt parser
 // defaults.
-func logfmtMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan.Expr {
-	return concatParsedLabels(prev, logfmtParsedLabels(s, line))
+func logfmtMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
+	return concatParsedLabels(prev, logfmtParsedLabels(stream, line))
 }
 
 // LogfmtParsedLabels returns the `Map(String, String)` of labels a bare
@@ -497,26 +497,26 @@ func logfmtMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan
 // characters Loki's own decoder would rewrite to `_`, so the two
 // extractors genuinely disagree on the KEY NAMES — `(method='GET')`
 // yields `method` here and `_method` under a Loki-shaped decoder.
-func logfmtParsedLabels(s schema.Logs, line chplan.Expr) chplan.Expr {
-	return renameExtractedOnCollision(s, extractKVPairs(line))
+func logfmtParsedLabels(stream streamLabels, line chplan.Expr) chplan.Expr {
+	return renameExtractedOnCollision(stream, extractKVPairs(line))
 }
 
 // JSONParsedLabels is the `| json` counterpart of [LogfmtParsedLabels]:
 // the top-level key/value pairs a bare `| json` stage contributes, with
 // the collision rename applied. Same single-source-of-truth contract —
 // `/detected_fields` projects it instead of re-parsing bodies in Go.
-func jsonParsedLabels(s schema.Logs, line chplan.Expr) chplan.Expr {
-	return renameExtractedOnCollision(s, jsonFlattenedMap(line))
+func jsonParsedLabels(stream streamLabels, line chplan.Expr) chplan.Expr {
+	return renameExtractedOnCollision(stream, jsonFlattenedMap(line))
 }
 
 // LogfmtParsedLabels is [logfmtParsedLabels] over the stored body.
 func LogfmtParsedLabels(s schema.Logs) chplan.Expr {
-	return logfmtParsedLabels(s, &chplan.ColumnRef{Name: s.BodyColumn})
+	return logfmtParsedLabels(storedStream(s), &chplan.ColumnRef{Name: s.BodyColumn})
 }
 
 // JSONParsedLabels is [jsonParsedLabels] over the stored body.
 func JSONParsedLabels(s schema.Logs) chplan.Expr {
-	return jsonParsedLabels(s, &chplan.ColumnRef{Name: s.BodyColumn})
+	return jsonParsedLabels(storedStream(s), &chplan.ColumnRef{Name: s.BodyColumn})
 }
 
 // concatParsedLabels merges an already-renamed parsed-label map onto the
@@ -546,8 +546,8 @@ type parsedField struct {
 
 // mergeParsedFields folds a typed `| logfmt foo="..."` stage's fields onto the
 // running labels map. A name the map holds takes the field's value.
-func mergeParsedFields(prev chplan.Expr, s schema.Logs, fields []parsedField) chplan.Expr {
-	return fnCall(chplan.FnMapMerge, prev, parsedFieldMap(s, fields))
+func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedField) chplan.Expr {
+	return fnCall(chplan.FnMapMerge, prev, parsedFieldMap(stream, fields))
 }
 
 // parsedFieldMap is the map a parser stage extracts fields into, for the parser
@@ -561,10 +561,10 @@ func mergeParsedFields(prev chplan.Expr, s schema.Logs, fields []parsedField) ch
 // the rename is this constructor's job, so a new parser family cannot
 // forget it. See [LogfmtParsedLabels] / [JSONParsedLabels] for the
 // dynamic-key counterparts.
-func parsedFieldMap(s schema.Logs, fields []parsedField) chplan.Expr {
+func parsedFieldMap(stream streamLabels, fields []parsedField) chplan.Expr {
 	args := make([]chplan.Expr, 0, len(fields)*2)
 	for _, f := range fields {
-		args = append(args, renameIdentifierOnCollision(s, f.name), f.value)
+		args = append(args, renameIdentifierOnCollision(stream, f.name), f.value)
 	}
 	return fnCall(chplan.FnMap, args...)
 }
@@ -579,12 +579,12 @@ func parsedFieldMap(s schema.Logs, fields []parsedField) chplan.Expr {
 // '<id>')` — same conflict-resolution contract as [logfmtMergeLabels],
 // applied at SQL-emit time for each user-chosen identifier since the
 // identifier set is known statically.
-func logfmtExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
+func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| logfmt` form. Treat it as such so we don't drop the
 		// stage entirely.
-		return logfmtMergeLabels(prev, s, line), nil
+		return logfmtMergeLabels(prev, stream, line), nil
 	}
 	kvBase := extractKVPairs(line)
 	fields := make([]parsedField, 0, len(exprs))
@@ -608,7 +608,7 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Ex
 			},
 		})
 	}
-	return mergeParsedFields(prev, s, fields), nil
+	return mergeParsedFields(prev, stream, fields), nil
 }
 
 // renameExtractedOnCollision wraps a Map(String,String) expression with
@@ -623,8 +623,7 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Ex
 // `| logfmt` and bare `| json`
 // forms, where the extracted-key set is unknown at SQL-emit time so the
 // rename has to happen per-key inside the lambda.
-func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Expr {
-	streamCol := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
+func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapApply,
 		Args: []chplan.Expr{
@@ -636,13 +635,7 @@ func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Exp
 						&chplan.FuncCall{
 							Fn: chplan.FnIf,
 							Args: []chplan.Expr{
-								&chplan.FuncCall{
-									Fn: chplan.FnMapContainsKey,
-									Args: []chplan.Expr{
-										streamCol,
-										&chplan.BareIdent{Name: "k"},
-									},
-								},
+								stream.has(&chplan.BareIdent{Name: "k"}),
 								&chplan.FuncCall{
 									Fn: chplan.FnConcat,
 									Args: []chplan.Expr{
@@ -666,12 +659,15 @@ func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Exp
 // under: `<id>_extracted` where the stream has a label of that name, and id
 // elsewhere. A label the stream stores under a dotted spelling of id is one of
 // that name unless its value is empty.
-func renameIdentifierOnCollision(s schema.Logs, id string) chplan.Expr {
-	stream := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
-	var held chplan.Expr = fnCall(chplan.FnMapContainsKey, stream, &chplan.LitString{V: id})
+func renameIdentifierOnCollision(stream streamLabels, id string) chplan.Expr {
+	if _, matched := stream.find(id); matched {
+		return &chplan.LitString{V: id + duplicateSuffix}
+	}
+	column := &chplan.ColumnRef{Name: stream.column}
+	var held chplan.Expr = fnCall(chplan.FnMapContainsKey, column, &chplan.LitString{V: id})
 	for _, spelling := range labelSpellings(id) {
 		if spelling != id {
-			held = orExpr(held, isHeld(&chplan.MapAccess{Map: stream, Key: &chplan.LitString{V: spelling}}))
+			held = orExpr(held, isHeld(&chplan.MapAccess{Map: column, Key: &chplan.LitString{V: spelling}}))
 		}
 	}
 	return fnCall(chplan.FnIf, held, &chplan.LitString{V: id + duplicateSuffix}, &chplan.LitString{V: id})
@@ -767,8 +763,8 @@ const (
 // Nested objects stringify to their JSON form rather than flattening to
 // `parent_child` keys — that's an approximation of Loki's bare `| json`
 // semantics; the common flat-object case is exact.
-func jsonBareMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan.Expr {
-	return concatParsedLabels(prev, jsonParsedLabels(s, line))
+func jsonBareMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
+	return concatParsedLabels(prev, jsonParsedLabels(stream, line))
 }
 
 // jsonFlattenedMap renders the `Map(String, String)` of every scalar leaf
@@ -1190,11 +1186,11 @@ const UnexpectedJSONObjectDetail = "expecting json object(6), but it is not"
 // stage's own diagnostics rather than payload-derived keys, so renaming
 // them on collision would hide them from the very filter that looks for
 // them.
-func unpackMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan.Expr {
+func unpackMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapMerge,
 		Args: []chplan.Expr{
-			concatParsedLabels(prev, unpackParsedLabels(s, line)),
+			concatParsedLabels(prev, unpackParsedLabels(stream, line)),
 			unpackErrorMarkers(line),
 		},
 	}
@@ -1205,13 +1201,13 @@ func unpackMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan
 // payload contributes, with the collision rename applied and without the
 // merge onto the running map. Same single-source-of-truth contract, so
 // the field surface and the query path read one expression.
-func unpackParsedLabels(s schema.Logs, line chplan.Expr) chplan.Expr {
-	return renameExtractedOnCollision(s, unpackExtractedMap(line))
+func unpackParsedLabels(stream streamLabels, line chplan.Expr) chplan.Expr {
+	return renameExtractedOnCollision(stream, unpackExtractedMap(line))
 }
 
 // UnpackParsedLabels is [unpackParsedLabels] over the stored body.
 func UnpackParsedLabels(s schema.Logs) chplan.Expr {
-	return unpackParsedLabels(s, &chplan.ColumnRef{Name: s.BodyColumn})
+	return unpackParsedLabels(storedStream(s), &chplan.ColumnRef{Name: s.BodyColumn})
 }
 
 // unpackLineExpr renders the line `| unpack` yields: the unescaped
@@ -1415,12 +1411,12 @@ func emptyLabelMap() chplan.Expr {
 // expects. Each destination identifier goes through [parsedFieldMap],
 // so one that collides with a stream label lands under
 // `<id>_extracted` and the stream label wins.
-func jsonExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
+func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| json` form. Treat it as such so we don't drop the
 		// stage entirely.
-		return jsonBareMergeLabels(prev, s, line), nil
+		return jsonBareMergeLabels(prev, stream, line), nil
 	}
 	// The reference extracts nothing from a line that does not start as JSON,
 	// and every named label, empty where the path is not there, from one that
@@ -1446,7 +1442,7 @@ func jsonExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr
 		}
 		fields = append(fields, parsedField{name: ext.Identifier, value: extract})
 	}
-	return fnCall(chplan.FnMapMerge, prev, fnCall(chplan.FnIf, startsJSON, parsedFieldMap(s, fields), emptyLabelMap())), nil
+	return fnCall(chplan.FnMapMerge, prev, fnCall(chplan.FnIf, startsJSON, parsedFieldMap(stream, fields), emptyLabelMap())), nil
 }
 
 // jsonExtractStringExpr renders `JSONExtractString(Body, segment1,
@@ -1489,7 +1485,7 @@ func jsonExtractStringExpr(line chplan.Expr, path string) (chplan.Expr, error) {
 // like a stream label lands under `<name>_extracted`, and a label the row holds
 // under the resulting name keeps its value: the reference skips a name an
 // earlier stage extracted.
-func regexpMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, pattern string) (chplan.Expr, error) {
+func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, pattern string) (chplan.Expr, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("logql: `| regexp` requires a non-empty pattern")
 	}
@@ -1524,7 +1520,7 @@ func regexpMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, patter
 		fields = append(fields, parsedField{name: g.name, value: fnCall(chplan.FnArrayElement, groups(), &chplan.LitInt{V: int64(g.index)})})
 	}
 	matched := &chplan.Binary{Op: chplan.OpNe, Left: fnCall(chplan.FnLength, groups()), Right: &chplan.LitInt{V: 0}}
-	return fnCall(chplan.FnMapUpdate, fnCall(chplan.FnIf, matched, parsedFieldMap(s, fields), emptyLabelMap()), prev), nil
+	return fnCall(chplan.FnMapUpdate, fnCall(chplan.FnIf, matched, parsedFieldMap(stream, fields), emptyLabelMap()), prev), nil
 }
 
 // labelFiltererLower handles `| label="val"` / `| label=~"regex"` and

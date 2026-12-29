@@ -45,10 +45,14 @@ func isErrorLabel(name string) bool {
 	return name == syntax.ErrorLabel || name == syntax.ErrorDetailsLabel || name == syntax.PreserveErrorLabel
 }
 
-// storedReads is the reads of a row no stage changed. The reference has no
-// label whose value is empty, so neither has the record.
-func storedReads(s schema.Logs) labelReads {
+// storedReads is the reads of a row no stage changed, whose stream has matched
+// beside the labels it stores. The reference has no label whose value is empty,
+// so neither has the record.
+func storedReads(s schema.Logs, matched []matchedLabel) labelReads {
 	record := func(name string) keyRead {
+		if l, ok := (streamLabels{matched: matched}).find(name); ok {
+			return keyRead{present: &chplan.LitBool{V: true}, value: chplan.CloneExpr(l.value)}
+		}
 		values := spelledValues(&chplan.ColumnRef{Name: s.ResourceAttributesColumn}, name)
 		if s.AttributesColumn != "" {
 			values = append(values, spelledValues(&chplan.ColumnRef{Name: s.AttributesColumn}, name)...)
@@ -73,9 +77,12 @@ func (r pipelineRow) read(name string) (keyRead, bool) {
 }
 
 // stagedRead is [pipelineRow.read] for a label filter and the source of an
-// unwrap. It reports false where no stage but a parser changed the label,
-// which [structuredOrStreamLookupOnMap] reads.
+// unwrap. It reports false where no stage but a parser changed a label the
+// maps hold, which [structuredOrStreamLookupOnMap] reads.
 func (r pipelineRow) stagedRead(name string) (keyRead, bool) {
+	if _, matched := r.stream.find(name); matched {
+		return r.read(name)
+	}
 	if col, ok := r.labels.(*chplan.ColumnRef); ok && col.Name == r.s.ResourceAttributesColumn {
 		return keyRead{}, false
 	}
@@ -259,6 +266,9 @@ func (r labelReads) without(name string) labelReads {
 // label of is written with [duplicateSuffix].
 func (r pipelineRow) parsedReads(names map[string]chplan.Expr) *labelReads {
 	writes := func(name string) bool {
+		if _, matched := r.stream.find(name); matched {
+			return false
+		}
 		_, extracted := names[strings.TrimSuffix(name, duplicateSuffix)]
 		return names == nil || extracted
 	}
