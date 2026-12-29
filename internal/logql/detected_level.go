@@ -516,41 +516,38 @@ func lowerIsOneOf(source chplan.Expr, set []chplan.Expr) chplan.Expr {
 // The synthesized value is never empty — rows without severity
 // metadata map to `unknown`, mirroring reference Loki's distributor-
 // side stamping (see [normaliseLevelExpr]) — so the `mapFilter` never
-// drops the `detected_level` entry itself; it remains for the
-// outer-by top-level columns [withDetectedLevelAndColumns] folds into
-// the same synthesized map, whose `toString(...)` values CAN be empty
-// on rows that don't populate the column.
+// drops the `detected_level` entry itself, but for a row whose level the
+// pipeline removed.
 //
 // `levelValue` is the projected value expression the caller obtained
 // from [levelState.derived]; a nil value means the query's
 // pipeline removes `detected_level` from the output label set on every
 // row, and the key is left out of the synthesized map entirely.
 //
-// Used by both the log-stream projection ([lowerLogQuery], where the
-// surfaced label splits the streams response into one Stream per
-// detected_level) and the bare range-aggregation
-// projection (lowerRangeAggregation when no by/without grouping, where
-// the augmented identity drives the RangeWindow GROUP BY to emit one
-// series per detected_level).
+// It is the log-stream projection's ([lowerLogQuery]), where the surfaced
+// label splits the streams response into one Stream per detected_level.
 func withDetectedLevel(baseLabels, levelValue chplan.Expr) chplan.Expr {
-	return withDetectedLevelAndColumns(baseLabels, levelValue, nil)
-}
-
-// withDetectedLevelAndColumns is [withDetectedLevel] with grouped, the names
-// and values of the labels an enclosing `by (...)` reads
-// ([pipelineRow.groupedValues]), in the same synthesized map. The value of such
-// a label lives outside the stream labels where it is a top-level column of
-// the table or a key of the structured metadata, and only the identity map
-// outlives the RangeWindow, where [levelAwareGroupKey] reads it back. Its
-// `mapFilter` keeps a label no row has out of the series.
-//
-// Without a level or a label the base labels are returned as they are.
-func withDetectedLevelAndColumns(baseLabels, levelValue chplan.Expr, grouped []chplan.Expr) chplan.Expr {
-	args := levelAndColumns(levelValue, grouped)
-	if len(args) == 0 {
+	if levelValue == nil {
 		return baseLabels
 	}
-	return fnCall(chplan.FnMapMerge, baseLabels, withoutEmptyLabels(fnCall(chplan.FnMap, args...)))
+	level := fnCall(chplan.FnMap, &chplan.LitString{V: DetectedLevelLabel}, levelValue)
+	return fnCall(chplan.FnMapMerge, baseLabels, withoutEmptyLabels(level))
+}
+
+// withDetectedLevelAndColumns is baseLabels, the raw stream-label column, with
+// the level and grouped, the names and values of the labels an enclosing
+// `by (...)` reads ([pipelineRow.groupedValues]). The value of such a label lives
+// outside the stream labels where it is a top-level column of the table or a key
+// of the structured metadata, and only the identity map outlives the
+// RangeWindow, where [levelAwareGroupKey] reads it back. An empty value adds no
+// label; any other replaces the one of baseLabels, which can hold a label of
+// grouped it has no value for. No reader of the level alone comes here with one
+// in baseLabels.
+func withDetectedLevelAndColumns(baseLabels, levelValue chplan.Expr, grouped []chplan.Expr) chplan.Expr {
+	if len(grouped) == 0 {
+		return withDetectedLevel(baseLabels, levelValue)
+	}
+	return fnCall(chplan.FnMapUpdate, baseLabels, withoutEmptyLabels(fnCall(chplan.FnMap, levelAndColumns(levelValue, grouped)...)))
 }
 
 // labelSetOf is baseLabels, a labels map, as the label set it stands for: with

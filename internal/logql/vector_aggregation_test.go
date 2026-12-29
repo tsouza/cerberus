@@ -206,22 +206,22 @@ func TestLowerVectorAggregationByTopLevelColumn(t *testing.T) {
 
 	// The first projection is the identity wrap (aliased to
 	// ResourceAttributes). Under the key-order canonicalisation it must
-	// be a mapConcat whose synthesised inner map literal carries a
+	// be a mapUpdate whose synthesised inner map literal carries a
 	// `SeverityText` key.
 	if len(innerProj.Projections) == 0 {
 		t.Fatalf("inner Project has no projections")
 	}
 	identity := requireCanonicalIdentity(t, innerProj.Projections[0].Expr)
 	wrap, ok := identity.(*chplan.FuncCall)
-	if !ok || wrap.Fn != chplan.FnMapMerge {
-		t.Fatalf("inner identity projection is %T (name %q), want *chplan.FuncCall(mapConcat)", identity, funcName(identity))
+	if !ok || wrap.Fn != chplan.FnMapUpdate {
+		t.Fatalf("inner identity projection is %T (name %q), want *chplan.FuncCall(mapUpdate)", identity, funcName(identity))
 	}
 	if len(wrap.Args) < 2 {
-		t.Fatalf("mapConcat has %d args, want >= 2", len(wrap.Args))
+		t.Fatalf("mapUpdate has %d args, want >= 2", len(wrap.Args))
 	}
 	mapFilter, ok := wrap.Args[1].(*chplan.FuncCall)
 	if !ok || mapFilter.Fn != chplan.FnMapFilter {
-		t.Fatalf("mapConcat.Args[1] = %T (%q), want *chplan.FuncCall(mapFilter)", wrap.Args[1], funcName(wrap.Args[1]))
+		t.Fatalf("mapUpdate.Args[1] = %T (%q), want *chplan.FuncCall(mapFilter)", wrap.Args[1], funcName(wrap.Args[1]))
 	}
 	if len(mapFilter.Args) < 2 {
 		t.Fatalf("mapFilter has %d args, want >= 2", len(mapFilter.Args))

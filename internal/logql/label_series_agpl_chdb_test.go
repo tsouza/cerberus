@@ -201,3 +201,62 @@ func TestGroupingByLevelBesideDetectedLevel(t *testing.T) {
 		{query: `sum(count_over_time({job="web"} | label_format detected_level="{{.level}}" [5m]))`, want: []string{`{} "" 3`}},
 	})
 }
+
+// TestGroupingReadsLabelWhereRecordHoldsIt: a label is what the stream has under
+// its name, or else the structured metadata, or else a parser.
+func TestGroupingReadsLabelWhereRecordHoldsIt(t *testing.T) {
+	held := func(stream map[string]string, metadata string) labelStateRow {
+		r := webRow(`tenant=parsed n=1`, "info", stream)
+		if metadata != "" {
+			r.metadata = map[string]string{"tenant": metadata}
+		}
+		return r
+	}
+	rows := []labelStateRow{
+		held(map[string]string{"tenant": "stream"}, "metadata"),
+		held(map[string]string{"tenant": ""}, "metadata"),
+		held(nil, "metadata"),
+		held(nil, ""),
+	}
+	requireSeries(t, rows, []seriesCase{
+		{query: `sum by (tenant) (count_over_time({job="web"} [5m]))`, named: "tenant", want: []string{
+			`{} "" 1`, `{tenant="metadata"} "" 2`, `{tenant="stream"} "" 1`,
+		}},
+		{query: `max by (tenant) (count_over_time({job="web"} [5m]))`, named: "tenant", want: []string{
+			`{} "" 1`, `{tenant="metadata"} "" 2`, `{tenant="stream"} "" 1`,
+		}},
+		{query: `sum by (tenant) (count_over_time({job="web"} | logfmt [5m]))`, named: "tenant", want: []string{
+			`{tenant="parsed"} "" 1`, `{tenant="metadata"} "" 2`, `{tenant="stream"} "" 1`,
+		}},
+		{query: `max_over_time({job="web"} | logfmt | unwrap n [5m]) by (tenant)`, named: "tenant", want: []string{
+			`{tenant="parsed"} "" 1`, `{tenant="metadata"} "" 1`, `{tenant="stream"} "" 1`,
+		}},
+	})
+}
+
+// TestSeriesLevelIsTheStreams: a `detected_level` the stream has is the label,
+// and not the level the record has beside it.
+func TestSeriesLevelIsTheStreams(t *testing.T) {
+	levels := []string{`{detected_level="info"} "" 1`, `{detected_level="warn"} "" 2`}
+	requireSeries(t, []labelStateRow{
+		webRow(`n=1`, "error", map[string]string{DetectedLevelLabel: "warn"}),
+		webRow(`n=1`, "debug", map[string]string{DetectedLevelLabel: "warn"}),
+		webRow(`n=1`, "info", nil),
+	}, []seriesCase{
+		{query: `count_over_time({job="web"} [5m])`, want: []string{
+			`{detected_level="info", env="prod", job="web"} "" 1`, `{detected_level="warn", env="prod", job="web"} "" 2`,
+		}},
+		{query: `count_over_time({job="web"} | logfmt [5m])`, want: []string{
+			`{detected_level="info", env="prod", job="web", n="1"} "" 1`, `{detected_level="warn", env="prod", job="web", n="1"} "" 2`,
+		}},
+		{query: `sum by (detected_level) (count_over_time({job="web"} [5m]))`, want: levels},
+		{query: `sum by (detected_level) (count_over_time({job="web"} | logfmt [5m]))`, want: levels},
+		{query: `max by (detected_level) (count_over_time({job="web"} [5m]))`, want: levels},
+		{query: `max_over_time({job="web"} | logfmt | unwrap n [5m]) by (detected_level)`, want: []string{
+			`{detected_level="info"} "" 1`, `{detected_level="warn"} "" 1`,
+		}},
+		{query: `sum by (detected_level, env) (count_over_time({job="web"} [5m]))`, want: []string{
+			`{detected_level="info", env="prod"} "" 1`, `{detected_level="warn", env="prod"} "" 2`,
+		}},
+	})
+}
