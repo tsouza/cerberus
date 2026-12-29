@@ -231,6 +231,8 @@ func TestGroupingByLevelReadsTheDerivedLevel(t *testing.T) {
 			`{detected_level="info", level="info"} "" 1`, `{} "" 1`,
 		},
 		`sum by (level) (count_over_time({job="web"} | label_format detected_level="debug" [5m]))`: {`{} "" 2`},
+		// An outer aggregation reads no label an inner one left out.
+		`max by (detected_level) (max_over_time({job="web"} | label_format n="2" | unwrap n [5m]) by (level))`: {`{} "" 2`},
 	} {
 		if got := matrixSeries(t, db, 0, []string{query})[0]; !slices.Equal(got, want) {
 			t.Errorf("%s\n%s", query, lineDifference(got, want))
