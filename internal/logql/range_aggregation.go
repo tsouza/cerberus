@@ -63,12 +63,16 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
 	merged := lc.mergesSeries()
+	outerBy := lc.OuterByLabels
 	switch {
 	case e.Grouping != nil && !e.Grouping.Without:
 		innerLc.groupedBy = groupKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left))
 	case merged && lc.enclosing.Left == syntax.SampleExpr(e):
 		// The reference groups the samples themselves.
-		innerLc.groupedBy = lc.OuterByLabels
+		innerLc.groupedBy = outerBy
+	case e.Left.Unwrap != nil:
+		// The label the value came from is not in the series.
+		outerBy = slices.DeleteFunc(slices.Clone(outerBy), func(name string) bool { return name == e.Left.Unwrap.Identifier })
 	}
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
@@ -152,22 +156,22 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// extracted labels and the enclosing `max by (level)` collapsed the
 	// matrix to a single empty-level series (loki-compat
 	// exhaustive/aggregations.yaml#Max avg duration by level without
-	// service_name).
+	// service_name). It holds what the enclosing `by` reads as well.
+	added := prow.groupedValues(slices.Concat(outerBy, matched), newLevelValue)
 	ungrouped := identityBase
-	if len(matched) > 0 {
-		ungrouped = fnCall(chplan.FnMapUpdate, identityBase, fnCall(chplan.FnMap, prow.groupedValues(matched, newLevelValue)...))
+	if len(added) > 0 {
+		ungrouped = fnCall(chplan.FnMapUpdate, identityBase, fnCall(chplan.FnMap, added...))
 	}
 	groupBy, err := rangeAggregationGroupBy(e, prow, ungrouped, newLevelValue)
 	if err != nil {
 		return nil, err
 	}
 
-	added := prow.groupedValues(slices.Concat(lc.OuterByLabels, matched), newLevelValue)
 	newLevel = prow.grouped.value(DetectedLevelLabel, newLevelValue())
 	var identityExpr chplan.Expr
 	switch {
 	case lc.readsOnlyGroups() && (varies || e.Left.Unwrap == nil && hasParserMergedLabels(prow.labels, s)):
-		grouped := prow.groupedValues(lc.OuterByLabels, newLevelValue)
+		grouped := prow.groupedValues(outerBy, newLevelValue)
 		if newLevel != nil && slices.Contains(lc.OuterByLabels, DetectedLevelLabel) {
 			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
 		}

@@ -174,11 +174,7 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		return nil, err
 	}
 
-	left, err := lower(b.SampleExpr, s, lc.withoutEnclosing())
-	if err != nil {
-		return nil, err
-	}
-	right, err := lower(b.RHS, s, lc.withoutEnclosing())
+	left, right, err := lowerOperands(b, s, slices.Concat(namedLabels(match), include), lc)
 	if err != nil {
 		return nil, err
 	}
@@ -291,20 +287,14 @@ func lowerVectorSetOp(b *syntax.BinOpExpr, s schema.Logs, lc lowerCtx) (chplan.N
 		return nil, err
 	}
 
-	left, err := lower(b.SampleExpr, s, lc.withoutEnclosing())
-	if err != nil {
-		return nil, err
-	}
-	right, err := lower(b.RHS, s, lc.withoutEnclosing())
-	if err != nil {
-		return nil, err
-	}
-
 	_, vm := binOpModifiers(b.Opts)
 	match := chplan.VectorMatch{}
 	if vm != nil {
-		match.Labels = append([]string(nil), vm.MatchingLabels...)
-		match.On = vm.On
+		match = vectorMatch(vm)
+	}
+	left, right, err := lowerOperands(b, s, namedLabels(match), lc)
+	if err != nil {
+		return nil, err
 	}
 
 	// Range mode (lc.Step > 0): both arms materialise per-step rows
@@ -381,17 +371,41 @@ func vectorMatchingFromOpts(vm *syntax.VectorMatching) (chplan.VectorCard, chpla
 		include = append([]string(nil), vm.Include...)
 	}
 
-	match.On = vm.On
-	// `append([]string(nil), nil...)` returns nil and
-	// `append([]string(nil), []string{}...)` also returns nil, so the
-	// guard `if len(vm.MatchingLabels) > 0` is observationally a no-op:
-	// it produced the same nil `match.Labels` on the empty path.
-	// Removing it lets the assignment also serve as a clear-copy of any
-	// caller-allocated slice (we never alias the parser's MatchingLabels)
-	// and eliminates a CONDITIONALS_BOUNDARY mutation site that was
-	// equivalent under append's nil-input semantics.
-	match.Labels = append([]string(nil), vm.MatchingLabels...)
-	return card, match, include, nil
+	return card, vectorMatch(vm), include, nil
+}
+
+// vectorMatch is the match key of vm. A series can store a label of an
+// `ignoring (...)` under a dotted key, which is the same label.
+func vectorMatch(vm *syntax.VectorMatching) chplan.VectorMatch {
+	match := chplan.VectorMatch{On: vm.On}
+	for _, name := range vm.MatchingLabels {
+		if vm.On {
+			match.Labels = append(match.Labels, name)
+		} else {
+			match.Labels = append(match.Labels, labelSpellings(name)...)
+		}
+	}
+	return match
+}
+
+// namedLabels is the labels an `on (...)` reads of the series it matches.
+func namedLabels(match chplan.VectorMatch) []string {
+	if match.On {
+		return match.Labels
+	}
+	return nil
+}
+
+// lowerOperands lowers the operands of b, which reads the labels named by their
+// names.
+func lowerOperands(b *syntax.BinOpExpr, s schema.Logs, named []string, lc lowerCtx) (left, right chplan.Node, err error) {
+	if left, err = lower(b.SampleExpr, s, lc.readingAll(b.SampleExpr, named...)); err != nil {
+		return nil, nil, err
+	}
+	if right, err = lower(b.RHS, s, lc.readingAll(b.RHS, named...)); err != nil {
+		return nil, nil, err
+	}
+	return left, right, nil
 }
 
 // includeLabelsFromBinop returns the labels listed in `group_left(...)` /

@@ -308,3 +308,20 @@ func TestSeriesLevelIsTheStreams(t *testing.T) {
 		}},
 	})
 }
+
+// TestAggregationReadsLabelsOfAGroupedRange: what is around a range aggregation
+// reads a label that the stream stores under a dotted key, also past the
+// aggregation's own `without`.
+func TestAggregationReadsLabelsOfAGroupedRange(t *testing.T) {
+	pod := func(n, method, name string) labelStateRow {
+		return webRow(`n=`+n+` method=`+method, "info", map[string]string{"service.name": "svc", "k8s.pod.name": name})
+	}
+	const rng = `max_over_time({job="web"} | logfmt | unwrap n | __error__="" [5m]) without (method)`
+	requireSeries(t, []labelStateRow{pod("1", "get", "a"), pod("2", "put", "a"), pod("4", "get", "b")}, []seriesCase{
+		{query: `max by (service_name) (` + rng + `)`, want: []string{`{service_name="svc"} "" 4`}},
+		{query: `sum by (k8s_pod_name) (` + rng + `)`, want: []string{`{k8s_pod_name="a"} "" 2`, `{k8s_pod_name="b"} "" 4`}},
+		{query: `max by (method) (` + rng + `)`, want: []string{`{} "" 4`}},
+		// An unwrap takes the label it reads out of the series.
+		{query: `max by (n) (` + rng + `)`, want: []string{`{} "" 4`}},
+	})
+}

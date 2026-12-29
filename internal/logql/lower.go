@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -210,21 +211,30 @@ func (f filterRow) definer() defineFunc {
 }
 
 // withOuterGrouping returns a copy of c for the operand of e, with
-// OuterByLabels set to the keys its by-clause reads, if it has one
-// ([groupKeys]). Used before recursing into the inner range aggregation so the
-// inner identity holds what e reads of it.
+// OuterByLabels set to the labels read of it by name: the keys of e's by-clause
+// ([groupKeys]) and, where e leaves labels of its operand, those that what is
+// around e reads. Used before recursing into the inner range aggregation so the
+// inner identity holds them.
 func (c lowerCtx) withOuterGrouping(e *syntax.VectorAggregationExpr) lowerCtx {
 	c.enclosing = e
-	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		c.OuterByLabels = groupKeys(e.Grouping.Groups, holdsLevelLabel(e.Left))
+	var around []string
+	if keepsSeries(e.Operation) || excludesLabels(e.Grouping) {
+		around = c.OuterByLabels
+	}
+	c.OuterByLabels = around
+	if e.Grouping != nil && !e.Grouping.Without {
+		c.OuterByLabels = append(slices.Clip(around), groupKeys(e.Grouping.Groups, holdsLevelLabel(e.Left))...)
 	}
 	return c
 }
 
-// withoutEnclosing returns a copy of c for an operand all of whose labels are
-// read.
-func (c lowerCtx) withoutEnclosing() lowerCtx {
+// readingAll returns a copy of c for the operand e of what reads all labels of
+// its series, and some by name.
+func (c lowerCtx) readingAll(e syntax.Expr, named ...string) lowerCtx {
 	c.enclosing = nil
+	if len(named) > 0 {
+		c.OuterByLabels = slices.Concat(c.OuterByLabels, groupKeys(named, holdsLevelLabel(e)))
+	}
 	return c
 }
 

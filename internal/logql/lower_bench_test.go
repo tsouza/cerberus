@@ -87,14 +87,15 @@ func TestAllocs_Lower(t *testing.T) {
 		// per lowering), then 160 → 180 when the metric path began
 		// computing the detected_level source and value once per row as
 		// columns of their own (two Project layers, each with its
-		// projection list and alias reference — see rowLayers). Current
-		// observed value is 165; the 180 ceiling keeps ~9% slack.
+		// projection list and alias reference — see rowLayers). The
+		// observed value is 175, or 179 under -race: the next allocation or
+		// two need others saved.
 		//
 		// The two log shapes lower to the whole log-row projection —
 		// the stream filter, the detected_level source and value layers
 		// and the output columns (see lowerLogQuery) — so their counts
-		// include what the projection allocates. Observed 172 / 188; the
-		// ceilings keep ~15% slack.
+		// include what the projection allocates. Observed 182 / 200, or
+		// 188 / 207 under -race.
 		{"stream_matcher", `{job="api"}`, 200},
 		{"line_filter_chain", `{job="api"} |= "error" |~ "5[0-9]{2}"`, 215},
 		{"metric_form", `count_over_time({job="api"}[5m])`, 180},

@@ -41,7 +41,7 @@ func lowerLabelReplace(e *syntax.LabelReplaceExpr, s schema.Logs, lc lowerCtx) (
 		return nil, fmt.Errorf("logql: label_replace has nil inner")
 	}
 
-	inner, err := lower(e.Left, s, lc.withoutEnclosing())
+	inner, err := lower(e.Left, s, lc.readingAll(e.Left, e.Src))
 	if err != nil {
 		return nil, err
 	}
