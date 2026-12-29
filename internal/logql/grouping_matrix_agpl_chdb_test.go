@@ -85,6 +85,30 @@ var outerGroupings = []outerGrouping{
 	{text: `IN unless ignoring (method, status) (max without (method, status) (IN) > 5)`},
 }
 
+// engineSeries is the answer of the reference engine for q over rows, the
+// structured metadata as labels of the stream.
+func engineSeries(t *testing.T, q string, rows []labelStateRow) ([]string, error) {
+	t.Helper()
+	at := time.Unix(0, referenceTime)
+	end := at.Add(30 * time.Second)
+	var streams []oracle.Stream
+	for _, r := range rows {
+		lbls := r.stream().Map()
+		maps.Copy(lbls, r.structured().Map())
+		streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: r.line}}})
+	}
+	answer, err := oracle.Evaluate(t, streams, oracle.Query{Expr: q, Start: end, End: end})
+	if err != nil {
+		return nil, err
+	}
+	var series []string
+	for _, s := range answer {
+		series = append(series, answerText("", fmt.Sprint(s.Value), s.Labels))
+	}
+	slices.Sort(series)
+	return series, nil
+}
+
 // Every query takes the lane too long: it runs one in groupingMatrixStep, which
 // each reader, each grouping and each place meet in turn.
 const groupingMatrixStep = 4
@@ -94,20 +118,14 @@ const groupingMatrixStep = 4
 // name, and requires the reference engine's own answers.
 func TestGroupingOfGroupedRangeMatchesReference(t *testing.T) {
 	db := labelStateTable(t)
-	at := time.Unix(0, referenceTime)
-	end := at.Add(30 * time.Second)
 	for p, place := range groupedPlaces {
 		t.Run(place.name, func(t *testing.T) {
 			var rows []labelStateRow
-			var streams []oracle.Stream
 			for i := range 8 {
 				// The values double, so that no two series tie.
 				r := webRow(fmt.Sprintf("n=%d method=m%d status=s%d", 1<<i, i%2, i/4), "info", nil)
 				place.put(&r, place.values[i/2%2])
 				rows = append(rows, r)
-				lbls := r.stream().Map()
-				maps.Copy(lbls, r.structured().Map())
-				streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: r.line}}})
 			}
 			if _, err := db.Exec("TRUNCATE TABLE otel_logs"); err != nil {
 				t.Fatalf("truncate: %v", err)
@@ -128,16 +146,11 @@ func TestGroupingOfGroupedRangeMatchesReference(t *testing.T) {
 						"IN", `max_over_time({job="web"} | logfmt | unwrap n | __error__="" [5m]) `+inner,
 					).Replace(outer.text)
 					q = strings.ReplaceAll(q, "LABEL", place.label)
-					answer, err := oracle.Evaluate(t, streams, oracle.Query{Expr: q, Start: end, End: end})
+					series, err := engineSeries(t, q, rows)
 					if err != nil {
 						// The reference refuses two series of one match group.
 						continue
 					}
-					var series []string
-					for _, s := range answer {
-						series = append(series, answerText("", fmt.Sprint(s.Value), s.Labels))
-					}
-					slices.Sort(series)
 					queries, want = append(queries, q), append(want, series)
 				}
 				if len(queries) == 0 {
@@ -154,5 +167,30 @@ func TestGroupingOfGroupedRangeMatchesReference(t *testing.T) {
 				t.Error("the reference answers no query")
 			}
 		})
+	}
+}
+
+// TestOperandsKeepTheirSeries: a `sum` around a vector match reads no label, but
+// the match reads those of its operands, whose series stay apart.
+func TestOperandsKeepTheirSeries(t *testing.T) {
+	const rng = `rate({job="web"} | logfmt [5m])`
+	row := func(method, status, id string) labelStateRow {
+		return webRow(`method=`+method+` status=`+status+` id=`+id, "info", nil)
+	}
+	rows := []labelStateRow{row("get", "200", "1"), row("get", "200", "2"), row("put", "200", "3"), row("put", "500", "4")}
+	db := labelStateTable(t)
+	insertLabelStateRows(t, db, rows)
+	for _, c := range []struct{ query, want string }{
+		// The two series of a group are a half each.
+		{`sum(` + rng + ` / on (method, status) group_left () sum by (method, status) (` + rng + `))`, `{} "" 3`},
+		{`count(` + rng + ` and on (id) (sum by (id) (` + rng + `) > 0))`, `{} "" 4`},
+	} {
+		want := strings.Split(c.want, "\n")
+		if got, err := engineSeries(t, c.query, rows); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s: the reference answers %v\n%s", c.query, err, lineDifference(got, want))
+		}
+		if got := matrixSeries(t, db, 0, []string{c.query})[0]; !slices.Equal(got, want) {
+			t.Errorf("%s\n%s", c.query, lineDifference(got, want))
+		}
 	}
 }
