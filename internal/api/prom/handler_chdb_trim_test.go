@@ -36,23 +36,27 @@ var trimSeedTime = histValuedEvalTime.Add(-time.Second)
 // trimRangeStep is the range queries' step; the range spans two steps.
 const trimRangeStep = time.Second
 
-// trimHistogram is one seeded native-histogram series.
+// trimHistogram is one seeded sample of a native-histogram series, taken age
+// before trimSeedTime.
 type trimHistogram struct {
 	name, series string
 	h            oracle.Histogram
+	age          time.Duration
 }
+
+func (h trimHistogram) time() time.Time { return trimSeedTime.Add(-h.age) }
 
 var trimHistograms = append([]trimHistogram{
 	// Scale 0: positive buckets (1,2], (2,4], (4,8]; negative buckets
 	// [-4,-2), [-8,-4); four zero-bucket observations.
-	{"trim_exp_hist", "h", oracle.Histogram{
+	{name: "trim_exp_hist", series: "h", h: oracle.Histogram{
 		Count: 13, Sum: 7.5, Scale: 0, ZeroCount: 4,
 		PositiveOffset: 0, PositiveBuckets: []float64{1, 2, 3},
 		NegativeOffset: 1, NegativeBuckets: []float64{2, 1},
 	}},
 	// Scale 1, an empty bucket between two populated ones, and no
 	// negative buckets, so the zero bucket narrows to its positive half.
-	{"trim_exp_hist", "s1", oracle.Histogram{
+	{name: "trim_exp_hist", series: "s1", h: oracle.Histogram{
 		Count: 14, Sum: 11, Scale: 1, ZeroCount: 2,
 		PositiveOffset: -2, PositiveBuckets: []float64{5, 0, 7},
 	}},
@@ -60,7 +64,7 @@ var trimHistograms = append([]trimHistogram{
 	// reads the reference's precalculated fractions. Positive buckets span
 	// (2^(6/8), 2^(14/8)], about (1.68, 3.36]; negative ones
 	// [-2^(8/8), -2^(6/8)).
-	{"trim_exp_hist", "s3", oracle.Histogram{
+	{name: "trim_exp_hist", series: "s3", h: oracle.Histogram{
 		Count: 40, Sum: 50, Scale: 3, ZeroCount: 1,
 		PositiveOffset: 6, PositiveBuckets: []float64{1, 2, 3, 4, 5, 6, 7, 8},
 		NegativeOffset: 6, NegativeBuckets: []float64{2, 1},
@@ -132,7 +136,7 @@ func nativeHistogramSeed(histograms []trimHistogram) string {
 			b.WriteString(",\n")
 		}
 		fmt.Fprintf(&b, "('%s', map('series','%s'), toDateTime64('%s',9), %g, %g, %d, %g, %d, %s, %d, %s",
-			s.name, s.series, trimSeedTime.Format(time.DateTime), s.h.Count, s.h.Sum, s.h.Scale, s.h.ZeroCount,
+			s.name, s.series, s.time().Format(time.DateTime), s.h.Count, s.h.Sum, s.h.Scale, s.h.ZeroCount,
 			s.h.PositiveOffset, ladder(s.h.PositiveBuckets), s.h.NegativeOffset, ladder(s.h.NegativeBuckets))
 		if thresholds {
 			fmt.Fprintf(&b, ", %g", s.h.ZeroThreshold)
@@ -157,12 +161,16 @@ func trimOracleSeries() []oracle.Series { return nativeHistogramSeries(trimHisto
 func nativeHistogramSeries(histograms []trimHistogram) []oracle.Series {
 	at := trimSeedTime.UnixMilli()
 	var out []oracle.Series
+	seriesAt := map[[2]string]int{}
 	for _, s := range histograms {
-		h := s.h
-		out = append(out, oracle.Series{
-			Labels: map[string]string{"__name__": s.name, "series": s.series},
-			Points: []oracle.Point{{TMillis: at, Histogram: &h}},
-		})
+		h, key := s.h, [2]string{s.name, s.series}
+		i, seen := seriesAt[key]
+		if !seen {
+			i = len(out)
+			seriesAt[key] = i
+			out = append(out, oracle.Series{Labels: map[string]string{"__name__": s.name, "series": s.series}})
+		}
+		out[i].Points = append(out[i].Points, oracle.Point{TMillis: s.time().UnixMilli(), Histogram: &h})
 	}
 	for _, f := range trimFloats {
 		out = append(out, oracle.Series{

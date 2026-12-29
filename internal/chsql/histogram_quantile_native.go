@@ -891,15 +891,18 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	//
 	//   if(phi < 0, -inf,
 	//     if(phi > 1, inf,
-	//       if(rankBase = 0, nan,
+	//       if(rankBase = 0 OR (isNaN(Sum) AND rankBase < 0 AND phi != 1), nan,
 	//         if(phi != 0 AND (phi != 1 OR isNaN(Sum)) AND idx = 0, exhausted,   (allOf)
 	//           interpolated))))
 	//
 	// ClickHouse parses the bare `inf` / `-inf` tokens as Float64.
 	walked := allOf(Neq(w.phi(), InlineLit(0)), Or(Neq(w.phi(), InlineLit(1)), w.sumIsNaN()), Eq(w.idx(), InlineLit(0)))
+	// A negative Count, as `h * -1` holds, is below every rank but that of
+	// phi 1, and the reference caps the walk's count at it.
+	belowRank := allOf(w.sumIsNaN(), Lt(w.rankBase(), InlineLit(0)), Neq(w.phi(), InlineLit(1)))
 	core := If(Lt(w.phi(), InlineLit(0)), negInf,
 		If(Gt(w.phi(), InlineLit(1)), posInf,
-			If(Eq(w.rankBase(), InlineLit(0)), nan,
+			If(Or(Eq(w.rankBase(), InlineLit(0)), belowRank), nan,
 				If(walked, exhausted, interpolated))))
 
 	if h.PhiExpr == nil {

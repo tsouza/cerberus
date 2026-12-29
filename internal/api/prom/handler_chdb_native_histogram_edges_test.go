@@ -27,7 +27,7 @@ const nativeEdgeName = "edge_exp_hist"
 func nativeEdgeHistograms() []trimHistogram {
 	nan, inf := math.NaN(), math.Inf(1)
 	edge := func(series string, h oracle.Histogram) trimHistogram {
-		return trimHistogram{nativeEdgeName, series, h}
+		return trimHistogram{name: nativeEdgeName, series: series, h: h}
 	}
 	return []trimHistogram{
 		edge("underflow_positive_half", oracle.Histogram{Count: 2, PositiveOffset: -1074, PositiveBuckets: []float64{2}}),
@@ -47,6 +47,9 @@ func nativeEdgeHistograms() []trimHistogram {
 		edge("nan_both", oracle.Histogram{Count: 46, Sum: nan, ZeroCount: 4, PositiveBuckets: []float64{3, 5, 7}, NegativeBuckets: []float64{2, 1, 1}}),
 		edge("nan_only", oracle.Histogram{Count: 5, Sum: nan}),
 		edge("count_above", oracle.Histogram{Count: 46, Sum: 3, ZeroCount: 4, PositiveBuckets: []float64{3, 5, 7}, NegativeBuckets: []float64{2, 1, 1}}),
+		// A negative bucket reaching the largest float64, whose geometric mean
+		// overflows.
+		edge("overflow_mean", oracle.Histogram{Count: 8, Sum: 1e300, Scale: -4, PositiveOffset: 62, PositiveBuckets: []float64{3, 1, 2}, NegativeOffset: 62, NegativeBuckets: []float64{1, 1}}),
 		edge("infinite", oracle.Histogram{Count: 16, Sum: inf, ZeroCount: 0, PositiveBuckets: []float64{3, 0, 7}, NegativeBuckets: []float64{0, 5}}),
 	}
 }
@@ -81,6 +84,14 @@ func TestNativeHistogramEdges_ExactReference_ChDB(t *testing.T) {
 	// An infinite mean leaves the empty buckets out.
 	queries[fmt.Sprintf(`histogram_stddev(%s{series="infinite"})`, nativeEdgeName)] = 0
 	queries[fmt.Sprintf(`histogram_stdvar(%s{series="infinite"})`, nativeEdgeName)] = trimRangeStep
+	// Trimming takes the mean to the overflowing one of what is left.
+	queries[fmt.Sprintf(`histogram_stddev(%s{series="overflow_mean"} </ 1.5)`, nativeEdgeName)] = 0
+	queries[fmt.Sprintf(`histogram_stdvar(%s{series="overflow_mean"} </ 1.5)`, nativeEdgeName)] = trimRangeStep
+	// A Count below zero is below every rank but phi 1's.
+	for _, phi := range []string{"0", "0.3", "0.5", "0.99"} {
+		queries[fmt.Sprintf(`histogram_quantile(%s, %s{series=~"nan_(exact|reached|both)"} * -1)`, phi, nativeEdgeName)] = 0
+		queries[fmt.Sprintf(`histogram_quantile(scalar(vector(%s)), %s{series=~"nan_(exact|reached|both)"} * -1)`, phi, nativeEdgeName)] = trimRangeStep
+	}
 	// Scaled counts are fractions, whose sum depends on the order they are
 	// added in.
 	for _, upper := range []string{"0.7", "1.5", "3", "5"} {
@@ -94,6 +105,93 @@ func TestNativeHistogramEdges_ExactReference_ChDB(t *testing.T) {
 	}
 }
 
+// nonFiniteSumName names the series [nonFiniteSumHistograms] seeds.
+const nonFiniteSumName = "sums_exp_hist"
+
+// nonFiniteSumSeries are the Sums of the samples of each series of
+// [nonFiniteSumHistograms], oldest first: finite, infinite and NaN throughout,
+// turning so inside the window, and back.
+func nonFiniteSumSeries() map[string][]float64 {
+	nan, inf := math.NaN(), math.Inf(1)
+	return map[string][]float64{
+		"finite":       {15, 30, 45, 60, 75},
+		"inf":          {inf, inf, inf, inf, inf},
+		"neg_inf":      {-inf, -inf, -inf, -inf, -inf},
+		"nan":          {nan, nan, nan, nan, nan},
+		"turns_inf":    {15, 30, 45, inf, inf},
+		"turns_neg":    {15, 30, 45, -inf, -inf},
+		"turns_nan":    {15, 30, 45, 60, nan},
+		"inf_then_nan": {15, 30, inf, nan, nan},
+		"inf_once":     {15, 30, inf, 60, 75},
+		"inf_first":    {inf, 30, 45, 60, 75},
+		"both":         {15, 30, inf, -inf, -inf},
+	}
+}
+
+// nonFiniteSumHistograms are counters of native histograms a second apart,
+// each series once growing throughout and once reset before its fourth
+// sample. From the first Sum that is not finite on, every sample adds one
+// observation no bucket counts.
+func nonFiniteSumHistograms() []trimHistogram {
+	const resetAt = 3
+	var out []trimHistogram
+	for series, sums := range nonFiniteSumSeries() {
+		for _, reset := range []bool{false, true} {
+			name, outside := series, 0.0
+			if reset {
+				name += "_reset"
+			}
+			for i, sum := range sums {
+				if math.IsNaN(sum) || math.IsInf(sum, 0) {
+					outside++
+				}
+				n := float64(i + 1)
+				if reset && i >= resetAt {
+					n = float64(i - resetAt + 1)
+				}
+				out = append(out, trimHistogram{
+					name: nonFiniteSumName, series: name, age: time.Duration(len(sums)-1-i) * time.Second,
+					h: oracle.Histogram{
+						Count: 20*n + outside, Sum: sum, ZeroCount: 2 * n,
+						PositiveBuckets: []float64{4 * n, 6 * n, 3 * n}, NegativeBuckets: []float64{2 * n, 3 * n},
+					},
+				})
+			}
+		}
+	}
+	return out
+}
+
+// TestNativeHistogramNonFiniteSum_ExactReference_ChDB holds the range
+// functions over histograms whose Sum is infinite or NaN to the reference
+// engine: the Sum each answers, and the quantiles and fractions, which walk
+// the buckets one way or the other, and count what they hold, by it.
+func TestNativeHistogramNonFiniteSum_ExactReference_ChDB(t *testing.T) {
+	histograms := nonFiniteSumHistograms()
+	srv := newNativeHistogramServer(t, histograms, schema.DefaultOTelMetrics())
+	series := nativeHistogramSeries(histograms)
+	consumers := []string{"histogram_sum(%s)", "histogram_quantile(1, %s)", "histogram_fraction(2, 4, %s)", "histogram_fraction(-Inf, +Inf, %s)"}
+	for _, fn := range []string{"rate", "increase", "delta", "irate", "idelta", "sum_over_time", "avg_over_time", "last_over_time"} {
+		window := fmt.Sprintf("%s(%s[5s])", fn, nonFiniteSumName)
+		if fn == "delta" {
+			// Over a reset, a delta counts below zero.
+			window = fmt.Sprintf(`delta(%s{series!~".+_reset"}[5s])`, nonFiniteSumName)
+		}
+		merged := fmt.Sprintf(`sum(%s(%s{series=~"turns_inf|finite"}[5s]))`, fn, nonFiniteSumName)
+		for _, consumer := range consumers {
+			for _, ask := range []struct {
+				operand string
+				step    time.Duration
+			}{{window, 0}, {window, trimRangeStep}, {merged, trimRangeStep}} {
+				query := fmt.Sprintf(consumer, ask.operand)
+				t.Run(fmt.Sprintf("%s/step=%s", query, ask.step), func(t *testing.T) {
+					assertNativeFloatExactOver(t, srv, series, query, ask.step)
+				})
+			}
+		}
+	}
+}
+
 // TestNativeHistogramStoredZeroThreshold_ExactReference_ChDB holds a schema
 // that stores the zero threshold to the reference engine bit for bit: a bucket
 // that reaches into the zero bucket starts at the threshold, on either side,
@@ -102,11 +200,11 @@ func TestNativeHistogramStoredZeroThreshold_ExactReference_ChDB(t *testing.T) {
 	const name = "threshold_exp_hist"
 	ladder := []float64{17, 0, 2, 16, 15, 7, 11, 9}
 	histograms := []trimHistogram{
-		{name, "positive", oracle.Histogram{Count: 77, Sum: 1, Scale: -2, ZeroThreshold: 0.0078125, PositiveOffset: -10, PositiveBuckets: ladder}},
-		{name, "negative", oracle.Histogram{Count: 77, Sum: -1, Scale: -2, ZeroThreshold: 0.0078125, NegativeOffset: -10, NegativeBuckets: ladder}},
-		{name, "both", oracle.Histogram{Count: 24, Sum: 1, ZeroCount: 6, ZeroThreshold: 0.3, PositiveOffset: -3, PositiveBuckets: []float64{1, 2, 3, 4}, NegativeOffset: -2, NegativeBuckets: []float64{5, 3}}},
-		{name, "nan", oracle.Histogram{Count: 28, Sum: math.NaN(), ZeroCount: 6, ZeroThreshold: 0.3, PositiveOffset: -3, PositiveBuckets: []float64{1, 2, 3, 4}, NegativeOffset: -2, NegativeBuckets: []float64{5, 3}}},
-		{name, "count_above", oracle.Histogram{Count: 99, Sum: 1, ZeroThreshold: 0.3, NegativeOffset: -3, NegativeBuckets: []float64{5, 3}}},
+		{name: name, series: "positive", h: oracle.Histogram{Count: 77, Sum: 1, Scale: -2, ZeroThreshold: 0.0078125, PositiveOffset: -10, PositiveBuckets: ladder}},
+		{name: name, series: "negative", h: oracle.Histogram{Count: 77, Sum: -1, Scale: -2, ZeroThreshold: 0.0078125, NegativeOffset: -10, NegativeBuckets: ladder}},
+		{name: name, series: "both", h: oracle.Histogram{Count: 24, Sum: 1, ZeroCount: 6, ZeroThreshold: 0.3, PositiveOffset: -3, PositiveBuckets: []float64{1, 2, 3, 4}, NegativeOffset: -2, NegativeBuckets: []float64{5, 3}}},
+		{name: name, series: "nan", h: oracle.Histogram{Count: 28, Sum: math.NaN(), ZeroCount: 6, ZeroThreshold: 0.3, PositiveOffset: -3, PositiveBuckets: []float64{1, 2, 3, 4}, NegativeOffset: -2, NegativeBuckets: []float64{5, 3}}},
+		{name: name, series: "count_above", h: oracle.Histogram{Count: 99, Sum: 1, ZeroThreshold: 0.3, NegativeOffset: -3, NegativeBuckets: []float64{5, 3}}},
 	}
 	s := schema.DefaultOTelMetrics()
 	s.ZeroThresholdColumn = zeroThresholdColumn
@@ -153,8 +251,18 @@ func TestHistogramFractionUnpinnedSelector_ExactReference_ChDB(t *testing.T) {
 		answered[fmt.Sprintf(`histogram_fraction(-1, 1.7, %s @ end())`, selector)] = trimRangeStep
 		answered[fmt.Sprintf(`histogram_fraction(-1, scalar(trim_point), %s)`, selector)] = trimRangeStep
 	}
+	// The enclosing subquery picks each step's newest sample itself.
+	answered[`max_over_time(histogram_fraction(-1, 1.5, {__name__=~"trim_exp_hist|classic_bucket"})[2s:1s])`] = 0
+	// Sums too long to write every term out in full.
+	for terms, step := range map[int]time.Duration{12: 0, 8: trimRangeStep} {
+		sum := make([]string, terms)
+		for i := range sum {
+			sum[i] = fmt.Sprintf(`histogram_fraction(%d, 1.%d, {__name__=~"trim_exp_hist|classic_bucket"})`, -1-i, i)
+		}
+		answered[strings.Join(sum, " + ")] = step
+	}
 	for query, step := range answered {
-		t.Run(query, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%.90s/%d", query, len(query)), func(t *testing.T) {
 			assertNativeFloatExactOver(t, srv, series, query, step)
 		})
 	}

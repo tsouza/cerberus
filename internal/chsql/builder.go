@@ -523,15 +523,39 @@ func TimeBound(x Frag, tb chplan.TimeBound) Frag {
 // at the position body emits them, so positional `?` ordering follows
 // the SQL stream.
 func (b *Builder) Lambda(params []string, body func(b *Builder)) {
-	b.sb.WriteByte('(')
-	for i, p := range params {
-		if i > 0 {
-			b.sb.WriteString(", ")
+	b.lambda(func(b *Builder) {
+		b.sb.WriteByte('(')
+		for i, p := range params {
+			if i > 0 {
+				b.sb.WriteString(", ")
+			}
+			b.sb.WriteString(p)
 		}
-		b.sb.WriteString(p)
+		b.sb.WriteString(") -> ")
+		body(b)
+	})
+}
+
+// lambda writes the lambda write renders: whole in the full form, and by the
+// name the statement declares it under in the compact form when its text is
+// long enough to earn one ([literalTables.lambdaAlias]).
+func (b *Builder) lambda(write func(b *Builder)) {
+	t := b.literalTables()
+	if t == nil {
+		write(b)
+		return
 	}
-	b.sb.WriteString(") -> ")
-	body(b)
+	own := &Builder{strategies: b.strategies, env: b.env, chainKeys: b.chainKeys}
+	write(own)
+	if own.err != nil && b.err == nil {
+		b.err = own.err
+	}
+	r := PreRenderedSQL{SQL: own.sb.String(), Args: own.args, PhysicalScans: own.physicalScans}
+	if name, ok := t.lambdaAlias(r); ok {
+		BareIdent(name)(b)
+		return
+	}
+	Spliced(r)(b)
 }
 
 // ParamAgg appends "<name>(<param1>, ...)(<arg1>, ...)" — the CH
@@ -814,23 +838,17 @@ func (b *Builder) exprLambda(l *chplan.Lambda) error {
 	if len(l.Params) == 0 {
 		return fmt.Errorf("%w: chplan.Lambda requires at least one parameter", ErrUnsupported)
 	}
-	if len(l.Params) == 1 {
-		b.sb.WriteString(l.Params[0])
-	} else {
-		b.sb.WriteByte('(')
-		for i, p := range l.Params {
-			if i > 0 {
-				b.sb.WriteString(", ")
-			}
-			b.sb.WriteString(p)
-		}
-		b.sb.WriteByte(')')
-	}
-	b.sb.WriteString(" -> ")
 	if l.Body == nil {
 		return fmt.Errorf("%w: chplan.Lambda has nil Body", ErrUnsupported)
 	}
-	return b.Expr(l.Body)
+	var err error
+	body := func(b *Builder) { err = b.Expr(l.Body) }
+	if len(l.Params) == 1 {
+		Lambda1(l.Params[0], body)(b)
+	} else {
+		b.Lambda(l.Params, body)
+	}
+	return err
 }
 
 // exprSubscript renders `<container>[<key>]`. No surrounding whitespace.
@@ -2862,9 +2880,11 @@ func If(cond, thenF, elseF Frag) Frag {
 // bare identifier (`[a-zA-Z_][a-zA-Z0-9_]*`); the caller is responsible.
 func Lambda1(param string, body Frag) Frag {
 	return func(b *Builder) {
-		b.sb.WriteString(param)
-		b.sb.WriteString(" -> ")
-		body(b)
+		b.lambda(func(b *Builder) {
+			b.sb.WriteString(param)
+			b.sb.WriteString(" -> ")
+			body(b)
+		})
 	}
 }
 
@@ -2874,14 +2894,7 @@ func Lambda1(param string, body Frag) Frag {
 // `arrayMap((p, c) -> if(c < p, c, c - p), prev, curr)`. Both
 // parameter names follow BareIdent's trust contract.
 func Lambda2(p1, p2 string, body Frag) Frag {
-	return func(b *Builder) {
-		b.sb.WriteByte('(')
-		b.sb.WriteString(p1)
-		b.sb.WriteString(", ")
-		b.sb.WriteString(p2)
-		b.sb.WriteString(") -> ")
-		body(b)
-	}
+	return func(b *Builder) { b.Lambda([]string{p1, p2}, body) }
 }
 
 // RangeWindowFilter renders

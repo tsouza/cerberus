@@ -112,6 +112,14 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	if err != nil {
 		return err
 	}
+	// The compact form writes the input once for the read and the probe: a
+	// second rendering is what hoists it (emit_shared_subplan.go).
+	probeInner := inner
+	if e.literals != nil {
+		if probeInner, err = e.subqueryFrag(r.Input); err != nil {
+			return err
+		}
+	}
 
 	tsIdent := func(b *Builder) { b.Ident(inputTimestamp) }
 
@@ -128,14 +136,14 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// what keeps each hoisted key's expression rendered ONCE in the
 	// statement rather than once per embedded copy of the fan-out.
 	anchorFrag := lwrAnchorFanoutFrag(gridBase, shiftBase, tsIdent, stepNS, lookbackNS, numAnchors)
-	newFanout := func() *QueryBuilder {
-		sb := NewQuery().From(inner)
+	newFanout := func(from Frag) *QueryBuilder {
+		sb := NewQuery().From(from)
 		sb.Select(Star())
 		sb.Select(RawAs(anchorFrag, r.AnchorAlias))
 		return sb
 	}
-	fanout := newFanout()
-	probeFanout := newFanout()
+	fanout := newFanout(inner)
+	probeFanout := newFanout(probeInner)
 
 	// Issue #3551: materialize every ALIASED GroupBy entry here too, under
 	// its own synthetic per-index column ([rangeBucketFanoutGroupKeyAlias]),

@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -48,7 +49,14 @@ import (
 //     maxNestedLogicalOperands operands writes their comparisons of one
 //     template as one arrayExists over their literals;
 //   - each distinct list of literals is a WITH alias of the statement,
-//     written once however many places read it (emitBound).
+//     written once however many places read it (emitBound);
+//   - so is each distinct lambda of at least minNamedLambdaBytes: a PromQL
+//     query of several native-histogram functions computes each over its own
+//     relation with the same lambdas, which are most of its statement.
+//     ClickHouse resolves the names a lambda's body reads where the alias is
+//     used, as it does where the lambda is written;
+//   - a sub-statement rendered more than once is written once from
+//     minCompactSubplanHoistBytes on (emit_shared_subplan.go).
 //
 // The compact form computes what the comparisons compute. A binary
 // comparison of a NULL value is NULL, and so is a chain of them under
@@ -79,6 +87,15 @@ const (
 // it.
 const literalTablePrefix = "_cerberus_literals_"
 
+// namedLambdaPrefix starts the alias of a lambda, suffixed by its position
+// in the statement's lambdas.
+const namedLambdaPrefix = "_fn_"
+
+// minNamedLambdaBytes is the shortest lambda the compact form names, its
+// arguments written in: past the bytes its declaration and one use of its name
+// add, so that naming one pays from about its second use.
+const minNamedLambdaBytes = 24
+
 // literalTables are the lists of literals a statement in the compact form
 // reads, each declared once on the statement. byHash finds a list by the
 // hash of its literals, compared with Equal only where the hashes agree.
@@ -89,10 +106,35 @@ type literalTables struct {
 	byHash        map[uint64][]int
 	seed          maphash.Seed
 	unprunedFolds bool
+
+	// lambdas are the lambdas the statement names, each after the ones its
+	// body reads; lambdaAt is each one's position by its rendering.
+	lambdas  []PreRenderedSQL
+	lambdaAt map[renderedKey]int
 }
 
 func newLiteralTables(unprunedFolds bool) *literalTables {
-	return &literalTables{byHash: map[uint64][]int{}, seed: maphash.MakeSeed(), unprunedFolds: unprunedFolds}
+	return &literalTables{
+		byHash: map[uint64][]int{}, seed: maphash.MakeSeed(), unprunedFolds: unprunedFolds,
+		lambdaAt: map[renderedKey]int{},
+	}
+}
+
+// lambdaAlias returns the alias of the rendered lambda r, adding it, or
+// ok=false when r is written where it is read: a short one, or one that holds
+// a subquery, which may read a CTE of the scope it is written in.
+func (t *literalTables) lambdaAlias(r PreRenderedSQL) (name string, ok bool) {
+	if inlinedLength(len(r.SQL), r.Args) < minNamedLambdaBytes || strings.Contains(r.SQL, "SELECT ") {
+		return "", false
+	}
+	key := keyOfRendering(r)
+	at, seen := t.lambdaAt[key]
+	if !seen {
+		at = len(t.lambdas)
+		t.lambdas = append(t.lambdas, r)
+		t.lambdaAt[key] = at
+	}
+	return namedLambdaPrefix + strconv.Itoa(at+1), true
 }
 
 // alias returns the alias of the list lits, adding it.
@@ -113,14 +155,17 @@ func literalTableAlias(i int) string {
 	return literalTablePrefix + strconv.Itoa(i+1)
 }
 
-// declare declares each list on q, as an array literal of its literals
-// each rendered as the comparison it came from renders it, but for a list of
-// floats: their decimal texts (InlineLit) in an array cast to Array(Float64)
+// declare declares each list and then each lambda, which may read the lists,
+// on q. A list is an array literal of its literals, each rendered as the
+// comparison it came from renders it, but for a list of floats: their decimal texts (InlineLit) in an array cast to Array(Float64)
 // once, which types each a Float64 as a comparison's `toFloat64(?)` does,
 // where a bound float costs the cast clickhouse-go writes around it.
 func (t *literalTables) declare(q *QueryBuilder) {
 	for i, lits := range t.lists {
 		q.WithValue(literalTableAlias(i), literalListFrag(lits))
+	}
+	for i, lambda := range t.lambdas {
+		q.WithValue(namedLambdaPrefix+strconv.Itoa(i+1), Spliced(lambda))
 	}
 }
 
@@ -156,8 +201,12 @@ func literalList(t *literalTables, lits []chplan.Expr) Frag {
 
 // checkpoint returns a function that puts t back as it is now.
 func (t *literalTables) checkpoint() func() {
-	n := len(t.lists)
+	n, lambdas := len(t.lists), len(t.lambdas)
 	return func() {
+		for _, lambda := range t.lambdas[lambdas:] {
+			delete(t.lambdaAt, keyOfRendering(lambda))
+		}
+		t.lambdas = t.lambdas[:lambdas]
 		for i := n; i < len(t.lists); i++ {
 			h := literalListHash(t.seed, t.lists[i])
 			t.byHash[h] = slices.DeleteFunc(t.byHash[h], func(j int) bool { return j == i })

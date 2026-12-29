@@ -814,13 +814,29 @@ func expHistogramValuedWindowAggs(s schema.Metrics, windowFn string) []chplan.Ag
 	})
 }
 
+// expHistogramWindowSumFold is fold, a window's reduction, for a histogram's
+// Sum: the one field an observation can make infinite or NaN. The reductions
+// of the other fields answer NaN over an infinite value where the reference
+// answers an infinity.
+func expHistogramWindowSumFold(windowFn string, in histogramWindowInputs, fold histogramWindowTimeFold) histogramWindowTimeFold {
+	switch windowFn {
+	case rateWindowFn, increaseWindowFn:
+		in.nonFinite = true
+		return histogramWindowFold(windowFn, in)
+	case sumOverTimeWindowFn, avgOverTimeWindowFn:
+		return expHistogramOverTimeFold(windowFn, promHistogramKahanSum)
+	}
+	return fold
+}
+
 // expHistogramValuedWindowScalars is the window-reduced Count and Sum
 // [expHistogramWindowReshape] publishes.
 //
-// Both scalars go through the reshape's effective `fold` — the same one
+// Count goes through the reshape's effective `fold`, the one
 // [expHistogramWindowReshape] applies to the zero bucket and to both
-// signed bucket ladders — because reference treats them exactly like a
-// bucket: `h.Sub(prev)` subtracts Count and Sum, the reset iteration's
+// signed bucket ladders, and Sum through sumFold, the same reduction where
+// a value may be infinite ([expHistogramWindowSumFold]), because reference
+// treats both exactly like a bucket: `h.Sub(prev)` subtracts Count and Sum, the reset iteration's
 // `h.Add(prev)` adds them back, and `h.Mul(factor)` scales them. Folding
 // them any other way (a plain `last - first`, say, or a sum across the
 // window) would leave a published histogram whose Count disagreed with
@@ -830,7 +846,7 @@ func expHistogramValuedWindowAggs(s schema.Metrics, windowFn string) []chplan.Ag
 // [expHistogramWindowFloatsExpr] documents: the fold differences
 // consecutive readings and a stored UInt64 Count would underflow a
 // legitimate negative difference into a colossal positive one.
-func expHistogramValuedWindowScalars(fold histogramWindowTimeFold, s schema.Metrics) []chplan.Projection {
+func expHistogramValuedWindowScalars(fold, sumFold histogramWindowTimeFold, s schema.Metrics) []chplan.Projection {
 	tsList := &chplan.ColumnRef{Name: hqWindowTsListAlias}
 	return []chplan.Projection{
 		{
@@ -838,7 +854,7 @@ func expHistogramValuedWindowScalars(fold histogramWindowTimeFold, s schema.Metr
 			Alias: s.CountColumn,
 		},
 		{
-			Expr:  fold(expHistogramWindowFloatsExpr(&chplan.ColumnRef{Name: hqWindowSumArrayAlias}), tsList),
+			Expr:  sumFold(expHistogramWindowFloatsExpr(&chplan.ColumnRef{Name: hqWindowSumArrayAlias}), tsList),
 			Alias: s.SumColumn,
 		},
 	}

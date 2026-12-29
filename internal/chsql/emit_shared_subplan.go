@@ -72,6 +72,11 @@ import (
 // stays byte-identical.
 const minSharedSubplanHoistBytes = 8192
 
+// minCompactSubplanHoistBytes is [minSharedSubplanHoistBytes] in the compact
+// form (literal_tables.go), which is rendered for its size alone: past the
+// bytes the CTE's declaration and references add.
+const minCompactSubplanHoistBytes = 256
+
 // sharedSubplanKey identifies one rendering of a plan node.
 type sharedSubplanKey struct {
 	node       chplan.Node
@@ -94,10 +99,16 @@ type sharedSubplanCTE struct {
 	scalar bool
 }
 
-// scalarKey identifies one scalar subquery by its rendering: two renderings
-// share one binding only when their text and arguments are the same.
-type scalarKey struct {
+// renderedKey identifies one scalar subquery, or one lambda
+// ([literalTables.lambdaAlias]), by its rendering: two renderings share one
+// binding only when their text and arguments are the same.
+type renderedKey struct {
 	sql, args string
+}
+
+// keyOfRendering is the key of the rendering r.
+func keyOfRendering(r PreRenderedSQL) renderedKey {
+	return renderedKey{sql: r.SQL, args: fmt.Sprintf("%#v", r.Args)}
 }
 
 // sharedSubplanRendering is one key's first rendering, cached in pass 1 so a
@@ -114,12 +125,14 @@ type sharedSubplanRendering struct {
 // between an emitter and its sub-emitters because their text is spliced into
 // the same statement.
 type sharedSubplans struct {
+	// floor is the smallest rendering a repeated key is hoisted at.
+	floor int
 	// hoist is nil during pass 1 and holds pass 1's repeated keys in pass 2.
 	hoist map[sharedSubplanKey]bool
 	// firstRender caches every key's first-occurrence rendering from pass 1.
 	firstRender map[sharedSubplanKey]sharedSubplanRendering
 	// repeated records every key pass 1 rendered more than once with a
-	// first rendering at or above minSharedSubplanHoistBytes.
+	// first rendering at or above floor.
 	repeated map[sharedSubplanKey]bool
 	// declared maps a pass-2 hoisted key to its reference once its body is
 	// registered.
@@ -129,27 +142,28 @@ type sharedSubplans struct {
 
 	// hoistScalars is nil during pass 1 and holds pass 1's repeated scalar
 	// subqueries in pass 2.
-	hoistScalars map[scalarKey]bool
+	hoistScalars map[renderedKey]bool
 	// scalarSeen counts pass 1's renderings of each scalar subquery.
-	scalarSeen map[scalarKey]int
+	scalarSeen map[renderedKey]int
 	// repeatedScalars records every scalar subquery pass 1 rendered more
 	// than once.
-	repeatedScalars map[scalarKey]bool
+	repeatedScalars map[renderedKey]bool
 	// declaredScalars maps a pass-2 hoisted scalar subquery to the name it
 	// is bound to.
-	declaredScalars map[scalarKey]string
+	declaredScalars map[renderedKey]string
 }
 
-func newSharedSubplans(hoist map[sharedSubplanKey]bool, hoistScalars map[scalarKey]bool) *sharedSubplans {
+func newSharedSubplans(floor int, hoist map[sharedSubplanKey]bool, hoistScalars map[renderedKey]bool) *sharedSubplans {
 	return &sharedSubplans{
+		floor:           floor,
 		hoist:           hoist,
 		firstRender:     map[sharedSubplanKey]sharedSubplanRendering{},
 		repeated:        map[sharedSubplanKey]bool{},
 		declared:        map[sharedSubplanKey]sharedSubplanRef{},
 		hoistScalars:    hoistScalars,
-		scalarSeen:      map[scalarKey]int{},
-		repeatedScalars: map[scalarKey]bool{},
-		declaredScalars: map[scalarKey]string{},
+		scalarSeen:      map[renderedKey]int{},
+		repeatedScalars: map[renderedKey]bool{},
+		declaredScalars: map[renderedKey]string{},
 	}
 }
 
@@ -173,7 +187,7 @@ func (e *emitter) renderShared(n chplan.Node) (sql string, args []any, physicalS
 	key := sharedSubplanKey{node: n, spansTable: e.spansTable}
 	if s.hoist == nil {
 		if cached, ok := s.firstRender[key]; ok {
-			if len(cached.sql) >= minSharedSubplanHoistBytes {
+			if len(cached.sql) >= s.floor {
 				s.repeated[key] = true
 				sql, args, err = sharedSubplanRefSQL(sharedSubplanCTEPrefix + strconv.Itoa(e.nextCTESeq()))
 				return sql, args, 0, true, err
@@ -262,7 +276,7 @@ const sharedScalarPrefix = "_shared_scalar_"
 // ([mayRunUnderLegacyAnalyzer]): emitStatement binds none there. ok is
 // false where the rendering stays inline.
 func (s *sharedSubplans) scalarRef(e *emitter, r PreRenderedSQL) (name string, ok bool) {
-	key := scalarKey{sql: r.SQL, args: fmt.Sprintf("%#v", r.Args)}
+	key := keyOfRendering(r)
 	if s.hoistScalars == nil {
 		s.scalarSeen[key]++
 		if s.scalarSeen[key] > 1 {

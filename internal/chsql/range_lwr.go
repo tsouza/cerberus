@@ -371,12 +371,15 @@ func (e *emitter) rangeLWRCollapseFrag(r *chplan.RangeLWR) (Frag, error) {
 // unshifted grid anchor so an offset query reports the grid timestamp,
 // and the window width is the staleness lookback rather than a PromQL
 // range-vector `[range]`.
+//
+// The compact form computes the anchors in a lambda of the timestamp, which is
+// one for every read over the grid (literal_tables.go).
 func lwrAnchorFanoutFrag(gridBase, shiftBase, ts Frag, stepNS, lookbackNS, numAnchors int64) Frag {
+	const tsParam = "_lwr_ts"
 	g := newAnchorGrid(stepNS, lookbackNS, numAnchors)
-	dist := g.dist(ts, shiftBase)
-	return Call(
-		"arrayJoin",
-		Call(
+	anchors := func(ts Frag) Frag {
+		dist := g.dist(ts, shiftBase)
+		return Call(
 			"arrayMap",
 			Lambda1("i", anchorBaseAtIdxFrag(g, gridBase)),
 			Call(
@@ -384,8 +387,15 @@ func lwrAnchorFanoutFrag(gridBase, shiftBase, ts Frag, stepNS, lookbackNS, numAn
 				Call("greatest", InlineLit(int64(0)), g.floorIdx(dist, -g.units(lookbackNS))),
 				Call("least", InlineLit(numAnchors), g.floorIdx(dist, 0)),
 			),
-		),
-	)
+		)
+	}
+	return func(b *Builder) {
+		own := anchors(ts)
+		if b.literalTables() != nil {
+			own = hqLet([]hqBinding{{tsParam, ts}}, anchors(BareIdent(tsParam)))
+		}
+		Call("arrayJoin", own)(b)
+	}
 }
 
 // startAnchoredGridEnd returns the newest grid anchor of the (Start, End,

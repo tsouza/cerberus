@@ -171,31 +171,41 @@ func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 		if err != nil {
 			return nil, err
 		}
-		return lowerHistogramValueFnRange(vs, value, bounds, s, ctx), nil
-	}
-
-	value, err := histogramValueExpr(c, s, ctx)
-	if err != nil {
-		return nil, err
+		if c.Func.Name == histogramFractionFn && len(bounds) == 0 && ctx.step*perSampleFractionMinSteps <= ctx.lookback() {
+			if value, err = histogramValueExpr(c, s, ctx); err != nil {
+				return nil, err
+			}
+			return lowerHistogramFractionPerSampleRange(vs, value, s, ctx), nil
+		}
+		return lowerHistogramValueFnRange(c, vs, value, bounds, s, ctx), nil
 	}
 
 	// Subquery-inner position: the enclosing Identity RangeWindow owns
 	// both the window and the per-anchor newest-sample selection, so this
 	// arm hands it one row per stored exp-histogram sample instead.
 	if ctx.inRangeVector {
+		value, err := histogramValueExpr(c, s, ctx)
+		if err != nil {
+			return nil, err
+		}
 		return lowerHistogramValueFnPerSample(vs, value, s, ctx), nil
+	}
+
+	value, err := histogramLatestValueExpr(c, s, ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	// An absolute `@` pins one window for the whole query, so it is
 	// evaluated once and broadcast over the grid.
 	if gridShape == gridBroadcast {
-		inner, err := lowerHistogramValueFnInstant(vs, value, s, ctx)
+		inner, err := lowerHistogramValueFnInstant(c, vs, value, s, ctx)
 		if err != nil {
 			return nil, err
 		}
 		return broadcastHistogramAtPin(inner, s, ctx), nil
 	}
-	return lowerHistogramValueFnInstant(vs, value, s, ctx)
+	return lowerHistogramValueFnInstant(c, vs, value, s, ctx)
 }
 
 // lowerHistogramValueFnInstant is the instant-mode lowering for the
@@ -204,6 +214,7 @@ func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 // the range-mode split, which is why it is a named sibling of
 // lowerHistogramValueFnRange rather than the tail of the dispatcher.
 func lowerHistogramValueFnInstant(
+	c *parser.Call,
 	vs *parser.VectorSelector,
 	value chplan.Expr,
 	s schema.Metrics,
@@ -228,7 +239,7 @@ func lowerHistogramValueFnInstant(
 	// Identical collapse to the quantile paths' — share it rather than
 	// re-deriving the group key, so the canonicalisation it applies can
 	// never be true on one path and forgotten on the other.
-	aggs, guardNameDrop := histogramValueFnAggs(vs, s)
+	aggs, guardNameDrop := histogramValueFnAggs(c, vs, s)
 	agg := latestSampleAgg(input, aggs, s)
 	if guardNameDrop {
 		agg = subqueryNameCollisionFilter(agg, s, ctx)
@@ -432,6 +443,7 @@ func histogramValueLatestAggs(s schema.Metrics) []chplan.AggFunc {
 // ([histogramRangeValueExpr]), computed in a projection of their own between
 // the two.
 func lowerHistogramValueFnRange(
+	c *parser.Call,
 	vs *parser.VectorSelector,
 	value chplan.Expr,
 	bounds []chplan.Projection,
@@ -442,7 +454,7 @@ func lowerHistogramValueFnRange(
 	pred := expHistogramSelectorPredicate(vs, s, ctx)
 	anchorRef := &chplan.ColumnRef{Name: stepGridAnchorColumn}
 
-	aggs, guardNameDrop := histogramValueFnAggs(vs, s)
+	aggs, guardNameDrop := histogramValueFnAggs(c, vs, s)
 	agg := buildLatestHistogramBucketFanout(
 		scan, pred, nil, windowFor(vs, ctx.lookback()),
 		[]chplan.Expr{histogramIdentityExpr(s)},
@@ -457,7 +469,7 @@ func lowerHistogramValueFnRange(
 			{Expr: anchorRef, Alias: stepGridAnchorColumn},
 			{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
 		}
-		for _, latest := range histogramValueLatestAggs(s) {
+		for _, latest := range histogramValueFnLatestAggs(c, s) {
 			columns = append(columns, chplan.Projection{Expr: &chplan.ColumnRef{Name: latest.Alias}, Alias: latest.Alias})
 		}
 		agg = &chplan.Project{Input: agg, Projections: append(columns, bounds...)}
@@ -482,12 +494,105 @@ func lowerHistogramValueFnRange(
 // would merge two of them that differ only by name into one sample, where
 // Prometheus refuses the two series the function's dropped `__name__`
 // lands on one label set ([subqueryNameCollisionFilter]).
-func histogramValueFnAggs(vs *parser.VectorSelector, s schema.Metrics) ([]chplan.AggFunc, bool) {
-	aggs := histogramValueLatestAggs(s)
+func histogramValueFnAggs(c *parser.Call, vs *parser.VectorSelector, s schema.Metrics) ([]chplan.AggFunc, bool) {
+	return withNameCollisionAgg(histogramValueFnLatestAggs(c, s), vs, s)
+}
+
+// withNameCollisionAgg is aggs with the count of names where vs pins none,
+// and whether it was added.
+func withNameCollisionAgg(aggs []chplan.AggFunc, vs *parser.VectorSelector, s schema.Metrics) ([]chplan.AggFunc, bool) {
 	if !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
 		return aggs, false
 	}
 	return append(slices.Clone(aggs), subqueryNameCollisionAgg(s)), true
+}
+
+// histogramValueFnLatestAggs is [histogramValueLatestAggs] as c's value reads
+// it. histogram_fraction reads of Sum only whether it is NaN, and takes it as
+// the sign of Count: a newest-sample state of its own for Sum, one for each
+// series and step, would be held for one bit.
+func histogramValueFnLatestAggs(c *parser.Call, s schema.Metrics) []chplan.AggFunc {
+	aggs := histogramValueLatestAggs(s)
+	if c.Func.Name != histogramFractionFn {
+		return aggs
+	}
+	aggs = slices.DeleteFunc(aggs, func(agg chplan.AggFunc) bool { return agg.Alias == s.SumColumn })
+	for i, agg := range aggs {
+		if agg.Alias == s.CountColumn {
+			count := func() chplan.Expr { return hvFloat(hvCol(s.CountColumn)) }
+			aggs[i].Args = []chplan.Expr{
+				hvCall(chplan.FnIf, isNaNExpr(hvCol(s.SumColumn)), hvSub(hvLit(0), count()), count()),
+				&chplan.ColumnRef{Name: s.TimestampColumn},
+			}
+		}
+	}
+	return aggs
+}
+
+// histogramLatestValueExpr is [histogramValueExpr] over the columns
+// [histogramValueFnLatestAggs] publishes.
+func histogramLatestValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Expr, error) {
+	if c.Func.Name != histogramFractionFn {
+		return histogramValueExpr(c, s, ctx)
+	}
+	lowerE, upperE, err := histogramFractionBounds(c, s, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return histogramFractionExpr(s, lowerE, upperE, latestFractionCount(s)), nil
+}
+
+// perSampleFractionMinSteps is how many steps of the grid a sample's lookback
+// window must cover for a range histogram_fraction to be computed over the
+// samples ([lowerHistogramFractionPerSampleRange]) rather than over each
+// step's newest one. Computing it over a sample costs about what carrying its
+// buckets through three steps' newest-sample states does, so from three
+// steps on the samples are the cheaper side however often a series is
+// scraped, and below that only where scrapes are as rare as steps.
+const perSampleFractionMinSteps = 3
+
+// lowerHistogramFractionPerSampleRange is the range-mode lowering of a
+// histogram_fraction() whose bounds are the same at every step:
+//
+//	Project [MetricName='', Attributes, anchor_ts AS TimeUnix, Value]
+//	  RangeBucketFanout groupBy=[Attributes] funcs=[argMax(Value, TimeUnix)…]
+//	    Project [TimeUnix, <identity columns>, value AS Value]
+//	      Filter(Scan, <matchers>)
+//
+// The value is then a function of the sample alone, so it is computed once a
+// sample, and the newest-sample state of a series and step holds one number
+// rather than the histogram's bucket arrays.
+func lowerHistogramFractionPerSampleRange(vs *parser.VectorSelector, value chplan.Expr, s schema.Metrics, ctx lowerCtx) chplan.Node {
+	scan := &chplan.Scan{Roles: metricScanRoles(s, s.ExpHistogramTable), Table: s.ExpHistogramTable}
+	aggs, guardNameDrop := withNameCollisionAgg([]chplan.AggFunc{latestArgMax(s.ValueColumn, s)}, vs, s)
+	aggs = withStaleLatestAgg(aggs, s)
+	groupBy := canonicalGroupKeyExprs([]chplan.Expr{histogramIdentityExpr(s)}, s)
+
+	rows := closeRangeBucketFanoutInput(
+		histogramBucketFanoutRows(scan, expHistogramSelectorPredicate(vs, s, ctx), nil, s),
+		s.TimestampColumn, groupBy, aggs,
+	)
+	for i, projection := range rows.Projections {
+		if projection.Alias == s.ValueColumn {
+			rows.Projections[i].Expr = value
+		}
+	}
+	latest := dropStaleLatestHistograms(
+		rangeBucketFanoutOver(rows, windowFor(vs, ctx.lookback()), groupBy, []string{s.AttributesColumn}, aggs, s, ctx), s,
+	)
+	if guardNameDrop {
+		latest = subqueryNameCollisionFilter(latest, s, ctx)
+	}
+	return &chplan.Project{
+		Roles: metricRoles(s),
+		Input: latest,
+		Projections: []chplan.Projection{
+			{Expr: &chplan.LitString{V: ""}, Alias: s.MetricNameColumn},
+			{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+			{Expr: &chplan.ColumnRef{Name: stepGridAnchorColumn}, Alias: s.TimestampColumn},
+			{Expr: &chplan.ColumnRef{Name: s.ValueColumn}, Alias: s.ValueColumn},
+		},
+	}
 }
 
 // histogramValueExpr builds the per-row Value expression for one of
@@ -513,7 +618,7 @@ func histogramValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 		if err != nil {
 			return nil, err
 		}
-		return histogramFractionExpr(s, lowerE, upperE, countF), nil
+		return histogramFractionExpr(s, lowerE, upperE, storedFractionCount(s)), nil
 	}
 	return nil, fmt.Errorf("promql: %s is not a native-histogram value function", c.Func.Name)
 }
@@ -548,7 +653,7 @@ func histogramRangeValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (ch
 			*bound.expr = hvCol(bound.alias)
 		}
 	}
-	return histogramFractionExpr(s, lowerE, upperE, hvFloat(hvCol(s.CountColumn))), computed, nil
+	return histogramFractionExpr(s, lowerE, upperE, latestFractionCount(s)), computed, nil
 }
 
 // histogramFractionBounds lowers histogram_fraction's two scalar bounds.
@@ -574,22 +679,24 @@ func histogramFractionBound(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chpl
 // histogramVarianceExpr renders the bucket-midpoint variance estimate
 // (reference histogramVariance, promql/functions.go):
 //
-//	( Σ_pos c_i·(base^(PO+i-1+0.5) − mean)²
-//	+ Σ_neg c_i·(−base^(NO+i-1+0.5) − mean)²
+//	( Σ_pos c_i·(√(base^(PO+i-1)·base^(PO+i)) − mean)²
+//	+ Σ_neg c_i·(−√(base^(NO+i-1)·base^(NO+i)) − mean)²
 //	+ ZeroCount·(0 − mean)² ) / Count
 //
 // i is arrayEnumerate's 1-based index, so the absolute bucket index of
 // element i is Offset + (i−1) and the geometric midpoint of the
-// standard exponential bucket (base^k, base^(k+1)] is base^(k+0.5). An
-// empty bucket adds nothing, as the reference skips it: beside an infinite
+// standard exponential bucket (base^k, base^(k+1)] is √(base^k·base^(k+1)),
+// infinite as the reference's is where that product overflows. An empty
+// bucket adds nothing, as the reference skips it: beside an infinite
 // mean, 0·(m − mean)² would be NaN.
 func histogramVarianceExpr(s schema.Metrics, mean, countF chplan.Expr) chplan.Expr {
 	weighted := func(count func() chplan.Expr, square chplan.Expr) chplan.Expr {
 		return hvCall(chplan.FnIf, hvBin(chplan.OpEq, count(), hvLit(0)), hvLit(0), hvMul(count(), square))
 	}
 	sumSide := func(bucketsCol, offsetCol string, negate bool) chplan.Expr {
-		// mid = ±pow(base, Offset + (i - 1) + 0.5)
-		mid := hvPow(hvBase(s), hvAdd(hvAdd(hvCol(offsetCol), hvSub(hvBare("i"), hvLit(1))), hvLit(0.5)))
+		bound := func(index chplan.Expr) chplan.Expr { return hvPow(hvBase(s), index) }
+		k := func() chplan.Expr { return hvAdd(hvCol(offsetCol), hvSub(hvBare("i"), hvLit(1))) }
+		mid := hvCall(chplan.FnSqrt, hvMul(bound(k()), bound(hvAdd(k(), hvLit(1)))))
 		if negate {
 			mid = hvSub(hvLit(0), mid)
 		}
@@ -613,6 +720,8 @@ const (
 	fractionPosLenParam    = "_hf_pl"
 	fractionNegLenParam    = "_hf_nl"
 	fractionLocatedParam   = "_hf_w"
+	fractionLowerParam     = "_hf_lo"
+	fractionUpperParam     = "_hf_up"
 	fractionEstimateParam  = "_hf_e"
 	fractionBoundsParam    = "_hf_b"
 	fractionShiftParam     = "_hf_s"
@@ -634,6 +743,25 @@ const (
 	locatedShare
 )
 
+// fractionCount is what [histogramFractionExpr] reads of a histogram beside
+// its buckets: its Count, and whether its Sum is NaN.
+type fractionCount struct{ count, nanSum chplan.Expr }
+
+// storedFractionCount reads both off a histogram's own columns.
+func storedFractionCount(s schema.Metrics) fractionCount {
+	return fractionCount{count: hvFloat(hvCol(s.CountColumn)), nanSum: isNaNExpr(hvCol(s.SumColumn))}
+}
+
+// latestFractionCount reads both off the signed Count
+// [histogramValueFnLatestAggs] publishes. An empty histogram's has no sign,
+// and answers NaN whatever its Sum is.
+func latestFractionCount(s schema.Metrics) fractionCount {
+	return fractionCount{
+		count:  hvCall(chplan.FnAbs, hvCol(s.CountColumn)),
+		nanSum: hvBin(chplan.OpLt, hvCol(s.CountColumn), hvLit(0)),
+	}
+}
+
 // histogramFractionExpr renders HistogramFraction's
 // (R(upper) − R(lower)) / Count with the reference's guard order:
 // Count = 0 or NaN bound → NaN; lower >= upper → 0. Both ranks clamp to the
@@ -647,7 +775,11 @@ const (
 // copies every array column a lambda body reads once per element of the
 // array it maps over, so a bucket array read inside the locating chain's
 // nested bindings would be copied at every level.
-func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr) chplan.Expr {
+//
+// The guards read the bounds as parameters of the lambda the ranks are read
+// in, so the lambda is the same whatever the bounds are.
+func histogramFractionExpr(s schema.Metrics, lowerE, upperE chplan.Expr, read fractionCount) chplan.Expr {
+	countF := read.count
 	pLen := hvCall(chplan.FnToInt64, hvCall(chplan.FnLength, hvCol(s.PositiveBucketCountsColumn)))
 	nLen := hvCall(chplan.FnToInt64, hvCall(chplan.FnLength, hvCol(s.NegativeBucketCountsColumn)))
 	located := hvCall(chplan.FnArrayMap,
@@ -671,7 +803,7 @@ func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr)
 		return hvCall(chplan.FnArrayCumSum, hvCall(chplan.FnArrayPushFront, hvCol(s.PositiveBucketCountsColumn),
 			hvAdd(hvSubscript(negatives(), chplan.CloneExpr(nLen)), hvCol(s.ZeroCountColumn))))
 	}
-	accounted := hvCall(chplan.FnIf, isNaNExpr(hvCol(s.SumColumn)),
+	accounted := hvCall(chplan.FnIf, read.nanSum,
 		hvFloat(hvSubscript(positives(), hvAdd(chplan.CloneExpr(pLen), hvInt(1)))),
 		countF)
 	// rank is the rank the walk assigns the bound at: the count of the
@@ -696,14 +828,16 @@ func histogramFractionExpr(s schema.Metrics, lowerE, upperE, countF chplan.Expr)
 				hvAdd(passed, hvMul(inside, field(locatedShare)))))
 	}
 	frac := hvDiv(hvSub(rank(fractionUpperRankIndex), rank(fractionLowerRankIndex)), countF)
-	return chplan.BindExpr(
-		fractionLocatedParam, located,
+	lower, upper := hvBare(fractionLowerParam), hvBare(fractionUpperParam)
+	return chplan.BindExprs(
+		[]string{fractionLocatedParam, fractionLowerParam, fractionUpperParam},
+		[]chplan.Expr{located, lowerE, upperE},
 		&chplan.FuncCall{
 			Fn: chplan.FnMultiIf,
 			Args: []chplan.Expr{
-				hvOr(hvBin(chplan.OpEq, countF, hvLit(0)), hvOr(isNaNExpr(lowerE), isNaNExpr(upperE))),
+				hvOr(hvBin(chplan.OpEq, countF, hvLit(0)), hvOr(isNaNExpr(lower), isNaNExpr(upper))),
 				&chplan.LitFloat{V: math.NaN()},
-				hvBin(chplan.OpGe, lowerE, upperE),
+				hvBin(chplan.OpGe, lower, upper),
 				hvLit(0),
 				frac,
 			},

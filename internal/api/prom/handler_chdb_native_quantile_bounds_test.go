@@ -107,7 +107,7 @@ func nativeLadderHistograms() []trimHistogram {
 			h.PositiveBuckets[i], h.NegativeBuckets[i] = float64(1+5*i%7), float64(2+3*i%8)
 			h.Count += h.PositiveBuckets[i] + h.NegativeBuckets[i]
 		}
-		out = append(out, trimHistogram{nativeLadderName, fmt.Sprintf("scale%d", scale), h})
+		out = append(out, trimHistogram{name: nativeLadderName, series: fmt.Sprintf("scale%d", scale), h: h})
 		if scale == nativeLadderFilledScale {
 			filled := h
 			filled.PositiveBuckets, filled.NegativeBuckets = slices.Clone(h.PositiveBuckets), slices.Clone(h.NegativeBuckets)
@@ -115,7 +115,7 @@ func nativeLadderHistograms() []trimHistogram {
 				ladder[0], ladder[len(ladder)-1] = nativeLadderEndCount, nativeLadderEndCount
 				filled.Count += 2 * nativeLadderEndCount
 			}
-			out = append(out, trimHistogram{nativeLadderName, "filled", filled})
+			out = append(out, trimHistogram{name: nativeLadderName, series: "filled", h: filled})
 		}
 	}
 	return out

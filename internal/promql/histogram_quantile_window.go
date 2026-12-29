@@ -236,6 +236,10 @@ type histogramWindowInputs struct {
 	// cancels out of.
 	perSecond chplan.Expr
 
+	// nonFinite makes a counter's increase hold where a value is infinite
+	// or NaN ([nonFiniteCounterIncreaseFold]).
+	nonFinite bool
+
 	// hoistedFactor, when non-nil, is a reference to an
 	// ALREADY-COMPUTED rate/increase extrapolation factor — a plain
 	// column [expHistogramWindowFactorStage] materializes ONCE per
@@ -363,6 +367,10 @@ func (in histogramWindowInputs) withLowerers(l RangeLowerers) histogramWindowInp
 func histogramWindowFold(fn string, in histogramWindowInputs) histogramWindowTimeFold {
 	switch fn {
 	case "rate", "increase":
+		increase := counterIncreaseFold
+		if in.nonFinite {
+			increase = nonFiniteCounterIncreaseFold
+		}
 		return func(values, order chplan.Expr) chplan.Expr {
 			// values and order are this rung's own filtered arrays, and
 			// both the numerator and the extrapolation factor read them
@@ -403,7 +411,7 @@ func histogramWindowFold(fn string, in histogramWindowInputs) histogramWindowTim
 					}
 					return &chplan.Binary{
 						Op:    chplan.OpMul,
-						Left:  counterIncreaseFold(vals, ord, in.temporality, in.resets),
+						Left:  increase(vals, ord, in.temporality, in.resets),
 						Right: factor,
 					}
 				})
@@ -962,6 +970,50 @@ func counterIncreaseFold(values, order, temporality, resets chplan.Expr) chplan.
 			delta,
 			cumulative,
 		}}
+	})
+}
+
+// nonFiniteCounterIncreaseFold is [counterIncreaseFold] in the order the
+// reference computes it: the last value less the first, or the last alone
+// where the first pair resets, then each value before a later reset added in
+// time order. The two agree on finite values up to their last digits. Where a
+// value is infinite, a difference of two consecutive ones is NaN though the
+// ends of the window are not, so the pairwise sum does not hold.
+//
+// resets is the exponential histogram's mask, which this fold requires.
+func nonFiniteCounterIncreaseFold(values, order, temporality, resets chplan.Expr) chplan.Expr {
+	inTimeOrder := hvCall(
+		chplan.FnArraySort,
+		&chplan.Lambda{Params: []string{paramCurrCum, paramRowTime}, Body: hvBare(paramRowTime)},
+		values, order,
+	)
+	return hqLet(paramIncreaseSorted, inTimeOrder, func(sorted chplan.Expr) chplan.Expr {
+		first, last := &chplan.Subscript{Container: sorted, Key: &chplan.LitInt{V: 1}}, lastArrayValue(sorted)
+		firstReset := &chplan.Subscript{Container: resets, Key: &chplan.LitInt{V: 1}}
+		// The pairs after the first; a pair that does not reset adds 0.
+		beforeResets := hvCall(
+			chplan.FnArrayMap,
+			&chplan.Lambda{
+				Params: []string{paramPrevCum, paramPairReset},
+				Body:   hvCall(chplan.FnIf, hvBare(paramPairReset), hvBare(paramPrevCum), hvLit(0)),
+			},
+			hvCall(chplan.FnArrayPopFront, hvCall(chplan.FnArrayPopBack, sorted)),
+			hvCall(chplan.FnArrayPopFront, resets),
+		)
+		cumulative := hvCall(chplan.FnArraySum, hvCall(
+			chplan.FnArrayConcat,
+			hvCall(chplan.FnArray, hvCall(chplan.FnIf, firstReset, last, hvSub(last, first))),
+			beforeResets,
+		))
+		if temporality == nil {
+			return cumulative
+		}
+		return hvCall(
+			chplan.FnIf,
+			hvBin(chplan.OpEq, temporality, &chplan.LitInt{V: schema.AggregationTemporalityDelta}),
+			hvSub(hvCall(chplan.FnArraySum, sorted), first),
+			cumulative,
+		)
 	})
 }
 

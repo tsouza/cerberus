@@ -145,6 +145,14 @@ func lowerExpHistogramOverTimeRange(shape histogramAggShape, s schema.Metrics, c
 // order. avg_over_time divides the compensated sum by the histogram-sample
 // count; every field receives the same divisor.
 func expHistogramValuedOverTimeFold(fn string) histogramWindowTimeFold {
+	return expHistogramOverTimeFold(fn, func(ordered chplan.Expr) chplan.Expr {
+		return hvCall(chplan.FnArrayReduce, &chplan.LitString{V: expHistogramKahanAggName}, ordered)
+	})
+}
+
+// expHistogramOverTimeFold is sum_over_time's or avg_over_time's reduction
+// with sum over the values in time order.
+func expHistogramOverTimeFold(fn string, sum func(ordered chplan.Expr) chplan.Expr) histogramWindowTimeFold {
 	return func(values, order chplan.Expr) chplan.Expr {
 		ordered := &chplan.FuncCall{Fn: chplan.FnArraySort, Args: []chplan.Expr{
 			&chplan.Lambda{
@@ -154,20 +162,14 @@ func expHistogramValuedOverTimeFold(fn string) histogramWindowTimeFold {
 			values,
 			order,
 		}}
-		sum := chplan.Expr(&chplan.FuncCall{
-			Fn: chplan.FnArrayReduce,
-			Args: []chplan.Expr{
-				&chplan.LitString{V: expHistogramKahanAggName},
-				ordered,
-			},
-		})
+		total := sum(ordered)
 		if fn == avgOverTimeWindowFn {
 			return &chplan.Binary{
 				Op:    chplan.OpDiv,
-				Left:  sum,
+				Left:  total,
 				Right: &chplan.FuncCall{Fn: chplan.FnLength, Args: []chplan.Expr{ordered}},
 			}
 		}
-		return sum
+		return total
 	}
 }

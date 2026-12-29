@@ -483,12 +483,19 @@ func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phi
 // A subquery's inner selection answers a row per stored sample here, not per
 // step, and the subquery picks each step's; there the union carries no such
 // check.
+//
+// A selector whose names are all known reads one kind alone where none of
+// them can name the other ([histogramKindsNamed]).
 func lowerHistogramFractionUnpinned(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	namesClassic, namesNative := histogramKindsNamed(vs.LabelMatchers)
+	if !namesNative {
+		return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+	}
 	native, err := lowerNativeHistogramValueFn(c, s, ctx)
 	if err != nil {
 		return nil, err
 	}
-	if ctx.unreadTable(s.HistogramTable) {
+	if !namesClassic || ctx.unreadTable(s.HistogramTable) {
 		return native, nil
 	}
 	classic, err := lowerHistogramKernelBareClassic(vs, phi, s, ctx)
@@ -527,6 +534,27 @@ func lowerHistogramFractionUnpinned(c *parser.Call, vs *parser.VectorSelector, p
 			{Expr: &chplan.ColumnRef{Name: s.ValueColumn}, Alias: s.ValueColumn},
 		},
 	}, nil
+}
+
+// histogramKindsNamed reports which histograms the `__name__` matchers can
+// name: a classic one by its `_bucket` series, as a pinned selector names it,
+// and a native one by any other name. Both, unless a regular expression that
+// matches a finite set of names rules one out.
+func histogramKindsNamed(matchers []*labels.Matcher) (classic, native bool) {
+	classic, native = true, true
+	for _, m := range matchers {
+		if m.Name != model.MetricNameLabel || m.Type != labels.MatchRegexp {
+			continue
+		}
+		names := m.SetMatches()
+		if len(names) == 0 {
+			continue
+		}
+		isBucket := func(name string) bool { return strings.HasSuffix(name, bucketSuffix) }
+		classic = classic && slices.ContainsFunc(names, isBucket)
+		native = native && slices.ContainsFunc(names, func(name string) bool { return !isBucket(name) })
+	}
+	return classic, native
 }
 
 // lowerHistogramKernelBareClassic is [lowerHistogramKernelBare] over the
