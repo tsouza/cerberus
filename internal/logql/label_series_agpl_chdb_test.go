@@ -212,6 +212,26 @@ func TestGroupingByLevelBesideDetectedLevel(t *testing.T) {
 	})
 }
 
+// TestGroupingByLevelReadsTheDerivedLevel: `level` is the derived level of a
+// record that has no label of that name, also after a stage on
+// `detected_level`, on the rows the stage left it. The reference has no such
+// alias.
+func TestGroupingByLevelReadsTheDerivedLevel(t *testing.T) {
+	db := labelStateTable(t)
+	insertLabelStateRows(t, db, []labelStateRow{webRow(`msg=x`, "info", nil), webRow(`msg=x`, "error", nil)})
+	for query, want := range map[string][]string{
+		`sum by (level) (count_over_time({job="web"} [5m]))`: {`{level="error"} "" 1`, `{level="info"} "" 1`},
+		`sum by (level, detected_level) (count_over_time({job="web"} | drop detected_level="error" [5m]))`: {
+			`{detected_level="info", level="info"} "" 1`, `{} "" 1`,
+		},
+		`sum by (level) (count_over_time({job="web"} | label_format detected_level="debug" [5m]))`: {`{} "" 2`},
+	} {
+		if got := matrixSeries(t, db, 0, []string{query})[0]; !slices.Equal(got, want) {
+			t.Errorf("%s\n%s", query, lineDifference(got, want))
+		}
+	}
+}
+
 // TestGroupingReadsLabelWhereRecordHoldsIt: a label is what the stream has under
 // its name, or else the structured metadata, or else a parser.
 func TestGroupingReadsLabelWhereRecordHoldsIt(t *testing.T) {
@@ -257,17 +277,18 @@ func TestSeriesHoldLabelOnce(t *testing.T) {
 // TestSeriesLevelIsTheStreams: a `detected_level` the stream has is the label,
 // and not the level the record has beside it.
 func TestSeriesLevelIsTheStreams(t *testing.T) {
-	levels := []string{`{detected_level="info"} "" 1`, `{detected_level="warn"} "" 2`}
+	levels := []string{`{detected_level="info"} "" 2`, `{detected_level="warn"} "" 2`}
 	requireSeries(t, []labelStateRow{
 		webRow(`n=1`, "error", map[string]string{DetectedLevelLabel: "warn"}),
 		webRow(`n=1`, "debug", map[string]string{DetectedLevelLabel: "warn"}),
 		webRow(`n=1`, "info", nil),
+		webRow(`n=1`, "info", map[string]string{DetectedLevelLabel: ""}),
 	}, []seriesCase{
 		{query: `count_over_time({job="web"} [5m])`, want: []string{
-			`{detected_level="info", env="prod", job="web"} "" 1`, `{detected_level="warn", env="prod", job="web"} "" 2`,
+			`{detected_level="info", env="prod", job="web"} "" 2`, `{detected_level="warn", env="prod", job="web"} "" 2`,
 		}},
 		{query: `count_over_time({job="web"} | logfmt [5m])`, want: []string{
-			`{detected_level="info", env="prod", job="web", n="1"} "" 1`, `{detected_level="warn", env="prod", job="web", n="1"} "" 2`,
+			`{detected_level="info", env="prod", job="web", n="1"} "" 2`, `{detected_level="warn", env="prod", job="web", n="1"} "" 2`,
 		}},
 		{query: `sum by (detected_level) (count_over_time({job="web"} [5m]))`, want: levels},
 		{query: `sum by (detected_level) (count_over_time({job="web"} | logfmt [5m]))`, want: levels},
@@ -276,7 +297,7 @@ func TestSeriesLevelIsTheStreams(t *testing.T) {
 			`{detected_level="info"} "" 1`, `{detected_level="warn"} "" 1`,
 		}},
 		{query: `sum by (detected_level, env) (count_over_time({job="web"} [5m]))`, want: []string{
-			`{detected_level="info", env="prod"} "" 1`, `{detected_level="warn", env="prod"} "" 2`,
+			`{detected_level="info", env="prod"} "" 2`, `{detected_level="warn", env="prod"} "" 2`,
 		}},
 	})
 }
