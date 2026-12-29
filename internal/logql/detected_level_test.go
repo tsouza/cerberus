@@ -204,11 +204,18 @@ func TestDetectedLevel_RangeAggregationLevelByUsesSeverityText(t *testing.T) {
 	if !ok || keyLit.V != "level" {
 		t.Fatalf("map call args[0] = %v; want LitString(\"level\")", mapCall.Args[0])
 	}
-	// The value reads the row stage's level column; resolve it to the
-	// expression that defines it.
-	levelRef, ok := mapCall.Args[1].(*chplan.ColumnRef)
-	if !ok || levelRef.Name != detectedLevelAlias {
-		t.Fatalf("map call args[1] = %v; want a reference to the %s column", mapCall.Args[1], detectedLevelAlias)
+	// The value reads the row stage's columns: the stream's own label, or
+	// else the derived level. Resolve that to the expression that defines it.
+	valueRef, ok := mapCall.Args[1].(*chplan.ColumnRef)
+	if !ok || valueRef.Name != projectedLevelAlias {
+		t.Fatalf("map call args[1] = %v; want a reference to the %s column", mapCall.Args[1], projectedLevelAlias)
+	}
+	value, ok := definedColumn(t, proj.Input, projectedLevelAlias).(*chplan.FuncCall)
+	if !ok {
+		t.Fatalf("%s = %v; want a FuncCall", projectedLevelAlias, value)
+	}
+	if ref, ok := value.Args[len(value.Args)-1].(*chplan.ColumnRef); !ok || ref.Name != detectedLevelAlias {
+		t.Fatalf("%s = %v; want it to fall back to the %s column", projectedLevelAlias, value, detectedLevelAlias)
 	}
 	multiIf, ok := definedColumn(t, proj.Input, detectedLevelAlias).(*chplan.FuncCall)
 	if !ok || multiIf.Fn != chplan.FnMultiIf {

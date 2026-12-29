@@ -123,10 +123,18 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// entry per `by (...)` label). A nil one means the pipeline removes the
 	// label on every row and the key is left out of the identity entirely.
 	newLevel := prow.level.value(level, prow.labels, s)
+	// The stream's own `detected_level` is the label where it has one. It stands
+	// in the raw column already, where streamLevel leaves it.
+	readsLevel := !merged || slices.Contains(lc.OuterByLabels, DetectedLevelLabel)
+	streamLevel := readsLevel && raw && prow.level.asDerived() && e.Grouping == nil && len(matched) == 0 &&
+		!slices.ContainsFunc(lc.OuterByLabels, func(name string) bool { return name != DetectedLevelLabel })
+	if readsLevel && !streamLevel && prow.level.asDerived() {
+		newLevel = firstHeld(append(streamLevels(s), newLevel))
+	}
 	if !stagesName(e.Left.Left, levelLabelAlias) {
 		prow.derivedLevel = level
 	}
-	if merged && !prow.level.asDerived() && !slices.Contains(lc.OuterByLabels, DetectedLevelLabel) {
+	if !readsLevel && !prow.level.asDerived() {
 		// A level the stages wrote would only multiply the series, too.
 		newLevel = nil
 	}
@@ -162,6 +170,8 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
 		}
 		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, added), grouped)
+	case streamLevel:
+		identityExpr = fnCall(chplan.FnMapUpdate, fnCall(chplan.FnMap, levelAndColumns(newLevel, nil)...), identityBase)
 	case raw:
 		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, added)
 	default:

@@ -53,7 +53,7 @@ import (
 // controls.
 //
 // The labels are added to the base map by a mapConcat of a mapFilter of the
-// synthesized map, or by a mapUpdate, over either of which the identity can have
+// synthesized map, or by a mapUpdate of the one with the other, over which the identity can have
 // a mapFilter of its own; the even positions of the synthesized map are its keys.
 func surfacedIdentityHasKey(t *testing.T, identityExpr chplan.Expr, target string) bool {
 	t.Helper()
@@ -68,6 +68,9 @@ func surfacedIdentityHasKey(t *testing.T, identityExpr chplan.Expr, target strin
 		t.Fatalf("identity expr = %T (%q), want the labels added to a base map", identityExpr, funcName(identityExpr))
 	}
 	sm, ok := unfiltered(added.Args[1]).(*chplan.FuncCall)
+	if !ok {
+		sm, ok = added.Args[0].(*chplan.FuncCall)
+	}
 	if !ok || sm.Fn != chplan.FnMap {
 		t.Fatalf("added labels = %T (%q), want *chplan.FuncCall(map)", added.Args[1], funcName(added.Args[1]))
 	}

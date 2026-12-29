@@ -229,14 +229,9 @@ func (r pipelineRow) groupedValue(name string, newLevelValue func() chplan.Expr)
 		if value = newLevelValue(); value == nil {
 			return &chplan.LitString{V: ""}
 		}
-	} else if _, matched := r.stream.find(name); matched {
-		got, _ := r.stagedRead(name)
-		value = foldConditions(got.value)
-	} else if col, ok := topLevelLogColumnFor(name, r.s); ok {
+	} else if col, ok := topLevelLogColumnFor(name, r.s); ok && !r.stream.holds(name) {
 		value = topLevelColumnRef(col)
-	} else if r.labelsAsStored() && !isErrorLabel(name) {
-		value = structuredOrStreamLookup(r.s, name)
-	} else if got, ok := r.stagedRead(name); ok {
+	} else if got, ok := r.read(name); ok {
 		value = foldConditions(got.value)
 	} else {
 		value = structuredOrStreamLookupOnMap(r.s, r.labels, name)

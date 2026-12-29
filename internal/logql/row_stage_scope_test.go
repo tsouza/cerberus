@@ -103,14 +103,11 @@ func TestRangeAggregationScanFiltersKeepTheirOrder(t *testing.T) {
 }
 
 // levelThenLineBehindAWholeMapRead are range aggregations whose level filter
-// a line filter follows, with a filter that reads LogAttributes whole in
-// between or a grouping label that reads it whole: after `| drop`, the
-// structured metadata the label falls back to is LogAttributes with the
-// dropped labels removed.
+// a line filter follows, with a filter in between that reads LogAttributes
+// whole or after a `| drop`.
 var levelThenLineBehindAWholeMapRead = []string{
 	`sum(count_over_time({job="wide"} | detected_level="error" | tenant!="tenant-7" |= "orders/5" [5m]))`,
 	`sum(count_over_time({job="wide"} | detected_level="error" | json | status >= 400 |= "orders/5" [5m]))`,
-	`sum by (tenant) (count_over_time({job="wide"} | detected_level="error" |= "orders/5" [5m]))`,
 	`sum by (tenant) (count_over_time({job="wide"} | detected_level="error" | drop zone | n > 1 |= "orders/5" [5m]))`,
 	`sum(bytes_over_time({job="wide"} | detected_level!="info" | tenant!="tenant-7" |= "request" [5m]))`,
 	`absent_over_time({job="wide"} | detected_level="error" | tenant!="tenant-7" |= "orders/5" [5m])`,
@@ -325,11 +322,8 @@ func TestRangeAggregationMultiplyingValuesStayNested(t *testing.T) {
 // key: a label filter on a stored label, which reads LogAttributes whole
 // through mapContains, stays above the scan when no line filter runs in the
 // scan's filter, and so does the
-// detected_level source; a range aggregation whose grouping label reads
-// LogAttributes whole through mapContains leaves the source above the scan
-// too.
-// One that groups by detected_level alone, or after `| drop`, which reads the
-// grouping label by key, moves it into the scan's scope.
+// detected_level source. A range aggregation that filters no label reads its
+// grouping label by key, which moves the source into the scan's scope.
 // It holds on a server that keeps WHERE order as on one that does not: with no
 // ordered prefix, no place in the stack lets a value that reads such a map
 // by key move, the first two included.
@@ -343,7 +337,7 @@ func TestRangeAggregationWholeMapReadsStayAboveTheScan(t *testing.T) {
 		{`count_over_time({job="wide"} | tenant="tenant-7" [5m])`, false},
 		{`sum(rate({job="wide"} | tenant=~"tenant-7|tenant-8" [1m]))`, false},
 		{`sum by (env) (rate({job="api"} | drop zone [5m]))`, true},
-		{`sum by (env) (rate({job="api"}[5m]))`, false},
+		{`sum by (env) (rate({job="api"}[5m]))`, true},
 		{`sum by (detected_level) (count_over_time({job="api"}[5m]))`, true},
 	} {
 		for _, whereOrder := range []bool{false, true} {

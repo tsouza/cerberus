@@ -73,6 +73,10 @@ func (r pipelineRow) read(name string) (keyRead, bool) {
 	if isErrorLabel(name) {
 		return keyRead{}, false
 	}
+	if r.reads.label == nil {
+		// A query without a pipeline.
+		return storedReads(r.s, r.stream.matched).record(name), true
+	}
 	return r.reads.label(r.labels, name), true
 }
 

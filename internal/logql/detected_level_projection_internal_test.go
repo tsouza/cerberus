@@ -171,7 +171,7 @@ func TestLevelAfterPipeline_EmptyKeepIsIdentity(t *testing.T) {
 	t.Parallel()
 
 	value := &chplan.LitString{V: "sentinel"}
-	got := levelAfterPipeline(t, &syntax.PipelineExpr{MultiStages: []syntax.StageExpr{&syntax.KeepLabelsExpr{}}}, value)
+	got := levelAfterPipeline(t, &syntax.PipelineExpr{Left: &syntax.MatchersExpr{}, MultiStages: []syntax.StageExpr{&syntax.KeepLabelsExpr{}}}, value)
 	if got != chplan.Expr(value) {
 		t.Errorf("empty keep list rewrote the value to %#v; want it untouched", got)
 	}

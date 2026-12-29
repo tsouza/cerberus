@@ -86,6 +86,12 @@ func (l streamLabels) find(name string) (matchedLabel, bool) {
 	return l.matched[i], true
 }
 
+// holds reports whether name is a matched label.
+func (l streamLabels) holds(name string) bool {
+	_, matched := l.find(name)
+	return matched
+}
+
 // has is the predicate that the stream has a label of the name key, the
 // parameter of a lambda.
 func (l streamLabels) has(key chplan.Expr) chplan.Expr {

@@ -221,22 +221,21 @@ func TestStructuredMetadata_GroupByInflatesIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lower: %v", err)
 	}
-	// Emit SQL and assert the inner range-aggregation identity map
-	// inflates `query_kind` via the coalescing lookup. The emitted SQL
-	// is the unambiguous source of truth for the whole plan (the test
-	// node-walk helpers don't descend through RangeWindow/Aggregate).
-	// chsql.Emit parameterises string literals as `?`, so assert on the
-	// structural coalescing shape: an `if(mapContains(\`LogAttributes\`,
-	// ?), ...)` reading the structured-metadata column.
+	// Emit SQL and assert the inner range-aggregation identity map holds
+	// `query_kind`: the first value that is not empty of those the stream
+	// and then the structured metadata, whose key the scan reads, have
+	// under it. The emitted SQL is the unambiguous source of truth for the
+	// whole plan (the test node-walk helpers don't descend through
+	// RangeWindow/Aggregate).
 	sqlStr, _, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sqlStr, "if(mapContains(`LogAttributes`,") {
-		t.Errorf("emitted SQL has no LogAttributes coalescing inflation for the group key:\n%s", sqlStr)
+	if !regexp.MustCompile("map\\(\\?, `_logql_detected_level`, \\?, multiIf\\(\\(`ResourceAttributes`\\[\\?\\] != \\?\\), `ResourceAttributes`\\[\\?\\], .*`_logql_scan_key_0`").MatchString(sqlStr) {
+		t.Errorf("the identity has no label for the group key:\n%s", sqlStr)
 	}
-	if !strings.Contains(sqlStr, "`LogAttributes`[?]") {
-		t.Errorf("emitted SQL never reads a LogAttributes value:\n%s", sqlStr)
+	if !strings.Contains(sqlStr, "`LogAttributes`[?] AS `_logql_scan_key_0`") {
+		t.Errorf("emitted SQL never reads the group key of LogAttributes:\n%s", sqlStr)
 	}
 }
 
@@ -333,15 +332,14 @@ func TestStructuredMetadata_UnwrapDurationRowSemanticsCoalesce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	// The drop-empty guard compares the unwrap source against ''. With the
-	// coalescing lookup that comparison reads the `if(mapContains(...))`
-	// shape; before the fix it compared `ResourceAttributes`[?] directly,
-	// which is always '' for a structured-metadata-only key.
-	if !strings.Contains(sqlStr, "if(mapContains(`LogAttributes`,") {
-		t.Errorf("unwrap row-semantics guard does not coalesce through structured metadata:\n%s", sqlStr)
+	// The drop-empty guard compares the unwrap source against '', and the
+	// source is the coalescing lookup: the stream-label map alone is always
+	// empty for a structured-metadata-only key.
+	if def := unwrapSourceDefinition.FindString(sqlStr); !strings.Contains(def, "`LogAttributes`[?]") {
+		t.Errorf("unwrap source %q does not coalesce through structured metadata:\n%s", def, sqlStr)
 	}
-	if strings.Contains(sqlStr, "(`ResourceAttributes`[?] != ?)") {
-		t.Errorf("unwrap drop-empty guard still reads the stream-label map directly:\n%s", sqlStr)
+	if !strings.Contains(sqlStr, "(`"+unwrapSourceAlias+"` != ?)") {
+		t.Errorf("unwrap drop-empty guard does not read the source:\n%s", sqlStr)
 	}
 }
 
