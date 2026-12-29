@@ -285,8 +285,7 @@ func TestLabelFilterAfterStagesMatrixMatchesReference(t *testing.T) {
 
 // TestLabelValueAfterStagesMatrixMatchesReference compares the value each
 // record's label has after a stage that names it, by grouping on it, with the
-// one the reference has. It leaves out a stream that has the label empty
-// (#5023), and a `detected_level` that no matcher compares (#4918, #5134).
+// one the reference has. It leaves out a stream that has the label empty (#5023).
 func TestLabelValueAfterStagesMatrixMatchesReference(t *testing.T) {
 	db := labelStateTable(t)
 	for _, l := range matrixLabels {
@@ -294,9 +293,7 @@ func TestLabelValueAfterStagesMatrixMatchesReference(t *testing.T) {
 		insertLabelStateRows(t, db, stored(rows))
 		for _, stage := range l.stages() {
 			_, args, _ := strings.Cut(strings.TrimPrefix(stage, "| "), " ")
-			compares := strings.HasPrefix(args, l.name+`="`) && !strings.Contains(stage, "label_format")
-			if !strings.HasPrefix(args, l.name) && !strings.HasPrefix(args, matrixCopy) || strings.Contains(stage, "logfmt") || strings.Contains(stage, "json") ||
-				l.name == DetectedLevelLabel && !compares {
+			if !strings.HasPrefix(args, l.name) && !strings.HasPrefix(args, matrixCopy) || strings.Contains(stage, "logfmt") || strings.Contains(stage, "json") {
 				continue
 			}
 			q := fmt.Sprintf(`sum by (%s, %s, %s) (count_over_time({job="%s"} %s [5m]))`, matrixRecord, l.name, matrixCopy, l.name,
