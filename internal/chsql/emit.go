@@ -236,6 +236,7 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 	if schemaStrategiesFromCtx(ctx).CanonicalMapTypeCast {
 		mapCastFree = mapTypeCastFree(n)
 	}
+	legacyAnalyzer := mayRunUnderLegacyAnalyzer(n)
 	var (
 		repeated     map[sharedSubplanKey]bool
 		hoistScalars map[renderedKey]bool
@@ -245,6 +246,7 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 		e.rootPlan = n
 		e.mapCastFree = mapCastFree
 		e.shared = newSharedSubplans(repeated, hoistScalars)
+		e.shared.keepsRaising = legacyAnalyzer
 		if form != fullForm {
 			e.literals = newLiteralTables(n, form == compactUnprunedForm)
 		}
@@ -252,7 +254,7 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 			return e, err
 		}
 		hoistScalars = e.shared.repeatedScalars
-		if len(hoistScalars) > 0 && mayRunUnderLegacyAnalyzer(n) {
+		if len(hoistScalars) > 0 && legacyAnalyzer {
 			hoistScalars = map[renderedKey]bool{}
 		}
 		if len(e.shared.repeated) == 0 && len(hoistScalars) == 0 {
@@ -273,7 +275,7 @@ func (e *emitter) pastBound() bool {
 // the hoisted shared subplans and the compact form's lists of literals
 // (literal_tables.go) onto the outermost statement when there are any.
 //
-// With none of them this is exactly emitNode — the whole non-TraceQL
+// With none of them, and no such argument, this is exactly emitNode — the whole non-TraceQL
 // corpus keeps a byte-identical emission. With the binding, the plan
 // renders as a subquery under a wrapper that carries it:
 //
@@ -289,13 +291,26 @@ func (e *emitter) pastBound() bool {
 // way to get there: the alternative — prefixing the rendered string — is the
 // raw-SQL composition the emitter forbids.
 //
+// The wrapper also carries the condition that keeps the scalar arguments that
+// can fail read ([sharedSubplans.raisingScalarsRead]), where the plan has any.
+//
 // `SELECT *` forwards the plan's own column names and row shape unchanged,
 // and every clause that shapes the result (ORDER BY, LIMIT, LIMIT n BY) stays
 // inside the subquery where it already was.
 func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) error {
 	hoisting := e.shared != nil && e.shared.hoist != nil
 	if scope == nil && !hoisting && e.literals == nil {
-		return e.emitNode(n)
+		if err := e.emitNode(n); err != nil {
+			return err
+		}
+		read := e.shared.raisingScalarsRead()
+		if read == nil {
+			return nil
+		}
+		plan := PreRenderedSQL{SQL: e.b.String(), Args: e.args, PhysicalScans: e.physicalScans}
+		e.b.Reset()
+		e.args, e.physicalScans = nil, 0
+		return e.emitSelect(NewQuery().From(Subquery(plan)).Where(read))
 	}
 	planFrag, err := e.subqueryFrag(n)
 	if err != nil {
@@ -313,6 +328,9 @@ func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) erro
 	}
 	if hoisting {
 		e.shared.withSharedSubplans(q)
+	}
+	if read := e.shared.raisingScalarsRead(); read != nil {
+		q.Where(read)
 	}
 	return e.emitSelect(q.From(planFrag))
 }
