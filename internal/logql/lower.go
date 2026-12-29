@@ -650,7 +650,7 @@ func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Exp
 // that name unless its value is empty.
 func renameIdentifierOnCollision(s schema.Logs, id string) chplan.Expr {
 	stream := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
-	var held chplan.Expr = fnCall(chplan.FnMapContainsKey, stream, &chplan.LitString{V: id})
+	held := fnCall(chplan.FnMapContainsKey, stream, &chplan.LitString{V: id})
 	for _, spelling := range labelSpellings(id) {
 		if spelling != id {
 			held = orExpr(held, isHeld(&chplan.MapAccess{Map: stream, Key: &chplan.LitString{V: spelling}}))
