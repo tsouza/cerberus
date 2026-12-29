@@ -1,11 +1,11 @@
 diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
-index a4d463c78..04b82ce28 100644
+index e8c2e3c48..1791ad267 100644
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
-@@ -137,7 +137,9 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
- 	lc.row.rows = rows
- 	row := newPipelineRow(s)
+@@ -153,7 +153,9 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
+ 	row := newPipelineRow(s).selectedBy(e.Left)
  	row.level = lc.row.levelState
+ 	row.grouped = newGroupedLabels(lc.groupedBy)
 -	for i, stage := range reorderLineFilters(e.MultiStages) {
 +	stages := reorderLineFilters(e.MultiStages)
 +	for i := len(stages) - 1; i >= 0; i-- {
