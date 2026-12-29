@@ -679,35 +679,41 @@ func histogramFractionBound(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chpl
 // histogramVarianceExpr renders the bucket-midpoint variance estimate
 // (reference histogramVariance, promql/functions.go):
 //
-//	( Σ_pos c_i·(√base^(2(PO+i-1)+1) − mean)²
-//	+ Σ_neg c_i·(−√base^(2(NO+i-1)+1) − mean)²
+//	( Σ_pos c_i·(√base^(2(PO+i)-1) − mean)²
+//	+ Σ_neg c_i·(−√base^(2(NO+i)-1) − mean)²
 //	+ ZeroCount·(0 − mean)² ) / Count
 //
-// i is arrayEnumerate's 1-based index, so the absolute bucket index of
-// element i is Offset + (i−1) and the geometric midpoint of the
+// i is arrayEnumerate's 1-based index, so the absolute bucket index k of
+// element i is Offset + i − 1 and the geometric midpoint of the
 // standard exponential bucket (base^k, base^(k+1)] is the root of its two
 // bounds' product base^(2k+1), infinite as the reference's is where that
 // product overflows, which base^(k+0.5) does not. An empty
 // bucket adds nothing, as the reference skips it: beside an infinite
 // mean, 0·(m − mean)² would be NaN.
+//
+// The deviations m − mean are an array of their own, so the midpoint is
+// computed once per bucket and written once.
 func histogramVarianceExpr(s schema.Metrics, mean, countF chplan.Expr) chplan.Expr {
-	weighted := func(count func() chplan.Expr, square chplan.Expr) chplan.Expr {
-		return hvCall(chplan.FnIf, hvBin(chplan.OpEq, count(), hvLit(0)), hvLit(0), hvMul(count(), square))
+	weighted := func(count func() chplan.Expr, deviation chplan.Expr) chplan.Expr {
+		return hvCall(chplan.FnIf, hvBin(chplan.OpEq, count(), &chplan.LitInt{V: 0}), hvLit(0), hvMul(hvFloat(count()), hvMul(deviation, deviation)))
 	}
 	sumSide := func(bucketsCol, offsetCol string, negate bool) chplan.Expr {
-		k := hvAdd(hvCol(offsetCol), hvSub(hvBare("i"), hvLit(1)))
-		mid := hvCall(chplan.FnSqrt, hvPow(hvBase(s), hvAdd(hvMul(hvLit(2), k), hvLit(1))))
+		doubled := hvMul(hvLit(2), hvAdd(hvCol(offsetCol), hvBare("i")))
+		mid := hvCall(chplan.FnSqrt, hvPow(hvBase(s), hvSub(doubled, hvLit(1))))
 		if negate {
 			mid = hvSub(hvLit(0), mid)
 		}
-		delta := hvSub(mid, mean)
-		lambda := &chplan.Lambda{
-			Params: []string{"c", "i"},
-			Body:   weighted(func() chplan.Expr { return hvFloat(hvBare("c")) }, hvMul(delta, delta)),
-		}
-		return hvCall(chplan.FnArraySum, hvCall(chplan.FnArrayMap, lambda, hvCol(bucketsCol), hvCall(chplan.FnArrayEnumerate, hvCol(bucketsCol))))
+		deviations := hvCall(chplan.FnArrayMap,
+			&chplan.Lambda{Params: []string{"i"}, Body: hvSub(mid, mean)},
+			hvCall(chplan.FnArrayEnumerate, hvCol(bucketsCol)))
+		return hvCall(chplan.FnArraySum, hvCall(chplan.FnArrayMap,
+			&chplan.Lambda{
+				Params: []string{"c", "d"},
+				Body:   weighted(func() chplan.Expr { return hvBare("c") }, hvBare("d")),
+			},
+			hvCol(bucketsCol), deviations))
 	}
-	zero := weighted(func() chplan.Expr { return hvFloat(hvCol(s.ZeroCountColumn)) }, hvMul(mean, mean))
+	zero := weighted(func() chplan.Expr { return hvCol(s.ZeroCountColumn) }, mean)
 	total := hvAdd(hvAdd(sumSide(s.PositiveBucketCountsColumn, s.PositiveOffsetColumn, false),
 		sumSide(s.NegativeBucketCountsColumn, s.NegativeOffsetColumn, true)), zero)
 	return hvDiv(total, countF)
