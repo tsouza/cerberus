@@ -232,9 +232,10 @@ func newUnpinnedFractionServer(t *testing.T, maxSQLBytes int64) (*httptest.Serve
 		histograms = append(histograms, older, h)
 	}
 	series := nativeHistogramSeries(histograms)
-	seed := nativeHistogramSeed(histograms) + classicHistogramTableDDL
+	var seed strings.Builder
+	seed.WriteString(nativeHistogramSeed(histograms) + classicHistogramTableDDL)
 	for name, label := range map[string]string{"classic": "c", "clash": "h"} {
-		seed += fmt.Sprintf("INSERT INTO otel_metrics_histogram (MetricName,Attributes,TimeUnix,Count,Sum,BucketCounts,ExplicitBounds) VALUES ('%s', map('series','%s'), toDateTime64('%s',9), 10, 5, [2,3,5], [1,2]);\n",
+		fmt.Fprintf(&seed, "INSERT INTO otel_metrics_histogram (MetricName,Attributes,TimeUnix,Count,Sum,BucketCounts,ExplicitBounds) VALUES ('%s', map('series','%s'), toDateTime64('%s',9), 10, 5, [2,3,5], [1,2]);\n",
 			name, label, trimSeedTime.Format(time.DateTime))
 		for le, count := range map[string]float64{"1": 2, "2": 5, "+Inf": 10} {
 			series = append(series, oracle.Series{
@@ -244,7 +245,7 @@ func newUnpinnedFractionServer(t *testing.T, maxSQLBytes int64) (*httptest.Serve
 		}
 	}
 	client := chclienttest.NewChDB(t)
-	client.Seed(t, seed)
+	client.Seed(t, seed.String())
 	mux := http.NewServeMux()
 	h := prom.New(client, schema.DefaultOTelMetrics(), nil)
 	h.Engine.MaxEmittedSQLBytes = maxSQLBytes

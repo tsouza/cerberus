@@ -4,7 +4,8 @@
       "head": "promql",
       "site": "internal/promql/histogram_value_fns.go:histogramValueExpr#1a671757",
       "message": "promql: %s is not a native-histogram value function",
-      "class": "",
+      "class": "internal",
+      "rationale": "Dispatch invariant: lowerCall routes exactly the six native-histogram value-function names to lowerHistogramValueFn, which hands histogram_fraction to lowerHistogramQuantile and every other name to lowerNativeHistogramValueFn. lowerHistogramQuantile hands a native-histogram histogram_fraction argument back to lowerNativeHistogramValueFn with the same *parser.Call. lowerHistogramValueFnOverProjection, histogramRangeValueExpr and histogramLatestValueExpr receive that identical call too, and the last two pass on every name but histogram_fraction, which they compute themselves, so none widens the set of Func.Name values that reach this switch and the default arm cannot fire from a parseable query.",
       "evidence": {
         "guard": [
           "past exhaustive switch c.Func.Name over [case \"histogram_count\"; case \"histogram_sum\"; case \"histogram_avg\"; case \"histogram_stddev\"; case \"histogram_stdvar\"; case \"histogram_fraction\"]"
@@ -12,6 +13,15 @@
         "callers": [
           "histogramLatestValueExpr",
           "histogramRangeValueExpr",
+          "lowerHistogramValueFnOverProjection",
+          "lowerNativeHistogramValueFn"
+        ],
+        "cited": [
+          "histogramLatestValueExpr",
+          "histogramRangeValueExpr",
+          "lowerCall",
+          "lowerHistogramQuantile",
+          "lowerHistogramValueFn",
           "lowerHistogramValueFnOverProjection",
           "lowerNativeHistogramValueFn"
         ]
