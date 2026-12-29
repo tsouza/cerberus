@@ -657,7 +657,7 @@ func renameIdentifierOnCollision(stream streamLabels, id string) chplan.Expr {
 		return &chplan.LitString{V: id + duplicateSuffix}
 	}
 	column := &chplan.ColumnRef{Name: stream.column}
-	var held chplan.Expr = fnCall(chplan.FnMapContainsKey, column, &chplan.LitString{V: id})
+	held := fnCall(chplan.FnMapContainsKey, column, &chplan.LitString{V: id})
 	for _, spelling := range labelSpellings(id) {
 		if spelling != id {
 			held = orExpr(held, isHeld(&chplan.MapAccess{Map: column, Key: &chplan.LitString{V: spelling}}))
