@@ -15,8 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/internal/api/prom"
+	"github.com/tsouza/cerberus/internal/chopttest"
+	"github.com/tsouza/cerberus/internal/choptwire"
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
 )
@@ -100,31 +103,40 @@ var nativeArgsQueries = []string{
 const nativeArgsFailing = `scalar(pair / on () pair)`
 
 // nativeArgsFailures are queries that fail on nativeArgsFailing, though
-// nobody reads the value it is an argument of. The legacy analyzer, which
-// cerberus selects for native histograms on some builds, drops an unread
-// fraction of its own accord, and the bound's query with it. So only a build
-// under the current one is asked for the fractions.
-func nativeArgsFailures(currentAnalyzer bool) []string {
-	values := []string{`histogram_quantile(` + nativeArgsFailing + `, args_exp_hist)`}
-	if currentAnalyzer {
-		values = append(values,
-			`histogram_fraction(0, `+nativeArgsFailing+`, args_exp_hist)`,
-			`histogram_fraction(0, `+nativeArgsFailing+`, args_exp_hist * 2)`)
-	}
+// nobody reads the value it is an argument of: a fraction under readers of its
+// labels, its timestamp, its presence or its points, and the other values a
+// scalar argument reaches, over native histograms and over an operand that
+// holds none. ClickHouse's legacy analyzer, which cerberus selects for native
+// histograms on some builds, drops a value nobody reads.
+func nativeArgsFailures() []string {
+	const fraction = `histogram_fraction(0, ` + nativeArgsFailing + `, args_exp_hist)`
 	var out []string
-	for _, value := range values {
-		for _, reader := range []string{`count(%s)`, `timestamp(%s)`, `absent(%s)`, `level and on () %s`, `level unless on () %s`} {
-			out = append(out, fmt.Sprintf(reader, value))
-		}
+	for _, reader := range []string{
+		`timestamp(%s)`, `count(%s)`, `group by (scale) (%s)`, `absent(%s)`, `timestamp(topk(1, %s) >= bool 0)`,
+		`level and on () %s`, `level unless on () %s`, `count_over_time(%s[2m:1m])`,
+	} {
+		out = append(out, fmt.Sprintf(reader, fraction))
+	}
+	for _, value := range []string{
+		`histogram_fraction(0, ` + nativeArgsFailing + `, args_exp_hist * 2)`,
+		`histogram_fraction(` + nativeArgsFailing + `, 2, sum by (scale) (args_exp_hist))`,
+		`histogram_fraction(0, ` + nativeArgsFailing + `, {__name__=~"args_exp_hist|pair"})`,
+		`histogram_fraction(0, ` + nativeArgsFailing + `, pair * 2)`,
+		`histogram_quantile(` + nativeArgsFailing + `, args_exp_hist)`,
+		`histogram_quantile(` + nativeArgsFailing + `, pair * 2)`,
+		`clamp_max(histogram_count(args_exp_hist), ` + nativeArgsFailing + `)`,
+	} {
+		out = append(out, `timestamp(`+value+`)`)
 	}
 	return out
 }
 
 // TestNativeHistogramComputedArguments_ExactReference serves nativeArgsQueries
 // through the production handler on each build, over a range and at its last
-// step, and requires the reference engine's answer bit for bit, and its error for nativeArgsFailures. The
-// builds select different query analyzers, and a level or bound computed per
-// step must resolve its step under each.
+// step, and requires the reference engine's answer bit for bit, and its error
+// for nativeArgsFailures. The builds select different query analyzers: a level
+// or bound computed per step must resolve its step under each, and one that
+// fails must fail the query.
 func TestNativeHistogramComputedArguments_ExactReference(t *testing.T) {
 	series := nativeArgsSeries()
 	for _, image := range nativeQuantileRangeBuilds {
@@ -135,16 +147,19 @@ func TestNativeHistogramComputedArguments_ExactReference(t *testing.T) {
 				t.Fatalf("%s: apply DDL: %v", s.image, err)
 			}
 			s.seedNativeArgs(ctx, t, series)
-			mux := classicMergeMux(ctx, t, s, "auto")
+			strategies := chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{})
+			choptwire.SetServerStrategies(strategies, chopttest.ResolveEnabledSet(ctx, t, s.admin, "auto"))
+			mux := classicMergeMux(ctx, t, s, "auto", func(h *prom.Handler) { h.Strategies = strategies })
 			for _, query := range nativeArgsQueries {
 				t.Run(query, func(t *testing.T) {
 					assertNativeArgsAnswer(ctx, t, mux, series, query, nativeArgsStep)
 					assertNativeArgsAnswer(ctx, t, mux, series, query, 0)
 				})
 			}
-			for _, query := range nativeArgsFailures(chopt.NativeHistogramAnalyzerFaster(s.version)) {
+			for _, query := range nativeArgsFailures() {
 				t.Run(query, func(t *testing.T) {
-					assertNativeArgsFailure(ctx, t, mux, series, query)
+					assertNativeArgsFailure(ctx, t, mux, series, query, nativeArgsStep)
+					assertNativeArgsFailure(ctx, t, mux, series, query, 0)
 				})
 			}
 		})
@@ -288,18 +303,23 @@ func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler,
 	}
 }
 
-// assertNativeArgsFailure serves query over the seeded steps and requires the
-// many-to-many error the reference engine fails it with.
-func assertNativeArgsFailure(ctx context.Context, t *testing.T, mux http.Handler, series []oracle.Series, query string) {
+// assertNativeArgsFailure serves query, over the seeded steps or at the last of
+// them where step is 0, and requires the many-to-many error the reference
+// engine fails it with.
+func assertNativeArgsFailure(ctx context.Context, t *testing.T, mux http.Handler, series []oracle.Series, query string, step time.Duration) {
 	t.Helper()
-	_, err := oracle.Evaluate(t, series, oracle.Query{Expr: query, Start: nativeArgsStart(), End: classicMergeEvalTime, Step: nativeArgsStep})
+	start, end := nativeArgsStart(), classicMergeEvalTime
+	if step == 0 {
+		start = end
+	}
+	_, err := oracle.Evaluate(t, series, oracle.Query{Expr: query, Start: start, End: end, Step: step})
 	if err == nil {
 		t.Fatal("the reference answers the query")
 	}
-	rec := nativeArgsServe(ctx, mux, query, nativeArgsStep)
+	rec := nativeArgsServe(ctx, mux, query, step)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), chplan.ManyToManyMatchMessage) {
-		t.Errorf("HTTP %d: %.300s; want 422 naming %q, as the reference fails with %v",
-			rec.Code, rec.Body.String(), chplan.ManyToManyMatchMessage, err)
+		t.Errorf("step %s: HTTP %d: %.300s; want 422 naming %q, as the reference fails with %v",
+			step, rec.Code, rec.Body.String(), chplan.ManyToManyMatchMessage, err)
 	}
 }
 

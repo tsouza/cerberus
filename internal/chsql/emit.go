@@ -236,7 +236,6 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 	if schemaStrategiesFromCtx(ctx).CanonicalMapTypeCast {
 		mapCastFree = mapTypeCastFree(n)
 	}
-	legacyAnalyzer := mayRunUnderLegacyAnalyzer(n)
 	var (
 		repeated     map[sharedSubplanKey]bool
 		hoistScalars map[renderedKey]bool
@@ -246,7 +245,6 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 		e.rootPlan = n
 		e.mapCastFree = mapCastFree
 		e.shared = newSharedSubplans(repeated, hoistScalars)
-		e.shared.keepsRaising = legacyAnalyzer
 		if form != fullForm {
 			e.literals = newLiteralTables(n, form == compactUnprunedForm)
 		}
@@ -254,7 +252,7 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 			return e, err
 		}
 		hoistScalars = e.shared.repeatedScalars
-		if len(hoistScalars) > 0 && legacyAnalyzer {
+		if len(hoistScalars) > 0 && mayRunUnderLegacyAnalyzer(n) {
 			hoistScalars = map[renderedKey]bool{}
 		}
 		if len(e.shared.repeated) == 0 && len(hoistScalars) == 0 {
@@ -275,8 +273,9 @@ func (e *emitter) pastBound() bool {
 // the hoisted shared subplans and the compact form's lists of literals
 // (literal_tables.go) onto the outermost statement when there are any.
 //
-// With none of them, and no such argument, this is exactly emitNode — the whole non-TraceQL
-// corpus keeps a byte-identical emission. With the binding, the plan
+// With none of them, and no argument to keep read, this is exactly emitNode —
+// the whole non-TraceQL corpus keeps a byte-identical emission. With the
+// binding, the plan
 // renders as a subquery under a wrapper that carries it:
 //
 //	WITH (SELECT groupArray(`TraceId`) FROM (<top-N newest root traces>)) AS _cerberus_trace_scope
@@ -292,7 +291,7 @@ func (e *emitter) pastBound() bool {
 // raw-SQL composition the emitter forbids.
 //
 // The wrapper also carries the condition that keeps the scalar arguments that
-// can fail read ([sharedSubplans.raisingScalarsRead]), where the plan has any.
+// can fail read ([emitter.raisingScalarsRead]), where the plan has any.
 //
 // `SELECT *` forwards the plan's own column names and row shape unchanged,
 // and every clause that shapes the result (ORDER BY, LIMIT, LIMIT n BY) stays
@@ -303,7 +302,7 @@ func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) erro
 		if err := e.emitNode(n); err != nil {
 			return err
 		}
-		read := e.shared.raisingScalarsRead()
+		read := e.raisingScalarsRead(n)
 		if read == nil {
 			return nil
 		}
@@ -329,7 +328,7 @@ func (e *emitter) emitBound(scope *chplan.BoundedTraceScope, n chplan.Node) erro
 	if hoisting {
 		e.shared.withSharedSubplans(q)
 	}
-	if read := e.shared.raisingScalarsRead(); read != nil {
+	if read := e.raisingScalarsRead(n); read != nil {
 		q.Where(read)
 	}
 	return e.emitSelect(q.From(planFrag))

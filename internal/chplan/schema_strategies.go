@@ -111,4 +111,15 @@ type SchemaStrategies struct {
 	// (chsql.SchemaStrategiesCell.SetSearchDrainTraceBounds). The zero value
 	// bounds no timestamp.
 	SearchDrainTraceBounds bool
+
+	// CurrentAnalyzerOnly reports that no statement runs under ClickHouse's
+	// legacy analyzer, so the emitter leaves out the condition that keeps a
+	// scalar argument evaluated there (internal/chsql's
+	// emit_shared_subplan.go). It is not a fact of the tables but of the
+	// server builds — set for every signal from the resolved optimizations'
+	// chopt.EnabledSet.AnalyzerMandatory and NativeHistogramAnalyzerFaster
+	// (chsql.SchemaStrategiesCell.SetCurrentAnalyzerOnly), which decide
+	// internal/engine's enable_analyzer=0 too. The zero value writes the
+	// condition.
+	CurrentAnalyzerOnly bool
 }
