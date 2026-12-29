@@ -65,7 +65,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	merged := lc.mergesSeries()
 	switch {
 	case e.Grouping != nil && !e.Grouping.Without:
-		innerLc.groupedBy = groupKeys(e.Grouping.Groups, stagesNameLevel(e.Left.Left))
+		innerLc.groupedBy = groupKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left))
 	case merged:
 		innerLc.groupedBy = lc.OuterByLabels
 	}
@@ -118,8 +118,12 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// entry per `by (...)` label). A nil one means the pipeline removes the
 	// label on every row and the key is left out of the identity entirely.
 	newLevel := prow.level.value(level, prow.labels, s)
-	if namesDerivedLevel(e, lc) {
-		newLevel = prow.level.derived(level, s)
+	if !stagesName(e.Left.Left, levelLabelAlias) {
+		prow.derivedLevel = level
+	}
+	if merged && !prow.level.asDerived() && !slices.Contains(lc.OuterByLabels, DetectedLevelLabel) {
+		// A level the stages wrote would only multiply the series, too.
+		newLevel = nil
 	}
 	newLevelValue := projectedLevelColumn(rows, newLevel)
 
@@ -961,11 +965,11 @@ func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, row pipelineRow, id
 	if e.Grouping.Without {
 		return &chplan.MapWithoutKeys{
 			Map:  labelSetOf(identityBase, newLevelValue(), nil),
-			Keys: excludedKeys(e.Grouping.Groups, stagesNameLevel(e.Left.Left)),
+			Keys: excludedKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left)),
 		}, nil
 	}
 	args := make([]chplan.Expr, 0, len(e.Grouping.Groups)*2)
-	keys := groupKeys(e.Grouping.Groups, stagesNameLevel(e.Left.Left))
+	keys := groupKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left))
 	for i, label := range e.Grouping.Groups {
 		value := row.groupedValue(keys[i], newLevelValue)
 		if col, ok := materializedColumnFor(label, row.s); ok && row.labelsAsStored() {

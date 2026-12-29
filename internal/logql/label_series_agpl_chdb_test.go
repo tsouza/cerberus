@@ -167,3 +167,36 @@ func TestGroupingReadsLabelAsStagesLeftIt(t *testing.T) {
 		{query: `max by (env) (count_over_time({job="web"} | drop env | label_format env=job [5m]))`, want: []string{`{env="web"} "" 1`}},
 	})
 }
+
+// TestGroupingByLevelBesideDetectedLevel: `level` and `detected_level` are two
+// labels once a stage wrote or deleted either.
+func TestGroupingByLevelBesideDetectedLevel(t *testing.T) {
+	leveled := func(level string) labelStateRow {
+		r := webRow(`msg=x`, level, nil)
+		r.metadata = map[string]string{"level": level}
+		return r
+	}
+	requireSeries(t, []labelStateRow{leveled("info"), leveled("info"), leveled("error")}, []seriesCase{
+		{query: `sum by (level, detected_level) (count_over_time({job="web"} [5m]))`, named: "level", want: []string{
+			`{detected_level="info", level="info"} "" 2`, `{detected_level="error", level="error"} "" 1`,
+		}},
+		{query: `sum by (level, detected_level) (count_over_time({job="web"} | label_format detected_level="debug" [5m]))`, named: "level", want: []string{
+			`{detected_level="debug", level="info"} "" 2`, `{detected_level="debug", level="error"} "" 1`,
+		}},
+		{query: `max by (level, detected_level) (count_over_time({job="web"} | label_format detected_level=job [5m]))`, named: "level", want: []string{
+			`{detected_level="web", level="info"} "" 2`, `{detected_level="web", level="error"} "" 1`,
+		}},
+		{query: `sum by (level, detected_level) (count_over_time({job="web"} | label_format level="debug" [5m]))`, named: "level", want: []string{
+			`{detected_level="info", level="debug"} "" 2`, `{detected_level="error", level="debug"} "" 1`,
+		}},
+		{query: `sum by (level) (count_over_time({job="web"} | label_format detected_level="debug" [5m]))`, named: "level", want: []string{
+			`{level="info"} "" 2`, `{level="error"} "" 1`,
+		}},
+		{query: `sum by (level, detected_level) (count_over_time({job="web"} | drop detected_level="error" [5m]))`, named: "level", want: []string{
+			`{detected_level="info", level="info"} "" 2`, `{level="error"} "" 1`,
+		}},
+		{query: `sum by (level, detected_level) (count_over_time({job="web"} | keep env [5m]))`, named: "level", want: []string{`{} "" 3`}},
+		{query: `sum without (level) (count_over_time({job="web"} | label_format detected_level="debug" [5m]))`, want: []string{`{detected_level="debug", env="prod", job="web"} "" 3`}},
+		{query: `sum(count_over_time({job="web"} | label_format detected_level="{{.level}}" [5m]))`, want: []string{`{} "" 3`}},
+	})
+}

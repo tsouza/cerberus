@@ -55,6 +55,9 @@ type pipelineRow struct {
 	captures *patternCaptures
 	// grouped follows the labels the samples are grouped by, or is nil.
 	grouped *groupedLabels
+	// derivedLevel is what a sample is grouped by under `level` on a row that
+	// still has its derived level, or nil where that is the label itself.
+	derivedLevel chplan.Expr
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map

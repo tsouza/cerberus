@@ -212,6 +212,9 @@ func (r pipelineRow) groupedValue(name string, newLevelValue func() chplan.Expr)
 	} else {
 		value = structuredOrStreamLookupOnMap(r.s, r.labels, name)
 	}
+	if name == levelLabelAlias && r.derivedLevel != nil {
+		value = foldConditions(fnCall(chplan.FnIf, r.level.left(), r.derivedLevel, value))
+	}
 	return r.grouped.value(name, value)
 }
 
@@ -259,7 +262,7 @@ func deletedByKeep(entries []syntax.NamedLabelMatcher, row pipelineRow, lc lower
 
 // groupKeys is the labels that what is grouped holds groups under. `level` names
 // the derived level, unless holdsLevel: a label of that name is there
-// ([holdsLevelLabel], [stagesNameLevel]).
+// ([holdsLevelLabel], [stagesTouchLevel]).
 func groupKeys(groups []string, holdsLevel bool) []string {
 	if holdsLevel || !slices.Contains(groups, levelLabelAlias) {
 		return groups
@@ -286,17 +289,17 @@ func excludedKeys(groups []string, holdsLevel bool) []string {
 	return out
 }
 
-// holdsLevelLabel reports whether a series of e can have the label `level` from
-// a stage or an aggregation that names it. What a record holds under that name
-// is a source of the derived level ([detectedLevelSourceExpr]) and is grouped
-// as that.
+// holdsLevelLabel reports whether `level` is a label of its own in the series of
+// e: a stage touched it or the derived level, or an aggregation groups by it.
+// What a record holds under that name is a source of the derived level
+// ([detectedLevelSourceExpr]) and is otherwise grouped as that.
 func holdsLevelLabel(e syntax.Expr) bool {
 	switch e := e.(type) {
 	case *syntax.RangeAggregationExpr:
 		if g := e.Grouping; g != nil && !g.Without {
 			return slices.Contains(g.Groups, levelLabelAlias)
 		}
-		return e.Left != nil && stagesNameLevel(e.Left.Left)
+		return e.Left != nil && stagesTouchLevel(e.Left.Left)
 	case *syntax.VectorAggregationExpr:
 		if g := e.Grouping; !keepsSeries(e.Operation) && !excludesLabels(g) {
 			return g != nil && slices.Contains(g.Groups, levelLabelAlias)
@@ -313,26 +316,23 @@ func holdsLevelLabel(e syntax.Expr) bool {
 	return false
 }
 
-// namesDerivedLevel reports whether e or the vector aggregation around it groups
-// by `level` where that names the derived level alone: a stage that wrote
-// `detected_level` gave the row no label `level`.
-func namesDerivedLevel(e *syntax.RangeAggregationExpr, lc lowerCtx) bool {
-	names := func(g *syntax.Grouping) bool {
-		return g != nil && !g.Without && slices.Contains(g.Groups, levelLabelAlias)
-	}
-	return (names(e.Grouping) || lc.enclosing != nil && names(lc.enclosing.Grouping)) && !stagesNameLevel(e.Left.Left)
+// stagesTouchLevel reports whether a stage of sel deletes, keeps or writes the
+// label `level` or `detected_level` by name. The two then are labels of their
+// own; elsewhere `level` is another name of the derived level.
+func stagesTouchLevel(sel syntax.LogSelectorExpr) bool {
+	return stagesName(sel, levelLabelAlias) || stagesName(sel, DetectedLevelLabel)
 }
 
-// stagesNameLevel reports whether a stage of sel deletes, keeps or writes the
-// label `level` by name.
-func stagesNameLevel(sel syntax.LogSelectorExpr) bool {
+// stagesName reports whether a stage of sel deletes, keeps or writes the label
+// name by its name.
+func stagesName(sel syntax.LogSelectorExpr, name string) bool {
 	pipe, ok := sel.(*syntax.PipelineExpr)
 	if !ok {
 		return false
 	}
 	named := func(entries []syntax.NamedLabelMatcher) bool {
 		return slices.ContainsFunc(entries, func(e syntax.NamedLabelMatcher) bool {
-			return e.Name == levelLabelAlias || e.Matcher != nil && e.Matcher.Name == levelLabelAlias
+			return e.Name == name || e.Matcher != nil && e.Matcher.Name == name
 		})
 	}
 	return slices.ContainsFunc(pipe.MultiStages, func(stage syntax.StageExpr) bool {
@@ -343,7 +343,7 @@ func stagesNameLevel(sel syntax.LogSelectorExpr) bool {
 			return named(st.Matchers())
 		case *syntax.LabelFmtExpr:
 			return slices.ContainsFunc(st.Formats, func(f syntax.LabelFmt) bool {
-				return f.Name == levelLabelAlias || f.Rename && f.Value == levelLabelAlias
+				return f.Name == name || f.Rename && f.Value == name
 			})
 		}
 		return false
