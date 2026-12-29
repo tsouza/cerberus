@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/model/value"
+
 	"github.com/tsouza/cerberus/internal/api/prom"
 	"github.com/tsouza/cerberus/internal/chclienttest"
 	"github.com/tsouza/cerberus/internal/schema"
@@ -267,6 +269,54 @@ func TestHistogramFractionUnpinnedSelector_CompactForm_ChDB(t *testing.T) {
 	}
 }
 
+// TestHistogramFractionPerSampleRange_ExactReference_ChDB holds a range
+// histogram_fraction computed over the samples to the reference engine: a
+// series ends at its stale marker, and two histograms of one label set and
+// different names are refused.
+func TestHistogramFractionPerSampleRange_ExactReference_ChDB(t *testing.T) {
+	const (
+		labelsetCollision = "vector cannot contain metrics with the same labelset"
+		staleFlags        = 1
+	)
+	sample := func(name, series string) trimHistogram {
+		return trimHistogram{name: name, series: series, h: trimHistograms[0].h}
+	}
+	histograms := []trimHistogram{sample("ends_exp_hist", "a"), sample("ends_exp_hist", "b"), sample("other_exp_hist", "b")}
+	series := nativeHistogramSeries(histograms)
+	// The marker lands at the range's last step.
+	marker := histValuedEvalTime.Add(trimRangeStep)
+	for i, s := range series {
+		if s.Labels["__name__"] == "ends_exp_hist" && s.Labels["series"] == "a" {
+			series[i].Points = append(s.Points, oracle.Point{
+				TMillis: marker.UnixMilli(), Histogram: &oracle.Histogram{Sum: math.Float64frombits(value.StaleNaN)},
+			})
+		}
+	}
+	client := chclienttest.NewChDB(t)
+	client.Seed(t, nativeHistogramSeed(histograms)+
+		fmt.Sprintf("INSERT INTO otel_metrics_exponential_histogram (MetricName,Attributes,TimeUnix,Flags) VALUES ('ends_exp_hist', map('series','a'), toDateTime64('%s',9), %d);\n",
+			marker.Format(time.DateTime), staleFlags))
+	s := schema.DefaultOTelMetrics()
+	s.FlagsColumnProbed = true
+	mux := http.NewServeMux()
+	prom.New(client, s, nil).Mount(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	t.Run("stale", func(t *testing.T) {
+		assertNativeFloatExactOver(t, srv, series, `histogram_fraction(-1, 1.5, ends_exp_hist)`, trimRangeStep)
+	})
+	t.Run("collision", func(t *testing.T) {
+		const query = `histogram_fraction(-1, 1.5, {__name__=~"ends_exp_hist|other_exp_hist"})`
+		if _, err := oracle.Evaluate(t, series, trimOracleQuery(query, trimRangeStep)); err == nil || !strings.Contains(err.Error(), labelsetCollision) {
+			t.Fatalf("reference error = %v, want %q", err, labelsetCollision)
+		}
+		if status, body := trimGet(t, srv, query, trimRangeStep); status != http.StatusUnprocessableEntity || !strings.Contains(body, labelsetCollision) {
+			t.Errorf("status=%d body=%s, want 422 naming %q", status, body, labelsetCollision)
+		}
+	})
+}
+
 // TestHistogramFractionUnpinnedSelector_ExactReference_ChDB holds
 // histogram_fraction over a selector that pins no one name to the reference
 // engine: it answers the native histograms and the classic ones the selector
@@ -283,6 +333,25 @@ func TestHistogramFractionUnpinnedSelector_ExactReference_ChDB(t *testing.T) {
 		answered[fmt.Sprintf(`histogram_fraction(-1, 1.7, %s @ end())`, selector)] = trimRangeStep
 		answered[fmt.Sprintf(`histogram_fraction(-1, scalar(trim_point), %s)`, selector)] = trimRangeStep
 	}
+	// A bucket series always has a bound, so an "le" that admits none leaves
+	// the classic histograms out, and one that admits some rungs but not +Inf
+	// makes them NaN.
+	for selector, step := range map[string]time.Duration{
+		`{__name__=~"trim_exp_hist|classic_bucket", le=""}`:    0,
+		`{__name__=~"trim_exp_hist|classic_bucket", le!~".+"}`: trimRangeStep,
+		`{__name__=~"trim_exp_hist|classic_bucket", le=~"9|"}`: trimRangeStep,
+		`{__name__=~"trim_exp_hist|classic_bucket", le=~"2|"}`: 0,
+		`{__name__=~"trim_exp_hist|classic_bucket", le!="1"}`:  trimRangeStep,
+		`classic_bucket{le="2"}`:                               trimRangeStep,
+		// Left out, "clash" cannot collide with a native histogram.
+		`{__name__=~"trim_exp_hist|clash_bucket", le=""}`: 0,
+	} {
+		answered[fmt.Sprintf(`histogram_fraction(0, 1.6, %s)`, selector)] = step
+	}
+	answered[`histogram_fraction(8, 1, {__name__=~"trim_exp_hist|classic_bucket", le=""})`] = trimRangeStep
+	answered[`histogram_fraction(0, 1.6, classic_bucket{le="9"}) or vector(-1)`] = 0
+	answered[`histogram_quantile(0.5, classic_bucket{le="9"}) or vector(-1)`] = 0
+	answered[`histogram_quantile(0.5, classic_bucket{le="2"})`] = 0
 	// The enclosing subquery picks each step's newest sample itself.
 	answered[`max_over_time(histogram_fraction(-1, 1.5, {__name__=~"trim_exp_.*"})[2s:1s])`] = 0
 	for query, step := range answered {
