@@ -222,6 +222,7 @@ func canonicalIdentityExpr(identity chplan.Expr) chplan.Expr {
 // inner node; the conversion-error keep-with-mark half doesn't affect
 // row presence, so the labels/marks outputs are deliberately unused.
 func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
+	e = withoutIdleUnpack(e, lc)
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
@@ -584,37 +585,18 @@ func andFilter(inner chplan.Node, extra chplan.Expr) chplan.Node {
 // #310 and the e2e-failures it surfaced.
 const rangeAggSynthValueColumn = "Value"
 
-// bottomsOutAtMatrixRangeWindow reports whether plan's root (walking past
-// value-rewrite Projects / Filters / Aggregates that preserve the inner
-// matrix shape) bottoms out at a matrix-shape RangeWindow — one emitting
-// N rows per series across [Start, End] spaced by Step, exposing
-// `anchor_ts` as a per-row column. Used by both [Lang.ProjectSamples]
-// (to forward `anchor_ts` into the canonical TimeUnix slot) and
-// [lowerVectorAggregation] (to include the per-anchor column in the
-// GROUP BY so per-step rows don't collapse). The Aggregate case lets
-// nested aggregations (`max(avg by (level) (matrix))`) recognise the
-// matrix shape — the inner Aggregate carries its own per-anchor bucket
-// (re-aliased to TimeUnix by the wrap Project), and the outer
-// aggregation must re-bucket on it.
+// bottomsOutAtMatrixRangeWindow reports whether plan is a matrix-shape
+// RangeWindow, one emitting N rows per series across [Start, End] spaced by
+// Step, under the value-rewrite Projects and the Filters that keep its rows and
+// its `anchor_ts` column. [logSampleColumns] and [Lang.ProjectSamples] ask it of
+// a plan that declares no Sample shape: an aggregation, a join, a topk or a
+// label_replace over such a window declares one, and has its step in
+// `TimeUnix`.
 //
-// It is NOT the PromQL head's bottomsOutAtMatrixRangeWindow, which it used to claim
-// to mirror while answering a different question with a different arm
-// set. The two differ deliberately, in both directions:
-//
-//   - PromQL crosses an Aggregate only when it keys on an alias of
-//     `anchor_ts` (chplan.AggregatePreservesMatrixGrid), because its
-//     caller goes on to READ `anchor_ts` off the output scope and a
-//     grid-folding `sum by (…)` never exposes it. This one crosses any
-//     Aggregate, because its callers ask only whether a per-anchor bucket
-//     exists SOMEWHERE below and then resolve its name separately
-//     ([matrixBucketExpr]) — LogQL's nested shape re-aliases the bucket
-//     to `TimeUnix`, which is exactly the alias PromQL's guard rejects.
-//   - PromQL also answers true for a RangeWindowGridNative. Nothing here can
-//     see one: the native timeSeries*ToGrid nodes are built only by
-//     internal/promql, so an arm for them would be unreachable.
-//
-// Naming the two the same invited the copy that #2031 records: a reader
-// who assumes one question fixes one copy and leaves the other.
+// The PromQL head has a helper of the same name with other arms: there the
+// anchor also passes an Aggregate that keys on it
+// (chplan.AggregatePreservesMatrixGrid), and a RangeWindowGridNative, which only
+// internal/promql builds, is a matrix too.
 func bottomsOutAtMatrixRangeWindow(plan chplan.Node) bool {
 	switch v := plan.(type) {
 	case *chplan.RangeWindow:
@@ -623,40 +605,23 @@ func bottomsOutAtMatrixRangeWindow(plan chplan.Node) bool {
 		return bottomsOutAtMatrixRangeWindow(v.Input)
 	case *chplan.Filter:
 		return bottomsOutAtMatrixRangeWindow(v.Input)
-	case *chplan.Aggregate:
-		return bottomsOutAtMatrixRangeWindow(v.Input)
 	}
 	return false
 }
 
 // matrixBucketExpr returns the per-anchor bucket timestamp visible to
-// the outer SELECT for a matrix-shape plan, on the request's step grid.
-// The LogQL matrix pipeline exposes the anchor under two distinct names
-// depending on how deeply nested the aggregation chain is:
+// the outer SELECT for a plan [bottomsOutAtMatrixRangeWindow] accepts, on
+// the request's step grid.
 //
-//   - Direct matrix RangeWindow (or one wrapped in a value-shape Project
-//     / Filter) → `anchor_ts`: the RangeWindow emits one row per
-//     (series, anchor) carrying `anchor_ts` as a plain column. The
-//     emitter keeps that anchor offset-SHIFTED — an `offset o` window
-//     evaluated for step t ends at t − o — while Loki reports the sample
-//     at t. The emitter also projects the anchor re-anchored onto the
-//     request grid, `anchor_ts + o`, under the window's TimestampColumn,
-//     so an offset window's bucket reads that column rather than
-//     computing the sum a second time.
-//
-//   - Vector-aggregation matrix wrap → `TimeUnix`: the inner Aggregate
-//     groups by the re-anchored bucket `AS bucket_ts`, then
-//     [wrapVectorAggregateForSample] re-aliases `bucket_ts` to `TimeUnix`
-//     so the canonical Sample shape surfaces. Outer aggregations consume
-//     that Project as input, so their bucket reference is `TimeUnix`, not
-//     `anchor_ts` (which is no longer in scope past the inner Aggregate's
-//     projection), and it already sits on the request grid.
-//
-// Callers are expected to gate on [bottomsOutAtMatrixRangeWindow] first.
+// The RangeWindow emits one row per (series, anchor) carrying `anchor_ts` as a
+// plain column. The emitter keeps that anchor offset-SHIFTED — an `offset o`
+// window evaluated for step t ends at t − o — while Loki reports the sample
+// at t. The emitter also projects the anchor re-anchored onto the
+// request grid, `anchor_ts + o`, under the window's TimestampColumn,
+// so an offset window's bucket reads that column rather than
+// computing the sum a second time.
 func matrixBucketExpr(plan chplan.Node) chplan.Expr {
 	switch v := plan.(type) {
-	case *chplan.Aggregate:
-		return &chplan.ColumnRef{Name: sampleTimeUnixCol}
 	case *chplan.Project:
 		return matrixBucketExpr(v.Input)
 	case *chplan.Filter:
