@@ -90,6 +90,49 @@ func keepsSeries(op string) bool {
 
 func excludesLabels(g *syntax.Grouping) bool { return g != nil && g.Without }
 
+// keepsEmptyLabels reports whether a series of e, a range aggregation in lc, can
+// have a label with an empty value, which tells it from the series without that
+// label. The identity of series that are merged or grouped has no such label.
+func keepsEmptyLabels(e *syntax.RangeAggregationExpr, lc lowerCtx) bool {
+	return !lc.mergesSeries() && (e.Grouping == nil || e.Grouping.Without) && writesEmptyLabels(e.Left.Left)
+}
+
+// writesEmptyLabels reports whether a stage of sel can write a label with an empty
+// value. The reference keeps such a label (pkg/logql/log/labels.go::LabelsBuilder.Set):
+// of its stages that write labels, only a `| logfmt` without `--keep-empty` skips
+// an empty value.
+func writesEmptyLabels(sel syntax.LogSelectorExpr) bool {
+	pipe, ok := sel.(*syntax.PipelineExpr)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(pipe.MultiStages, func(stage syntax.StageExpr) bool {
+		switch st := stage.(type) {
+		case *syntax.LogfmtParserExpr:
+			return st.KeepEmpty
+		case *syntax.LineParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr, *syntax.LabelFmtExpr:
+			return true
+		}
+		return false
+	})
+}
+
+// answersEmptyLabels reports whether a series that e answers can have a label with
+// an empty value.
+func answersEmptyLabels(e syntax.SampleExpr) bool {
+	switch e := e.(type) {
+	case *syntax.RangeAggregationExpr:
+		return (e.Grouping == nil || e.Grouping.Without) && writesEmptyLabels(e.Left.Left)
+	case *syntax.VectorAggregationExpr:
+		return (keepsSeries(e.Operation) || excludesLabels(e.Grouping)) && answersEmptyLabels(e.Left)
+	case *syntax.LabelReplaceExpr:
+		return answersEmptyLabels(e.Left)
+	case *syntax.BinOpExpr:
+		return answersEmptyLabels(e.SampleExpr) || answersEmptyLabels(e.RHS)
+	}
+	return false
+}
+
 // seriesHashKey is the entry of a [hashedIdentity] that holds the hash. No
 // label has an empty name.
 const seriesHashKey = ""
@@ -585,7 +628,7 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 		if newLevel != nil && slices.Contains(r.lc.OuterByLabels, DetectedLevelLabel) {
 			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
 		}
-		return hashedIdentity(labelSetOf(r.base, newLevel, added), grouped)
+		return hashedIdentity(r.row.labelSetOf(r.base, newLevel, added), grouped)
 	case r.streamLevel:
 		under := fnCall(chplan.FnMap, levelAndColumns(newLevel, r.beside)...)
 		if len(r.beside) > 0 {
@@ -597,7 +640,7 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 	case r.raw:
 		return withDetectedLevelAndColumns(r.base, newLevel, added)
 	}
-	return labelSetOf(r.base, newLevel, added)
+	return r.row.labelSetOf(r.base, newLevel, added)
 }
 
 // inStreamMap reports whether every record the selector selects has a value for
