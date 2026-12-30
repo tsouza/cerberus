@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -531,26 +532,79 @@ func TestLogQueryAnswersStreamsWithMatchedLabel(t *testing.T) {
 			` | drop detected_level, TraceId | logfmt`,
 		} {
 			q := sel.selector + stages
-			t.Run(q, func(t *testing.T) {
-				want, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: q, Start: at, End: at.Add(time.Minute)})
-				if err != nil {
-					t.Fatalf("reference engine: %v", err)
-				}
-				if len(want) == 0 {
-					t.Fatal("the reference answers no line")
-				}
-				var wanted []string
-				for _, s := range want {
-					for _, e := range s.Entries {
-						wanted = append(wanted, fmt.Sprint(s.Labels, e.Line))
-					}
-				}
-				slices.Sort(wanted)
-				if got := answeredLines(t, db, q); !slices.Equal(got, wanted) {
-					t.Errorf("answers\n got  %q\n want %q", got, wanted)
-				}
-			})
+			t.Run(q, func(t *testing.T) { requireReferenceStreams(t, db, streams, q) })
 		}
+	}
+}
+
+// TestLogQueryAnswersStreamsWithMatchedNumber requires the streams the reference
+// answers of a log query whose selector matches a label in a column of numbers,
+// where 0 stands for none. ClickHouse refuses to compare such a column with a text.
+func TestLogQueryAnswersStreamsWithMatchedNumber(t *testing.T) {
+	db := logsTable(t, []string{logRow(seriesKeyStart, nil, "", "unselected", nil, nil)})
+	if _, err := db.Exec("ALTER TABLE otel_logs ADD COLUMN TraceFlags UInt8"); err != nil {
+		t.Fatalf("add the column: %v", err)
+	}
+	records := []struct {
+		severity, flags int
+		line            string
+		stored          map[string]string
+	}{
+		{9, 1, "SeverityNumber=5 a=1", nil},
+		{17, 0, "b", nil},
+		{17, 1, "c", map[string]string{"SeverityNumber": "17", "TraceFlags": "1"}},
+		{0, 0, "d", map[string]string{"SeverityNumber": "9", "TraceFlags": "1"}},
+		{5, 0, "e", nil},
+	}
+	for _, r := range records {
+		if _, err := db.Exec(fmt.Sprintf("INSERT INTO otel_logs (Timestamp, SeverityText, SeverityNumber, TraceFlags, Body, ResourceAttributes) VALUES ('%s', 'INFO', %d, %d, '%s', %s)",
+			seriesKeyStart.Format(time.DateTime), r.severity, r.flags, r.line, mapLiteral(r.stored))); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	for _, sel := range []struct {
+		selector, label string
+		column          func(severity, flags int) int
+	}{
+		{`{SeverityNumber=~"9|17"}`, "SeverityNumber", func(severity, _ int) int { return severity }},
+		{`{SeverityNumber!=""}`, "SeverityNumber", func(severity, _ int) int { return severity }},
+		{`{TraceFlags!=""}`, "TraceFlags", func(_, flags int) int { return flags }},
+	} {
+		var streams []oracle.Stream
+		for _, r := range records {
+			lbls := map[string]string{DetectedLevelLabel: "info"}
+			maps.Copy(lbls, r.stored)
+			if value := sel.column(r.severity, r.flags); value != 0 {
+				lbls[sel.label] = strconv.Itoa(value)
+			}
+			streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: seriesKeyStart.UnixNano(), Line: r.line}}})
+		}
+		for _, stages := range []string{``, ` | logfmt`, ` | SeverityNumber="17"`, ` | drop SeverityNumber`, ` | keep TraceFlags`, ` | label_format x=SeverityNumber`} {
+			requireReferenceStreams(t, db, streams, sel.selector+stages)
+		}
+	}
+}
+
+// requireReferenceStreams requires of ClickHouse the lines, each with the labels
+// of its stream, that the reference answers the log query q with over streams.
+func requireReferenceStreams(t *testing.T, db *sql.DB, streams []oracle.Stream, q string) {
+	t.Helper()
+	want, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: q, Start: seriesKeyStart, End: seriesKeyStart.Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("%s: reference engine: %v", q, err)
+	}
+	if len(want) == 0 {
+		t.Fatalf("%s: the reference answers no line", q)
+	}
+	var wanted []string
+	for _, s := range want {
+		for _, e := range s.Entries {
+			wanted = append(wanted, fmt.Sprint(s.Labels, e.Line))
+		}
+	}
+	slices.Sort(wanted)
+	if got := answeredLines(t, db, q); !slices.Equal(got, wanted) {
+		t.Errorf("%s answers\n got  %q\n want %q", q, got, wanted)
 	}
 }
 
