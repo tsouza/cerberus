@@ -296,6 +296,8 @@ const (
 	// JSONExtractString(json, path...) — a JSON string field, unescaped; returns
 	// '' if the path is absent or not a string.
 	FnJSONExtractString Fn = "JSONExtractString"
+	// FnJSONHas reports whether a JSON document has a value at a path.
+	FnJSONHas Fn = "JSONHas"
 
 	// leftPad(s, len[, pad]) — s left-padded to len characters with pad (default
 	// space); truncated, not padded, if already longer.
