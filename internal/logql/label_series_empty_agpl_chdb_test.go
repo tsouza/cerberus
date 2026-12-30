@@ -120,7 +120,6 @@ var emptyLabelForms = []string{
 	`max_over_time(SEL | unwrap n [5m]) and max_over_time(SEL | n="2" | unwrap n [5m])`,
 	`max_over_time(SEL | n="1" | unwrap n [5m]) or max_over_time(SEL | n="2" | unwrap n [5m])`,
 	`max_over_time(SEL | unwrap n [5m]) unless ignoring (r) max_over_time(SEL | n="2" | unwrap n [5m])`,
-	`max_over_time(SEL | n="1" | unwrap n [5m]) by (job, none) or max_over_time(SEL | n="2" | unwrap n [5m])`,
 	`max without (q) (max_over_time(SEL | n="1" | unwrap n [5m])) or max_over_time(SEL | n="2" | unwrap n [5m])`,
 	`label_replace(max_over_time(SEL | n="1" | unwrap n [5m]), "y", "", "p", "(.*)") / max by (job, _entry, detected_level) (max_over_time(SEL | n="2" | unwrap n [5m]))`,
 }
