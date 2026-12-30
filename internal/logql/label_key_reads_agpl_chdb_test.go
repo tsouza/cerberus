@@ -40,7 +40,7 @@ var keyReadRows = []keyReadRow{
 }
 
 // TestLabelFilterAfterStageMatchesReference runs each query of
-// [labelKeyReadQueries] over [keyReadRows] and requires the lines ClickHouse
+// [labelKeyReadQueries] and [nestedStageQueries] over [keyReadRows] and requires the lines ClickHouse
 // returns to be those the reference engine's own pipeline keeps.
 func TestLabelFilterAfterStageMatchesReference(t *testing.T) {
 	db, err := sql.Open("chdb", "")
@@ -59,7 +59,7 @@ func TestLabelFilterAfterStageMatchesReference(t *testing.T) {
 	}
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	kept := map[bool]int{}
-	for _, q := range labelKeyReadQueries {
+	for _, q := range slices.Concat(labelKeyReadQueries, nestedStageQueries) {
 		t.Run(q, func(t *testing.T) {
 			expr, err := syntax.ParseExpr(q)
 			if err != nil {

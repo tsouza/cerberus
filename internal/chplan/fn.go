@@ -465,6 +465,10 @@ const (
 	// partitions, parts and granules to read, so rows cond rejects stay.
 	FnIndexHint Fn = "indexHint"
 
+	// identity(x) — x. ClickHouse chooses the partitions, parts and granules
+	// to read without looking inside it.
+	FnIdentity Fn = "identity"
+
 	// isInfinite(x) — true if the Float64 x is +Inf or -Inf.
 	FnIsInfinite Fn = "isInfinite"
 
