@@ -184,14 +184,14 @@ func trimHistogramRows(lhs, rhs chplan.Node, point chplan.Expr, b *parser.Binary
 		}
 		return trimHistogramProjection(lhs, upper, point, &chplan.ColumnRef{Name: s.MetricNameColumn}, s), nil
 	}
-	histograms, err := trimSampleRows(lhs, mixedDiscriminatorHistogram, append(trimForwarded(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn), trimForwarded(trimHistogramColumns(histogramProjectionSchema(s))...)...), s)
+	histograms, err := trimSampleRows(lhs, mixedDiscriminatorHistogram, append(forwardedColumns(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn), forwardedColumns(trimHistogramColumns(histogramProjectionSchema(s))...)...), s)
 	if err != nil {
 		return nil, err
 	}
 	if liveSampleKind(rhs) == chplan.SampleKindHistogram {
 		return emptyVectorFold(s, ctx)
 	}
-	floats, err := trimSampleRows(rhs, mixedDiscriminatorFloat, trimForwarded(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn, s.ValueColumn), s)
+	floats, err := trimSampleRows(rhs, mixedDiscriminatorFloat, forwardedColumns(s.MetricNameColumn, s.AttributesColumn, s.TimestampColumn, s.ValueColumn), s)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +303,7 @@ func trimMixedPlan(inner chplan.Node, upper bool, point chplan.Expr, s schema.Me
 		{Expr: requireSampleRole(row, chplan.RoleTimestamp), Alias: s.TimestampColumn},
 		{Expr: requireSampleRole(row, chplan.RoleValue), Alias: s.ValueColumn},
 	}
-	carried = append(carried, trimForwarded(trimHistogramColumns(histogramProjectionSchema(s))...)...)
+	carried = append(carried, forwardedColumns(trimHistogramColumns(histogramProjectionSchema(s))...)...)
 	carried = append(carried, chplan.Projection{Expr: discriminator, Alias: mixedDiscriminatorColumn})
 	return trimStages(histograms, carried, upper, point, s), nil
 }
@@ -319,7 +319,7 @@ func trimHistogramProjection(hp chplan.Node, upper bool, point, nameExpr chplan.
 		cols = append(cols, s.MetricNameColumn)
 		nameExpr = &chplan.ColumnRef{Name: s.MetricNameColumn}
 	}
-	carried := trimForwarded(append(cols, trimHistogramColumns(histSchema)...)...)
+	carried := forwardedColumns(append(cols, trimHistogramColumns(histSchema)...)...)
 	return nativeHistogramProjection(
 		trimStages(hp, carried, upper, point, s),
 		nameExpr,
@@ -340,7 +340,7 @@ type trimPoint struct {
 }
 
 // Columns the trim fold computes ahead of the bucket ladders, read back by
-// name: the reference's bound fractions, each ladder's bounds and their
+// name: the reference's bound fraction bits, each ladder's bounds and their
 // log2, and the log2 of the trim point.
 const (
 	trimBoundsTableAlias = "_trim_bound_fractions"
@@ -384,21 +384,30 @@ func trimLog2sExpr(col string) chplan.Expr {
 // trim point and the reference's bound fractions; each ladder's bounds; the
 // log2 of those bounds and of the point, computed as Go's math.Log2 does
 // ([chplan.GoLog2Expr]), so the interpolation reads the reference's own inputs
-// (#4804); the trimmed fields computed under their own aliases next to the
-// untouched carried columns; and the trimmed fields renamed onto the
-// histogram column names ([trimHistogramFields] explains the split).
+// (#4804), with the fields the trim replaces moved to their
+// [untrimmedFieldAlias]; the surviving zero count and bucket ladders; and the
+// recomputed Count and Sum, which read those several times each
+// ([trimHistogramFields]).
 // carried must publish every histogram column the fold reads.
 func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, point chplan.Expr, s schema.Metrics) chplan.Node {
 	h := histogramProjectionSchema(s)
-	forward := func(extra ...string) []chplan.Projection {
-		// The capacity is a hint on a slice only appended to and read, so
-		// no capacity make accepts changes the plan
-		// (histogram_native_trim_mutation_test.go).
-		names := make([]string, 0, len(carried)+len(extra))
-		for _, c := range carried {
-			names = append(names, c.Alias)
+	trimmedCols := []string{
+		h.CountColumn, h.SumColumn, h.ZeroCountColumn, h.PositiveBucketCountsColumn, h.NegativeBucketCountsColumn,
+	}
+	var carriedCols, untouchedCols, untrimmedCols []string
+	var untrim []chplan.Projection
+	for _, c := range carried {
+		carriedCols = append(carriedCols, c.Alias)
+		if !slices.Contains(trimmedCols, c.Alias) {
+			untouchedCols = append(untouchedCols, c.Alias)
 		}
-		return trimForwarded(append(names, extra...)...)
+	}
+	for _, col := range trimmedCols {
+		untrimmedCols = append(untrimmedCols, untrimmedFieldAlias(col))
+		untrim = append(untrim, chplan.Projection{Expr: hvCol(col), Alias: untrimmedFieldAlias(col)})
+	}
+	forward := func(cols []string, extra ...string) []chplan.Projection {
+		return append(forwardedColumns(cols...), forwardedColumns(extra...)...)
 	}
 	base := &chplan.Project{
 		Roles: metricRoles(s),
@@ -410,31 +419,28 @@ func trimStages(input chplan.Node, carried []chplan.Projection, upper bool, poin
 	bounds := &chplan.Project{
 		Roles: metricRoles(s),
 		Input: base,
-		Projections: append(forward(trimPointAlias),
+		Projections: append(forward(carriedCols, trimPointAlias),
 			chplan.Projection{Expr: trimLadderBoundsExpr(h.PositiveBucketCountsColumn, h.PositiveOffsetColumn, h), Alias: trimPosBoundsAlias},
 			chplan.Projection{Expr: trimLadderBoundsExpr(h.NegativeBucketCountsColumn, h.NegativeOffsetColumn, h), Alias: trimNegBoundsAlias}),
 	}
 	logs := &chplan.Project{
 		Roles: metricRoles(s),
 		Input: bounds,
-		Projections: append(forward(trimPointAlias, trimPosBoundsAlias, trimNegBoundsAlias),
+		Projections: append(append(forward(untouchedCols, trimPointAlias, trimPosBoundsAlias, trimNegBoundsAlias), untrim...),
 			chplan.Projection{Expr: trimLog2sExpr(trimPosBoundsAlias), Alias: trimPosLog2Alias},
 			chplan.Projection{Expr: trimLog2sExpr(trimNegBoundsAlias), Alias: trimNegLog2Alias},
 			chplan.Projection{Expr: chplan.GoLog2Expr(hvCall(chplan.FnAbs, hvCol(trimPointAlias))), Alias: trimPointLog2Alias}),
 	}
-	computed, renamed := trimHistogramFields(upper, trimPoint{value: hvCol(trimPointAlias), log2: hvCol(trimPointLog2Alias)}, h)
-	trimmed := map[string]bool{}
-	for _, r := range renamed {
-		trimmed[r.Alias] = true
+	kept, totals := trimHistogramFields(upper, trimPoint{value: hvCol(trimPointAlias), log2: hvCol(trimPointLog2Alias)}, h)
+	keptRow := &chplan.Project{
+		Roles: metricRoles(s),
+		Input: logs,
+		Projections: append(
+			forward(append(slices.Clone(untouchedCols), untrimmedCols...), trimPointAlias, trimPosBoundsAlias, trimNegBoundsAlias),
+			kept...,
+		),
 	}
-	var untouched []chplan.Projection
-	for _, c := range carried {
-		if !trimmed[c.Alias] {
-			untouched = append(untouched, trimForwarded(c.Alias)...)
-		}
-	}
-	computedRow := &chplan.Project{Roles: metricRoles(s), Input: logs, Projections: append(slices.Clone(untouched), computed...)}
-	return &chplan.Project{Roles: metricRoles(s), Input: computedRow, Projections: append(untouched, renamed...)}
+	return &chplan.Project{Roles: metricRoles(s), Input: keptRow, Projections: append(forwardedColumns(untouchedCols...), totals...)}
 }
 
 // trimHistogramColumns lists the nine histogram columns of h.
@@ -445,72 +451,61 @@ func trimHistogramColumns(h schema.Metrics) []string {
 	}
 }
 
-// trimForwarded projects each named column under its own name.
-func trimForwarded(cols ...string) []chplan.Projection {
-	projs := make([]chplan.Projection, 0, len(cols))
-	for _, col := range cols {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: col}, Alias: col})
-	}
-	return projs
-}
-
 // trimHistogramFields renders the five count-bearing fields of a trimmed
 // histogram — Count, Sum, ZeroCount and both bucket ladders — over a row
-// publishing h's histogram columns. The surviving bucket counts are
-// Float64: a bucket containing the trim point keeps a fraction of its
-// count.
+// publishing them under their [untrimmedFieldAlias]. The surviving bucket
+// counts are Float64: a bucket containing the trim point keeps a fraction of
+// its count.
 //
-// The fields come back in two stages: computed, aliased apart from every
-// input column, and renamed, which publishes them under the histogram
-// column names. Every computed field reads several input columns, and
-// ClickHouse resolves a name in a SELECT list to that list's own alias
-// before the input column, so computing them under their final names in
-// one SELECT would let one field read another's trimmed value.
-func trimHistogramFields(upper bool, tp trimPoint, h schema.Metrics) (computed, renamed []chplan.Projection) {
-	point := tp.value
+// The fields come back in two stages. kept holds the surviving zero count and
+// bucket ladders, and totals the recomputed Count and Sum, which read the
+// kept columns, beside those columns forwarded. Every field reads several
+// untrimmed ones, and ClickHouse resolves a name in a SELECT list to that
+// list's own alias before the input column, so the two sets carry different
+// names: one field never reads another's trimmed value in its place.
+func trimHistogramFields(upper bool, tp trimPoint, h schema.Metrics) (kept, totals []chplan.Projection) {
 	pos := trimLadder(h.PositiveBucketCountsColumn, trimPosBoundsAlias, trimPosLog2Alias, true, upper, tp)
 	neg := trimLadder(h.NegativeBucketCountsColumn, trimNegBoundsAlias, trimNegLog2Alias, false, upper, tp)
-	zeroKeep, zeroTerm := trimZeroBucket(upper, point, h)
+	zero := trimZeroBucket(upper, tp.value, h)
+	kept = []chplan.Projection{
+		{Expr: zero.keep, Alias: h.ZeroCountColumn},
+		{Expr: pos.keep, Alias: h.PositiveBucketCountsColumn},
+		{Expr: neg.keep, Alias: h.NegativeBucketCountsColumn},
+	}
 
 	trimmed := hvOr(
-		hvOr(trimLadderChanged(h.PositiveBucketCountsColumn, pos.keep), trimLadderChanged(h.NegativeBucketCountsColumn, neg.keep)),
-		hvBin(chplan.OpNe, zeroKeep, hvFloat(hvCol(h.ZeroCountColumn))),
+		hvOr(trimLadderChanged(h.PositiveBucketCountsColumn), trimLadderChanged(h.NegativeBucketCountsColumn)),
+		hvBin(chplan.OpNe, hvCol(h.ZeroCountColumn), hvFloat(untrimmedCol(h.ZeroCountColumn))),
 	)
 	// Reference accumulates the surviving count and sum bucket by bucket —
 	// positive ladder, negative ladder, then the zero bucket — so the
 	// totals sum one concatenated array in that order.
-	total := func(pos, neg, zero chplan.Expr) chplan.Expr {
-		return hvCall(chplan.FnArraySum, hvCall(chplan.FnArrayConcat, pos, neg, hvCall(chplan.FnArray, zero)))
+	ifTrimmed := func(col string, pos, neg, zero chplan.Expr) chplan.Projection {
+		total := hvCall(chplan.FnArraySum, hvCall(chplan.FnArrayConcat, pos, neg, hvCall(chplan.FnArray, zero)))
+		return chplan.Projection{Expr: hvCall(chplan.FnIf, trimmed, total, hvFloat(untrimmedCol(col))), Alias: col}
 	}
-	ifTrimmed := func(recomputed chplan.Expr, col string) chplan.Expr {
-		return hvCall(chplan.FnIf, trimmed, recomputed, hvFloat(hvCol(col)))
+	totals = []chplan.Projection{
+		ifTrimmed(h.CountColumn, hvCol(h.PositiveBucketCountsColumn), hvCol(h.NegativeBucketCountsColumn), hvCol(h.ZeroCountColumn)),
+		ifTrimmed(h.SumColumn, pos.term, neg.term, zero.term),
 	}
-	fields := []struct {
-		expr chplan.Expr
-		col  string
-	}{
-		{ifTrimmed(total(pos.keep, neg.keep, zeroKeep), h.CountColumn), h.CountColumn},
-		{ifTrimmed(total(pos.term, neg.term, zeroTerm), h.SumColumn), h.SumColumn},
-		{zeroKeep, h.ZeroCountColumn},
-		{pos.keep, h.PositiveBucketCountsColumn},
-		{neg.keep, h.NegativeBucketCountsColumn},
-	}
-	for _, f := range fields {
-		alias := trimmedFieldAliasPrefix + f.col
-		computed = append(computed, chplan.Projection{Expr: f.expr, Alias: alias})
-		renamed = append(renamed, chplan.Projection{Expr: &chplan.ColumnRef{Name: alias}, Alias: f.col})
-	}
-	return computed, renamed
+	return kept, append(totals, forwardedColumns(h.ZeroCountColumn, h.PositiveBucketCountsColumn, h.NegativeBucketCountsColumn)...)
 }
 
-// trimmedFieldAliasPrefix prefixes the alias a trimmed field is computed
-// under before [trimHistogramFields] renames it.
-const trimmedFieldAliasPrefix = "_trim_"
+// untrimmedFieldAliasPrefix prefixes the alias a field the trim replaces
+// keeps its input value under.
+const untrimmedFieldAliasPrefix = "_untrimmed_"
 
-// trimmedLadder is one bucket ladder after the trim: keep holds each
-// bucket's surviving count, term each bucket's contribution to the
-// recomputed Sum.
-type trimmedLadder struct {
+// untrimmedFieldAlias is the alias col's input value is read under.
+func untrimmedFieldAlias(col string) string { return untrimmedFieldAliasPrefix + col }
+
+// untrimmedCol reads col's input value.
+func untrimmedCol(col string) chplan.Expr { return hvCol(untrimmedFieldAlias(col)) }
+
+// trimmedCounts is a bucket ladder, or the zero bucket, after the trim: keep
+// is its surviving count — per bucket for a ladder — and term its
+// contribution to the recomputed Sum, which reads keep back from the
+// field's own column.
+type trimmedCounts struct {
 	keep, term chplan.Expr
 }
 
@@ -527,7 +522,7 @@ const (
 // getBound reports for the same bucket — mirrored onto the negative axis
 // for the negative ladder, and log2Col holds the log2 of each bound. A
 // bucket with no observations contributes nothing, as reference skips it.
-func trimLadder(countsCol, boundsCol, log2Col string, positive, upper bool, tp trimPoint) trimmedLadder {
+func trimLadder(countsCol, boundsCol, log2Col string, positive, upper bool, tp trimPoint) trimmedCounts {
 	point := tp.value
 	at := func(col string, offset int64) chplan.Expr {
 		return hvCall(chplan.FnArrayElement, hvCol(col), hvAdd(hvBare(trimParamIndex), hvInt(offset)))
@@ -563,13 +558,15 @@ func trimLadder(countsCol, boundsCol, log2Col string, positive, upper bool, tp t
 		keep = hvCall(chplan.FnMultiIf, empty, hvLit(0), keepAll, count, contains, hvSub(count, below), hvLit(0))
 		mid = hvCall(chplan.FnMultiIf, keepAll, midpoint(lower, upperBound), contains, midpoint(point, upperBound), hvLit(0))
 	}
-	term := hvCall(chplan.FnIf, empty, hvLit(0), hvMul(mid, keep))
-	perBucket := func(body chplan.Expr) chplan.Expr {
-		return hvCall(chplan.FnArrayMap,
-			&chplan.Lambda{Params: []string{trimParamCount, trimParamIndex}, Body: body},
-			hvCol(countsCol), hvCall(chplan.FnArrayEnumerate, hvCol(countsCol)))
+	term := hvCall(chplan.FnIf, empty, hvLit(0), hvMul(mid, hvBare(trimParamKeep)))
+	perBucket := []string{trimParamCount, trimParamIndex}
+	counts, indexes := untrimmedCol(countsCol), hvCall(chplan.FnArrayEnumerate, untrimmedCol(countsCol))
+	return trimmedCounts{
+		keep: hvCall(chplan.FnArrayMap, &chplan.Lambda{Params: perBucket, Body: keep}, counts, indexes),
+		term: hvCall(chplan.FnArrayMap,
+			&chplan.Lambda{Params: append(slices.Clone(perBucket), trimParamKeep), Body: term},
+			counts, indexes, hvCol(countsCol)),
 	}
-	return trimmedLadder{keep: perBucket(keep), term: perBucket(term)}
 }
 
 // trimFractionBelow is reference's Bucket.FractionBelow with exponential
@@ -586,26 +583,25 @@ func trimFractionBelow(tp trimPoint, logLower, logUpper chplan.Expr) chplan.Expr
 
 // trimLadderChanged reports whether the trim changed any bucket of a
 // ladder: reference recomputes Count and Sum only then.
-func trimLadderChanged(countsCol string, keep chplan.Expr) chplan.Expr {
+func trimLadderChanged(countsCol string) chplan.Expr {
 	return hvCall(chplan.FnArrayExists,
 		&chplan.Lambda{
 			Params: []string{trimParamCount, trimParamKeep},
 			Body:   hvBin(chplan.OpNe, hvFloat(hvBare(trimParamCount)), hvBare(trimParamKeep)),
 		},
-		hvCol(countsCol), keep)
+		untrimmedCol(countsCol), hvCol(countsCol))
 }
 
 // trimZeroBucket renders reference's computeZeroBucketTrim: the zero
 // bucket spans [-ZeroThreshold, ZeroThreshold], narrowed to the
 // non-negative half when only positive buckets hold observations and to
 // the non-positive half when only negative ones do, and is trimmed with
-// linear interpolation. It returns the surviving zero count and its
-// contribution to the recomputed Sum.
-func trimZeroBucket(upper bool, point chplan.Expr, h schema.Metrics) (keep, term chplan.Expr) {
+// linear interpolation.
+func trimZeroBucket(upper bool, point chplan.Expr, h schema.Metrics) trimmedCounts {
 	hasObservations := func(col string) chplan.Expr {
 		return hvCall(chplan.FnArrayExists,
 			&chplan.Lambda{Params: []string{trimParamCount}, Body: hvBin(chplan.OpNe, hvBare(trimParamCount), hvInt(0))},
-			hvCol(col))
+			untrimmedCol(col))
 	}
 	hasPos, hasNeg := hasObservations(h.PositiveBucketCountsColumn), hasObservations(h.NegativeBucketCountsColumn)
 	not := func(e chplan.Expr) chplan.Expr { return hvCall(chplan.FnNot, e) }
@@ -614,14 +610,14 @@ func trimZeroBucket(upper bool, point chplan.Expr, h schema.Metrics) (keep, term
 	lower := hvCall(chplan.FnIf, and(hasPos, not(hasNeg)), hvLit(0), hvSub(hvLit(0), threshold))
 	upperBound := hvCall(chplan.FnIf, and(hasNeg, not(hasPos)), hvLit(0), threshold)
 
-	count := hvFloat(hvCol(h.ZeroCountColumn))
-	empty := hvBin(chplan.OpEq, hvCol(h.ZeroCountColumn), hvInt(0))
+	count := hvFloat(untrimmedCol(h.ZeroCountColumn))
+	empty := hvBin(chplan.OpEq, untrimmedCol(h.ZeroCountColumn), hvInt(0))
 	atOrBelowLower := hvBin(chplan.OpLe, point, lower)
 	atOrAboveUpper := hvBin(chplan.OpGe, point, upperBound)
 	whole := hvDiv(hvAdd(lower, upperBound), hvLit(pairMeanDivisor))
 	width := hvSub(upperBound, lower)
 
-	var mid chplan.Expr
+	var keep, mid chplan.Expr
 	if upper {
 		keep = hvCall(chplan.FnMultiIf, empty, hvLit(0), atOrBelowLower, hvLit(0), atOrAboveUpper, count,
 			hvMul(count, hvDiv(hvSub(point, lower), width)))
@@ -631,5 +627,8 @@ func trimZeroBucket(upper bool, point chplan.Expr, h schema.Metrics) (keep, term
 			hvMul(count, hvDiv(hvSub(upperBound, point), width)))
 		mid = hvCall(chplan.FnMultiIf, atOrBelowLower, whole, atOrAboveUpper, hvLit(0), hvDiv(hvAdd(point, upperBound), hvLit(pairMeanDivisor)))
 	}
-	return keep, hvCall(chplan.FnIf, empty, hvLit(0), hvMul(mid, keep))
+	return trimmedCounts{
+		keep: keep,
+		term: hvCall(chplan.FnIf, empty, hvLit(0), hvMul(mid, hvCol(h.ZeroCountColumn))),
+	}
 }

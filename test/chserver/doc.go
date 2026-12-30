@@ -12,7 +12,9 @@
 // threshold is stamped, and the classic-histogram quantile's answers and
 // refusals against the 1 GiB query memory cap: its per-series window ceiling
 // and the cap's own refusal of a window stage or bucket merge too large for
-// it. Every test boots pinned clickhouse/clickhouse-server builds — the
+// it, and the native kernels' detection and self-check, on a server without the
+// module, with another one and with this build's, and the answers they give
+// against the generated SQL's. Every test boots pinned clickhouse/clickhouse-server builds — the
 // boot floor (24.8, below the minimum supported version, which cerberus
 // still starts against), the minimum supported line, builds a known upstream
 // defect affects, and builds
@@ -21,8 +23,9 @@
 // checks the observed server behaviour against the version policy
 // internal/chopt records for that build.
 //
-// One test measures cerberus's own statement cost rather than a server
-// mechanism: the Loki compatibility lane's unwrap query, sent as many at once
+// Two tests measure cerberus's own statement cost rather than a server
+// mechanism. A LogQL label filter behind several pipeline stages must plan in
+// time linear in the stages. The Loki compatibility lane's unwrap query, sent as many at once
 // as the lane's driver sends, must answer within the driver's request timeout
 // on a server bounded to a fraction of one CPU.
 //

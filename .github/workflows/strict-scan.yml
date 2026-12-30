@@ -148,7 +148,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87  # v2.91.8
         with:
           tool: just@1.46.0
       - uses: ./.github/actions/registry-login
@@ -607,7 +607,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87  # v2.91.8
         with:
           tool: just@1.46.0
       - uses: ./.github/actions/registry-login
@@ -651,7 +651,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87  # v2.91.8
         with:
           tool: just@1.46.0
       - uses: ./.github/actions/registry-login
@@ -675,19 +675,16 @@ jobs:
   #
   # The cancellation builds run one after another inside their test, and
   # dominate the package's run time, so each build is its own parallel shard.
-  # Each test family the planner's FAMILY_SHARDS names (the classic-histogram
-  # merge and range tests, the classic-histogram window-stage tests, the
-  # DISTINCT spill harm probe, the stamped DISTINCT spill probe) is a shard of
-  # its own too,
-  # and a `rest` shard runs every other test as the complement of those
-  # selections. The shard plan is derived from test/chserver's own build
-  # table and test names by
+  # Every other test is packed into `tests-<n>` shards by its planned seconds,
+  # as few as keep each under the planner's bound, so tests added to the package
+  # add a shard instead of filling one. The plan is derived from test/chserver's
+  # own build table and test names by
   # .github/scripts/ch-server-safety-shards.mjs, so a new test or build is
   # never left unselected. `ch-server-safety` is the one status context; it
   # aggregates the shards.
   ch-server-safety-setup:
     name: ch-server-safety-setup
-    # Runs a Node unit suite and the planner over two source files: the
+    # Runs a Node unit suite and the planner over test/chserver's sources: the
     # smallest runner. 12m holds two capped checkout attempts
     # (test/regression/git_fetch_stall_test.go).
     runs-on: ubicloud-standard-2
@@ -730,7 +727,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ch-server-safety-setup.outputs.matrix) }}
     # The job holds three budgets end to end: up to 10 minutes of setup (the
-    # checkout, the disk reclaim, Go, just and the registry login took 3-7
+    # checkout, Go, just and the registry login took 3-7
     # minutes in the runs measured), the image pull step's own 20, and the
     # test step's own 25. A slow registry spends the pull step's budget, never
     # the tests'.
@@ -743,17 +740,9 @@ jobs:
           exit 1
       - uses: actions/checkout@v7
 
-      # `rest` boots every pinned image: fourteen ClickHouse images plus their
-      # running containers outgrow the runner's ~14 GB of free root fs.
-      # Reclaim the unused pre-baked toolchains first; Docker's own images are
-      # kept. A cancellation shard boots one image and a family shard only the
-      # images its own tests name, so neither needs the reclaim.
-      - if: matrix.kind == 'rest'
-        uses: ./.github/actions/free-disk-space
-
       - uses: ./.github/actions/setup-go
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87  # v2.91.8
         with:
           tool: just@1.46.0
       - uses: ./.github/actions/registry-login
@@ -770,7 +759,7 @@ jobs:
         run: just ch-server-safety-pull ${{ matrix.id }}
 
       # One cancellation build's probes are bounded by their 20-minute test
-      # context; `rest` runs thirteen condition-cache servers three at a time.
+      # context; the condition-cache tests run their servers three at a time.
       # `go test -timeout 20m` stops a hanging test first and dumps every
       # goroutine; the step's 25 minutes leave room for the build and for
       # that dump to reach the log.

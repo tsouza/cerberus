@@ -25,6 +25,24 @@ func emittedSQL(t *testing.T, e chplan.Expr) string {
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
+	return withArguments(t, text, args)
+}
+
+// emittedStatement is the ClickHouse statement plan emits, with each
+// argument written in place of its placeholder.
+func emittedStatement(t *testing.T, plan chplan.Node) string {
+	t.Helper()
+	text, args, err := chsql.Emit(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	return withArguments(t, text, args)
+}
+
+// withArguments is text with each of args written in place of its
+// placeholder.
+func withArguments(t *testing.T, text string, args []any) string {
+	t.Helper()
 	var out strings.Builder
 	for _, arg := range args {
 		before, after, ok := strings.Cut(text, "?")

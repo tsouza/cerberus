@@ -111,7 +111,7 @@ func ProbeFleet(ctx context.Context, cfg Config, cluster string, order CanaryOrd
 		hostCfg := cfg
 		hostCfg.Addrs = nil
 		hostCfg.Addr = host
-		c, err := New(hostCfg)
+		c, err := newProbeClient(hostCfg)
 		if err != nil {
 			pass.Complete = false
 			continue
@@ -150,6 +150,17 @@ func ProbeFleet(ctx context.Context, cfg Config, cluster string, order CanaryOrd
 	return pass
 }
 
+// newProbeClient opens the client one address is probed with. Over the native
+// protocol its statements share one held connection, which ties a verdict to
+// the server the identity read before it named (probeCanaries). Over HTTP every
+// statement is its own request, so there is no connection to hold.
+func newProbeClient(cfg Config) (*Client, error) {
+	if cfg.Protocol == clickhouse.HTTP {
+		return New(cfg)
+	}
+	return newHeldClient(cfg)
+}
+
 // probeCanaries runs every canary over c and returns the servers they ran on,
 // each carrying the verdicts attributed to it, and the verdicts it could tie
 // to no server. first is the server c's connection reached last. Before each
@@ -161,12 +172,13 @@ func ProbeFleet(ctx context.Context, cfg Config, cluster string, order CanaryOrd
 // refusal, a failed read, or an answer that names no server — names no
 // server itself:
 //
-//   - Over the native protocol, c's statements share one connection until an
-//     error closes it, so such a verdict is attributed to the server the
-//     connection's last identity read named. The driver closes a connection
-//     on any error, so after a canary that did not answer available, the next
-//     statement dials anew, and behind a load balancer it can reach a
-//     different server: the identity is read again before the next canary.
+//   - Over the native protocol, c's statements share one held connection until
+//     a statement fails (heldConn), so such a verdict is attributed to the
+//     server the connection's last identity read named. A failed statement
+//     closes the connection, so after a canary that did not answer available,
+//     the next statement can dial anew, and behind a load balancer it can
+//     reach a different server: the identity is read again before the next
+//     canary.
 //     read is false when that read failed, leaving the remaining canaries
 //     unrun.
 //   - Over HTTP, every statement is its own request, and a balancer that

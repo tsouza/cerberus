@@ -31,6 +31,11 @@ type planShapeFacts struct {
 	// shape id), which renders the tree rather than reading a fact.
 	plan chplan.Node
 
+	// planLanguage is the query language the plan was lowered from (Lang.Name),
+	// set by the dispatch seam: the plan itself does not record it. See
+	// applyHistogramAdaptiveAggregatorOff.
+	planLanguage string
+
 	// hasJoin is chplan.HasJoin's answer: any node chplan.IsJoinNode
 	// classifies as join-bearing.
 	hasJoin bool
@@ -97,6 +102,9 @@ type planShapeFacts struct {
 	// decides whether a ClickHouse memory-limit abort of the statement is
 	// reported as the quantile's (wrapClassicHistogramMemoryLimit).
 	classicHistogramQuantile bool
+	// nativeKernel: a classic-histogram quantile answered by a native kernel
+	// (chplan.HistogramQuantile.NativeKernel) — see applyNativeKernelBounds.
+	nativeKernel bool
 
 	// lazyLimits counts Limit(OrderBy(...)) nodes with a positive Count;
 	// lazyLimit is the Count of the last one seen. EligibleForLazyMaterialization
@@ -270,6 +278,7 @@ func (f *planShapeFacts) recordNode(n chplan.Node, spine bool) {
 		// HistogramQuantiles' Children() skip the HistogramQuantile it
 		// wraps, so the plural node is matched itself.
 		f.classicHistogramQuantile = true
+		f.nativeKernel = f.nativeKernel || chplan.CallsNativeKernel(n)
 	case *chplan.RangeBucketFanout:
 		f.windowedFanout = true
 	case *chplan.RangeWindow:

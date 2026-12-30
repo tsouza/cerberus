@@ -12,6 +12,7 @@ import (
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 const (
@@ -83,7 +84,7 @@ func TestClassicBucketLayoutTwoLevel_RealLowerings(t *testing.T) {
 					mode = "range"
 				}
 				t.Run(server.String()+"/"+tc.name+"/"+mode, func(t *testing.T) {
-					got := engine.SharedQuerySettingsForTest(rules, lowerWithStaleMarkers(t, lowerers, tc.query, rangeQuery))[settingTwoLevelThresholdBytes]
+					got := engine.SharedQuerySettingsForTest(rules, lowerWithStaleMarkers(t, lowerers, tc.query, rangeQuery), telemetry.QLPromQL)[settingTwoLevelThresholdBytes]
 					if tc.stamped && got != classicLayoutTwoLevelBytes {
 						t.Errorf("%s = %v; want %v", settingTwoLevelThresholdBytes, got, classicLayoutTwoLevelBytes)
 					}
@@ -108,7 +109,7 @@ func TestClassicBucketLayoutTwoLevel_OutsideTheAutoRangeStampsNothing(t *testing
 			t.Fatalf("auto selection on %s turns ClassicBucketLayoutTwoLevel on", server)
 		}
 		q := `sum by (le) (http_server_request_duration_bucket)`
-		if got := engine.SharedQuerySettingsForTest(rules, lowerWithStaleMarkers(t, lowerers, q, false))[settingTwoLevelThresholdBytes]; got != nil {
+		if got := engine.SharedQuerySettingsForTest(rules, lowerWithStaleMarkers(t, lowerers, q, false), telemetry.QLPromQL)[settingTwoLevelThresholdBytes]; got != nil {
 			t.Errorf("%s on %s = %v; want absent", settingTwoLevelThresholdBytes, server, got)
 		}
 	}

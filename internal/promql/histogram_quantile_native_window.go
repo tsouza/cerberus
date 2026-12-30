@@ -286,14 +286,16 @@ const hqWindowFactorAlias = "_hq_window_factor"
 // [expHistogramResetMaskStage] (or would, were resets nil); every alias
 // they name is forwarded unchanged, so this stage composes with that one
 // exactly like [expHistogramResetMaskStage] composes with the raw
-// Aggregate — extraAliases carries hqWindowResetsAlias through when this
-// stage sits ABOVE it, so counterIncreaseFold's own reset-mask read
-// still resolves once this stage becomes its input.
+// Aggregate. windowCols are the further columns the layer above reads:
+// hqWindowResetsAlias forwarded by name when this stage sits ABOVE the
+// mask, so counterIncreaseFold's own reset-mask read still resolves once
+// this stage becomes its input, and the closed form's
+// [expHistogramWindowNarrowedProjections].
 func expHistogramWindowFactorStage(
 	input chplan.Node,
 	aggs []chplan.AggFunc,
 	keyAliases []string,
-	extraAliases []string,
+	windowCols []chplan.Projection,
 	windowFn string,
 	in histogramWindowInputs,
 	fold histogramWindowTimeFold,
@@ -304,16 +306,8 @@ func expHistogramWindowFactorStage(
 	if !hoistable {
 		return input, fold, in, false
 	}
-	projs := make([]chplan.Projection, 0, len(keyAliases)+len(aggs)+len(extraAliases)+1)
-	for _, name := range keyAliases {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}, Alias: name})
-	}
-	for _, agg := range aggs {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: agg.Alias}, Alias: agg.Alias})
-	}
-	for _, name := range extraAliases {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}, Alias: name})
-	}
+	projs := forwardedGrouping(keyAliases, aggs)
+	projs = append(projs, windowCols...)
 	projs = append(projs, chplan.Projection{Expr: factorExpr, Alias: hqWindowFactorAlias})
 
 	hoisted := in
@@ -375,10 +369,7 @@ func expHistogramWindowStages(base chplan.Node, stages ...func(chplan.Node) chpl
 // keyAliases names the grouping's key columns (Attributes, preceded by
 // the step anchor in range mode); they are forwarded through both layers
 // unchanged. aggs is the aggregate list the grouping beneath was built
-// with, which is what the mask layer forwards by name. scalars are the
-// window-reduced whole-histogram scalars a histogram-VALUED answer
-// publishes and a quantile does not — see
-// [expHistogramValuedWindowScalars].
+// with, which is what the mask layer forwards by name.
 //
 // windowFn/in are the SAME shape `fold` itself was built from
 // (histogramWindowFold(windowFn, in) — callers must keep the two in
@@ -404,31 +395,26 @@ func expHistogramWindowReshape(
 	fold histogramWindowTimeFold,
 	windowFn string,
 	in histogramWindowInputs,
-	scalars []chplan.Projection,
 	s schema.Metrics,
 ) chplan.Node {
-	var extraFactorAliases []string
+	var windowCols []chplan.Projection
 	var stages []func(chplan.Node) chplan.Node
 	if resets != nil {
 		stages = append(stages, func(n chplan.Node) chplan.Node {
 			return expHistogramResetMaskStage(n, aggs, keyAliases, in.densifiedResetMask)
 		})
-		extraFactorAliases = []string{hqWindowResetsAlias}
+		windowCols = forwardedColumns(hqWindowResetsAlias)
 	}
 	closedForm := in.closedFormEligible && expHistogramWindowClosedFormApplies(windowFn, resets)
 	if closedForm {
-		maskAliases := extraFactorAliases
 		stages = append(stages, func(n chplan.Node) chplan.Node {
-			node, _ := expHistogramWindowCoefficientStage(
-				n, aggs, keyAliases, maskAliases, resets, in.temporality,
-			)
-			return node
+			return expHistogramWindowKeptRowsStage(n, aggs, keyAliases, resets, in.temporality)
 		})
-		extraFactorAliases = expHistogramWindowCoefficientAliases(maskAliases)
+		windowCols = append(windowCols, expHistogramWindowNarrowedProjections()...)
 	}
 	input := expHistogramWindowStages(group, stages...)
 	input, effectiveFold, hoistedIn, hoisted := expHistogramWindowFactorStage(
-		input, aggs, keyAliases, extraFactorAliases, windowFn, in, fold,
+		input, aggs, keyAliases, windowCols, windowFn, in, fold,
 	)
 	// The closed form scales by the hoisted factor column; without a
 	// hoisted factor there is nothing for it to read, so the ladders stay
@@ -448,11 +434,8 @@ func expHistogramWindowReshape(
 		}
 	}
 
-	projs := make([]chplan.Projection, 0, len(keyAliases)+len(scalars)+7)
-	for _, name := range keyAliases {
-		projs = append(projs, chplan.Projection{Expr: &chplan.ColumnRef{Name: name}, Alias: name})
-	}
-	projs = append(projs, scalars...)
+	projs := forwardedColumns(keyAliases...)
+	projs = append(projs, expHistogramValuedWindowScalars(effectiveFold, s)...)
 	projs = append(
 		projs,
 		chplan.Projection{Expr: &chplan.ColumnRef{Name: hqAggMergedScaleAlias}, Alias: s.ScaleColumn},
@@ -565,7 +548,6 @@ func expHistogramWindowStage(input chplan.Node, shape histogramAggShape, rangeSt
 		fold,
 		shape.windowFn,
 		winIn,
-		expHistogramValuedWindowScalars(fold, s),
 		s,
 	)
 }

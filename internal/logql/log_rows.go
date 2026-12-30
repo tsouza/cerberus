@@ -37,7 +37,7 @@ import (
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
-// (see [detectedLevelSourceExpr]'s doc comment for the upstream
+// (see [levelState.derived]'s doc comment for the upstream
 // detection sources cerberus mirrors, and for how a `| drop` / `| keep`
 // stage projects the label away again). It stores the level as each
 // entry's structured metadata. A response without `categorize-labels`
@@ -52,8 +52,7 @@ import (
 // Every pipeline stage runs in the SQL ([lowerPipelineStages]): the line
 // column is the line the last stage leaves, the Attributes column the
 // labels map it leaves — the bare `ResourceAttributes` column when no
-// stage changes the labels and the selector matched none through a
-// top-level column ([selectorMatchedLabels]) — so each row carries the union of
+// stage changes the labels — so each row carries the union of
 // stream-selector labels and every label a stage extracted or wrote, and
 // the metadata column the structured metadata it leaves. [toStreamsWithTransform] groups by the projected
 // label set, so unique (resource-label, extracted-key) tuples land in
@@ -72,19 +71,20 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		return nil, fmt.Errorf("logql: log query is %T (not MatchersExpr or PipelineExpr)", sel)
 	}
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
+	rows.maps = logMapColumns(s)
 	source, level := defineDetectedLevel(rows, s)
-	row := newPipelineRow(s, selectorMatchedLabels(stream, s), source, level)
-	row.line = &chplan.ColumnRef{Name: s.BodyColumn}
+	row := newPipelineRow(s)
 	if pipeline != nil {
+		lc.row.level, lc.row.levelState.source = level, source
 		var err error
-		if row, err = lowerPipelineStages(pipeline, row, lc, rows); err != nil {
+		if row, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
 			return nil, err
 		}
 	}
-	levelValue := row.synthetic.level.projected()
-	attrs := row.withMatchedLabels(row.labels)
-	if !lc.CategorizeLabels {
-		attrs = row.withDetectedLevel(row.labels)
+	attrs := row.labels
+	levelValue := row.level.derived(level, s)
+	if !lc.CategorizeLabels && levelValue != nil {
+		attrs = withDetectedLevel(s, attrs, levelValue)
 	}
 	projections := []chplan.Projection{
 		{Expr: row.line, Alias: LogLineColumn},
@@ -99,6 +99,12 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 		projections = append(projections, chplan.Projection{Expr: structuredMetadataExpr(logRowMetadata(row, levelValue, lc.CategorizeLabels)), Alias: logMetadataCol})
 	}
 	order, limit := logLineLimit(s, lc)
+	if pipeline != nil && limit != nil && rows.hasFilter() {
+		var err error
+		if rows, err = filteredApart(rows, stream, pipeline, s, lc); err != nil {
+			return nil, err
+		}
+	}
 	rows.hoist(logMapColumns(s), order, limit)
 	out := &chplan.Project{
 		Roles:       logSampleRoles(),
@@ -110,6 +116,36 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	}
 	rows.seal(out)
 	return out, nil
+}
+
+// filteredApart returns the stack that filters the rows of pipeline over
+// stream: rows, which computes every stage, or, when no filter reads the
+// labels of some `| label_format`, a stack without those stages, with the
+// layers of rows computing the rows it returns ([rowLayers.returned]). The
+// limit lets few rows through, so the stages a filter reads are what a query
+// computes for each line.
+//
+// The filters are nested when rows' would be ([rowLayers.nestsAll]), although
+// their conditions alone may stay below [maxConditionExpansion]: ClickHouse
+// plans them in one statement with the layers above the limit.
+func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *syntax.PipelineExpr, s schema.Logs, lc lowerCtx) (*rowLayers, error) {
+	lc.labelsRead = labelNames{}
+	if len(withoutUnreadFormats(pipeline.MultiStages, lc.labelsRead, s, lc)) == len(pipeline.MultiStages) {
+		return rows, nil
+	}
+	filters := newRowLayers(lowerMatchers(stream, s, lc))
+	filters.maps = rows.maps
+	source, level := defineDetectedLevel(filters, s)
+	lc.row.level, lc.row.levelState.source = level, source
+	lc.labelsRead = labelNames{}
+	if _, err := lowerPipelineStages(pipeline, s, lc, filters); err != nil {
+		return nil, err
+	}
+	for _, layer := range rows.layers {
+		filters.returned = append(filters.returned, chplan.CloneNode(&chplan.Project{Projections: layer.Projections}).(*chplan.Project))
+	}
+	filters.nestsAll = rows.nestsFilters()
+	return filters, nil
 }
 
 // logRowMetadata is the structured metadata a log row returns: what the

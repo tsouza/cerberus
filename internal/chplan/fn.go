@@ -272,10 +272,10 @@ const (
 	// as Array(Array(String)), outer array indexed by match, inner by group.
 	FnRegexExtractAllGroupsHorizontal Fn = "extractAllGroupsHorizontal"
 
-	// regexpExtract(haystack, pattern, group) — capture group `group` of the
-	// leftmost-first match, as Go's FindStringSubmatch reports it; '' if no
-	// match or the group did not participate.
-	FnRegexExtractGroup Fn = "regexpExtract"
+	// extractGroups(haystack, pattern) — the capture groups of the leftmost-first
+	// match as Array(String), as Go's FindStringSubmatch reports them: '' for a
+	// group that did not participate, and an empty array if there is no match.
+	FnRegexExtractGroups Fn = "extractGroups"
 
 	// extractKeyValuePairs(s) — s's `key=value`-shaped substrings parsed into
 	// Map(String, String).
@@ -464,6 +464,10 @@ const (
 	// indexHint(cond) — always true. ClickHouse reads cond only to choose the
 	// partitions, parts and granules to read, so rows cond rejects stay.
 	FnIndexHint Fn = "indexHint"
+
+	// identity(x) — x. ClickHouse chooses the partitions, parts and granules
+	// to read without looking inside it.
+	FnIdentity Fn = "identity"
 
 	// isInfinite(x) — true if the Float64 x is +Inf or -Inf.
 	FnIsInfinite Fn = "isInfinite"

@@ -111,7 +111,7 @@ var levelThenLineBehindAWholeMapRead = []string{
 	`sum(count_over_time({job="wide"} | detected_level="error" | tenant!="tenant-7" |= "orders/5" [5m]))`,
 	`sum(count_over_time({job="wide"} | detected_level="error" | json | status >= 400 |= "orders/5" [5m]))`,
 	`sum by (tenant) (count_over_time({job="wide"} | detected_level="error" |= "orders/5" [5m]))`,
-	`sum by (tenant) (count_over_time({job="wide"} | detected_level="error" | drop zone |= "orders/5" [5m]))`,
+	`sum by (tenant) (count_over_time({job="wide"} | detected_level="error" | drop zone | n > 1 |= "orders/5" [5m]))`,
 	`sum(bytes_over_time({job="wide"} | detected_level!="info" | tenant!="tenant-7" |= "request" [5m]))`,
 	`absent_over_time({job="wide"} | detected_level="error" | tenant!="tenant-7" |= "orders/5" [5m])`,
 	`sum(rate({job="wide"} | detected_level=~"err.*" | tenant!="tenant-7" |= "orders/5" [5m]))`,
@@ -287,22 +287,24 @@ func TestRangeAggregationOvertakingFilterThatReadsNoNewColumnLeavesTheOrder(t *t
 // normalisation reads its source once per level it compares, an error
 // mark reads the labels map once per key, an unwrap conversion reads its
 // parts many times — is defined in a SELECT of its own, reading the value
-// below it as a column. In one SELECT, ClickHouse's analyzer copies an
-// alias's expression into every place that reads it.
+// below it as a column, or bound once as a lambda parameter. In one SELECT,
+// ClickHouse's analyzer copies an alias's expression into every place that
+// reads it.
 func TestRangeAggregationMultiplyingValuesStayNested(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		query string
 		// nested are aliases defined outside the SELECT that reads the
-		// table.
-		nested []string
+		// table; bound are lambda parameters the nested stages compute
+		// once ([rowLayers.nestStages]).
+		nested, bound []string
 	}{
-		{`sum(count_over_time({job="wide"} | detected_level="fatal" [5m]))`, []string{"_logql_detected_level"}},
-		{`max_over_time({service_name="worker"} | json | bytes > 100 | unwrap bytes [1h]) by (tenant)`, []string{"_logql_labels_1", "_logql_detected_level"}},
-		{`avg_over_time({service_name="web-server"} | json | status >= 400 | unwrap duration(duration) [1h]) by (method)`, []string{"_logql_labels_1", "_logql_unwrap_stripped"}},
-		{`sum_over_time({job="api"} | logfmt | unwrap duration(latency) | __error__ = "" [5m])`, []string{"_logql_unwrap_stripped", "_logql_unwrap_labels"}},
-		{`count_over_time({service_name="mimir"} | logfmt | latency > 250ms or latency < 1ms [5m])`, []string{"_logql_filter_1_stripped", "_logql_filter_2_stripped"}},
-		{`quantile_over_time(0.9, {service_name="web-server"} | json | status >= 400 | unwrap duration(duration) [1h]) by (method)`, []string{"_logql_labels_1", "_logql_unwrap_stripped"}},
+		{`sum(count_over_time({job="wide"} | detected_level="fatal" [5m]))`, []string{"_logql_detected_level"}, nil},
+		{`max_over_time({service_name="worker"} | json | bytes > 100 | unwrap bytes [1h]) by (tenant)`, []string{"_logql_labels_1", "_logql_detected_level"}, nil},
+		{`avg_over_time({service_name="web-server"} | json | status >= 400 | unwrap duration(duration) [1h]) by (method)`, []string{"_logql_labels_1", "_logql_unwrap_stripped"}, nil},
+		{`sum_over_time({job="api"} | logfmt | unwrap duration(latency) | __error__ = "" [5m])`, []string{"_logql_unwrap_stripped", "_logql_unwrap_labels"}, nil},
+		{`count_over_time({service_name="mimir"} | logfmt | latency > 250ms or latency < 1ms [5m])`, nil, []string{"_logql_filter_1_stripped", "_logql_filter_2_stripped"}},
+		{`quantile_over_time(0.9, {service_name="web-server"} | json | status >= 400 | unwrap duration(duration) [1h]) by (method)`, []string{"_logql_labels_1", "_logql_unwrap_stripped"}, nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
@@ -316,6 +318,11 @@ func TestRangeAggregationMultiplyingValuesStayNested(t *testing.T) {
 					t.Errorf("%s is defined in the SELECT reading otel_logs: %s", alias, scope)
 				}
 			}
+			for _, param := range tc.bound {
+				if got := strings.Count(sql, param+" -> "); got != 1 {
+					t.Errorf("%s is bound %d times, want 1: %s", param, got, sql)
+				}
+			}
 		})
 	}
 }
@@ -326,10 +333,10 @@ func TestRangeAggregationMultiplyingValuesStayNested(t *testing.T) {
 // through mapContains, stays above the scan when no line filter runs in the
 // scan's filter, and so does the
 // detected_level source; a range aggregation whose grouping label reads
-// LogAttributes whole — through mapContains, or after `| drop`, which leaves
-// the structured metadata as the map with the dropped labels removed — leaves
-// the source above the scan too.
-// One that groups by detected_level alone moves it into the scan's scope.
+// LogAttributes whole through mapContains leaves the source above the scan
+// too.
+// One that groups by detected_level alone, or after `| drop`, which reads the
+// grouping label by key, moves it into the scan's scope.
 // It holds on a server that keeps WHERE order as on one that does not: with no
 // ordered prefix, no place in the stack lets a value that reads such a map
 // by key move, the first two included.
@@ -342,7 +349,7 @@ func TestRangeAggregationWholeMapReadsStayAboveTheScan(t *testing.T) {
 		{`sum(count_over_time({job="wide"} | tenant="tenant-7" [5m]))`, false},
 		{`count_over_time({job="wide"} | tenant="tenant-7" [5m])`, false},
 		{`sum(rate({job="wide"} | tenant=~"tenant-7|tenant-8" [1m]))`, false},
-		{`sum by (env) (rate({job="api"} | drop zone [5m]))`, false},
+		{`sum by (env) (rate({job="api"} | drop zone [5m]))`, true},
 		{`sum by (env) (rate({job="api"}[5m]))`, false},
 		{`sum by (detected_level) (count_over_time({job="api"}[5m]))`, true},
 	} {
@@ -406,21 +413,23 @@ func TestLogQueryRowStageIsOneScope(t *testing.T) {
 	}
 }
 
-// TestLogQueryRowStageNestsPastTheStatementBound pins the fallback: two
-// numeric filters after `| json` each stamp an error label into a new
-// labels map that reads the previous one about a dozen times, so with
-// every alias read replaced by its expression the stage is megabytes of
-// SQL — the statement an inlining lowering refused. In one SELECT
-// ClickHouse's analyzer performs that replacement, so the stage renders
-// nested, one SELECT per layer, and the statement stays small.
-func TestLogQueryRowStageNestsPastTheStatementBound(t *testing.T) {
+// TestLogQueryRowStageStaysOneScopeBehindConversions pins that two
+// numeric filters after `| json` run in the SELECT that reads the table. The
+// second reads labels the first stamped an error into, which read the
+// parser's about a dozen times: with every alias read replaced by its
+// expression, as ClickHouse's analyzer does in one SELECT, that is megabytes
+// of SQL, and the emitter then renders one SELECT per layer. Nested
+// ([rowLayers.nestStages]), each value is read once.
+func TestLogQueryRowStageStaysOneScopeBehindConversions(t *testing.T) {
 	t.Parallel()
-	sql := logQuerySQL(t, `{service_name="web"} | json | status >= 400 | duration > 10ms`)
-	if definingScopeReads(t, sql, "_logql_labels_0") {
-		t.Errorf("the SELECT defining _logql_labels_0 also reads it: %s", sql)
-	}
-	if !definingScopeReads(t, logQuerySQL(t, `{service_name="web"} | json | status >= 400`), "_logql_labels_0") {
-		t.Error("one numeric filter after `| json` no longer reads _logql_labels_0 in the SELECT that defines it")
+	var query strings.Builder
+	query.WriteString(`{service_name="web"} | json`)
+	for i, filter := range []string{` | status >= 400`, ` | duration > 10ms`} {
+		query.WriteString(filter)
+		sql := logQuerySQL(t, query.String())
+		if got := strings.Count(scopeAround(t, sql, logsScanWhere), "identity("); got != i+1 {
+			t.Errorf("%s: the SELECT reading the table runs %d of the %d label filters: %s", query.String(), got, i+1, sql)
+		}
 	}
 }
 

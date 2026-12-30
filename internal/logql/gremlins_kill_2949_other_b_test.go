@@ -4,25 +4,18 @@ import (
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
-	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// TestDropMatchersScanPastOtherLabels kills the loop-control mutants of
-// [syntheticLabel.drop]'s entry loop.
-//
-// `| drop` takes a comma-separated matcher list and the synthetic label can
-// sit anywhere in it, so a matcher for another label has to be stepped
-// over rather than end the scan. The selector below puts the unrelated
-// `foo="x"` FIRST for exactly that reason: a scan that ends there leaves
-// `detected_level` on every row, and one that reaches the matcher behind it
-// leaves it per row, as `if(<survives>, <value>, ”)`.
+// TestDropMatchersScanPastOtherLabels pins that a `| drop` entry for another
+// label is stepped over rather than ending the scan of the entries: the
+// level's own matcher behind it still decides per row, where a scan that
+// stopped would keep a level the query drops.
 func TestDropMatchersScanPastOtherLabels(t *testing.T) {
 	t.Parallel()
 
 	const query = `{a="b"} | drop foo="x", detected_level="info"`
-	got := pipelineRowForTest(t, parseProjectionExpr(t, query), schema.DefaultOTelLogs()).synthetic.level.projected()
-	fc, ok := got.(*chplan.FuncCall)
-	if !ok || fc.Fn != chplan.FnIf {
-		t.Fatalf("%s: projected level = %#v, want a *chplan.FuncCall(%q) row predicate — the entry scan stopped early and left the level untouched, keeping a value the pipeline drops", query, got, chplan.FnIf)
+	got := levelAfterPipeline(t, parseProjectionExpr(t, query), &chplan.LitString{V: "info"})
+	if fc, ok := got.(*chplan.FuncCall); !ok || fc.Fn != chplan.FnIf {
+		t.Fatalf("%s: the level left = %#v, want a *chplan.FuncCall(%q) row predicate", query, got, chplan.FnIf)
 	}
 }

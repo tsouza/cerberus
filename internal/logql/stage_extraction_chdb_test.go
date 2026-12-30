@@ -126,7 +126,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtMergeLabels",
 		query: `| logfmt`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return logfmtMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			// logfmt reads `key=value` pairs and nothing else. A JSON
@@ -153,7 +153,7 @@ var stageRegistry = []stageEntry{
 		name:  "jsonBareMergeLabels",
 		query: `| json`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonBareMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return jsonBareMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			"empty":                       stageLabels(nil),
@@ -188,7 +188,7 @@ var stageRegistry = []stageEntry{
 		name:  "unpackMergeLabels",
 		query: `| unpack`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return unpackMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}), nil
+			return unpackMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}), nil
 		},
 		want: map[string]map[string]string{
 			// An empty line is not an error — upstream returns it
@@ -223,12 +223,12 @@ var stageRegistry = []stageEntry{
 		name:  "jsonExpressionMergeLabels",
 		query: `| json uid="user.id", ab="a.b"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return jsonExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs)
+			return jsonExpressionMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}, jsonExtractionExprs)
 		},
 		want: map[string]map[string]string{
-			"empty":                       stageLabels(jsonExpressionMisses),
-			"plain text":                  stageLabels(jsonExpressionMisses),
-			"logfmt with a duplicate key": stageLabels(jsonExpressionMisses),
+			"empty":                       stageLabels(nil),
+			"plain text":                  stageLabels(nil),
+			"logfmt with a duplicate key": stageLabels(nil),
 			"packed entry colliding with a stream label": stageLabels(jsonExpressionMisses),
 			"nested object colliding with a flat key": stageLabels(map[string]string{
 				// Both paths address a nested member directly, so the
@@ -245,7 +245,7 @@ var stageRegistry = []stageEntry{
 		name:  "logfmtExpressionMergeLabels",
 		query: `| logfmt lvl="level", dup="dup"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return logfmtExpressionMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs)
+			return logfmtExpressionMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}, logfmtExtractionExprs)
 		},
 		want: map[string]map[string]string{
 			"empty":      stageLabels(logfmtExpressionMisses),
@@ -267,22 +267,22 @@ var stageRegistry = []stageEntry{
 		name:  "regexpMergeLabels",
 		query: `| regexp "` + stageRegexpPattern + `"`,
 		build: func(prev chplan.Expr, s schema.Logs) (chplan.Expr, error) {
-			return regexpMergeLabels(prev, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, stageRegexpPattern)
+			return regexpMergeLabels(prev, s, &chplan.ColumnRef{Name: s.BodyColumn}, stageRegexpPattern)
 		},
 		want: map[string]map[string]string{
-			"empty":      stageLabels(regexpMisses),
-			"plain text": stageLabels(regexpMisses),
+			"empty":      stageLabels(nil),
+			"plain text": stageLabels(nil),
 			"logfmt with a duplicate key": stageLabels(map[string]string{
 				// The leftmost match, and only the first: `| regexp`
 				// names one capture per label.
 				"head": "level", "tail": "error",
 			}),
-			"packed entry colliding with a stream label":   stageLabels(regexpMisses),
-			"nested object colliding with a flat key":      stageLabels(regexpMisses),
-			"keys needing sanitisation, non-string values": stageLabels(regexpMisses),
-			"duplicate keys":                   stageLabels(regexpMisses),
-			"object-shaped but malformed":      stageLabels(regexpMisses),
-			"valid JSON that is not an object": stageLabels(regexpMisses),
+			"packed entry colliding with a stream label":   stageLabels(nil),
+			"nested object colliding with a flat key":      stageLabels(nil),
+			"keys needing sanitisation, non-string values": stageLabels(nil),
+			"duplicate keys":                   stageLabels(nil),
+			"object-shaped but malformed":      stageLabels(nil),
+			"valid JSON that is not an object": stageLabels(nil),
 		},
 	},
 }
@@ -295,15 +295,13 @@ var unpackNotAnObject = map[string]string{
 	syntax.ErrorDetailsLabel: UnexpectedJSONObjectDetail,
 }
 
-// jsonExpressionMisses / logfmtExpressionMisses / regexpMisses are what
-// the three statically-keyed stages yield when their paths, keys or
-// captures do not resolve: the label is present and empty rather than
-// absent, which is the same thing to every consumer, because a label
-// carrying no value is dropped from the emitted set.
+// jsonExpressionMisses / logfmtExpressionMisses are what the two stages with
+// fixed names yield when their paths or keys do not resolve: an empty label, as
+// in the reference, which a later rename can put over another label. A line
+// that does not start as JSON gives the `| json` form none.
 var (
 	jsonExpressionMisses   = map[string]string{"uid": "", "ab": ""}
 	logfmtExpressionMisses = map[string]string{"lvl": "", "dup": ""}
-	regexpMisses           = map[string]string{"head": "", "tail": ""}
 )
 
 // stageSeedTable is the corpus table. Body is the line under test and the

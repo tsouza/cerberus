@@ -14,6 +14,15 @@ ACTIONLINT_VERSION := "v1.7.12"
 # this, GOLANGCI_LINT_VERSION and ACTIONLINT_VERSION — to the Justfile.
 JUST_VERSION := "1.46.0"
 MODULE := "github.com/tsouza/cerberus"
+# The nightly compiler Miri and cargo-fuzz need, and the cargo tools of
+# just/rust.just. The module itself builds with rust/rust-toolchain.toml's.
+RUST_NIGHTLY := "nightly-2026-09-01"
+CARGO_NEXTEST_VERSION := "0.9.138"
+CARGO_LLVM_COV_VERSION := "0.8.7"
+CARGO_DENY_VERSION := "0.20.2"
+CARGO_AUDIT_VERSION := "0.22.2"
+CARGO_FUZZ_VERSION := "0.13.2"
+CARGO_MUTANTS_VERSION := "27.1.0"
 
 # The build tag the untagged lint pass runs under. `.golangci.yml` declares the
 # union of every tag in the tree, and golangci-lint's flag REPLACES that value
@@ -66,6 +75,7 @@ import "just/e2e-bwc.just"
 import "just/compat.just"
 import "just/migration.just"
 import "just/release.just"
+import "just/rust.just"
 
 # === CI entry point ===
 

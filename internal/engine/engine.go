@@ -332,12 +332,13 @@ type QuerySettingsProbe struct {
 // routeAQuerySettings, the function execContext itself calls — so a stamp
 // the route-A seam carries is by construction what the probe (and the spec
 // goldens' -- settings -- sections) report. Callers supply the optimized
-// plan, resolved rules, statement memory cap, and the SchemaStrategies the
+// plan, the query language it was lowered from (Lang.Name), resolved rules,
+// statement memory cap, and the SchemaStrategies the
 // plan's signal renders under (the zero value: the tables cerberus
 // provisions); a fixed rules.Now makes result-cache eligibility reproducible
 // in diagnostics and tests.
-func ProbeQuerySettings(plan chplan.Node, rules SettingsRules, memCap int64, strategies chsql.SchemaStrategies) QuerySettingsProbe {
-	ctx := routeAQuerySettings(chsql.WithSchemaStrategies(context.Background(), strategies), plan, memCap, rules)
+func ProbeQuerySettings(plan chplan.Node, language string, rules SettingsRules, memCap int64, strategies chsql.SchemaStrategies) QuerySettingsProbe {
+	ctx := routeAQuerySettings(chsql.WithSchemaStrategies(context.Background(), strategies), plan, language, memCap, rules)
 	return QuerySettingsProbe{
 		Settings:    chclient.QuerySettingsFromContext(ctx),
 		EnabledOpts: rules.enabledOpts(),
@@ -351,8 +352,9 @@ func ProbeQuerySettings(plan chplan.Node, rules SettingsRules, memCap int64, str
 // composition, called by execContext (the dispatch) and ProbeQuerySettings
 // (the diagnostics / spec-golden read-out), so a stamp added to one cannot
 // silently drop out of the other.
-func routeAQuerySettings(ctx context.Context, plan chplan.Node, memCap int64, rules SettingsRules) context.Context {
+func routeAQuerySettings(ctx context.Context, plan chplan.Node, language string, memCap int64, rules SettingsRules) context.Context {
 	f := inspectPlanShape(plan, rules.Traces.TraceIDColumn)
+	f.planLanguage = language
 	if f.tsGridNative {
 		ctx = chclient.WithTSGridSetting(ctx)
 	}
@@ -394,7 +396,7 @@ func (e *Engine) execContext(ctx context.Context, plan chplan.Node, language str
 	// statement's own memory cap. The plan-shape-gated part is shared
 	// verbatim with route B's seam (routeBExecCtx) so the two can never
 	// drift — see applySharedQuerySettings' own doc.
-	ctx = routeAQuerySettings(ctx, plan, e.queryMemoryCap(), e.settings())
+	ctx = routeAQuerySettings(ctx, plan, language, e.queryMemoryCap(), e.settings())
 	// Issue #2789: tag this route-A dispatch for actuals capture — see
 	// applyActualsCapture's own doc. No-op (ctx unchanged) whenever Actuals
 	// is nil or decision carries no ShapeID (either because Actuals was nil
@@ -502,8 +504,12 @@ func applySharedQuerySettings(ctx context.Context, f planShapeFacts, memCap int6
 	// Per-series sample-window plans only (no other sample reduction beside
 	// the window), on ClickHouse 26.8+ where the setting exists: keep the
 	// window's samples out of the adaptive aggregator's backlogs (cerberus
-	// issues #3986 and #4934).
+	// issues #3986 and #4934). A LogQL window keeps the aggregator and loses
+	// only its byte limit (#5062).
 	ctx = applyHistogramAdaptiveAggregatorOff(ctx, f, rules.HistogramAdaptiveAggregatorOff)
+	// Plans that call a native kernel only: the rows and the fuel one call
+	// of the kernel gets, which keep it inside its sandbox.
+	ctx = applyNativeKernelBounds(ctx, f)
 	// The flag-gated rules (workload, log_comment shape id, result cache,
 	// aggregation-in-order, condition cache, lazy materialisation, trace-id
 	// bitmap filter), driven by the boot-resolved chopt EnabledSet: most
@@ -747,7 +753,9 @@ const logQueryFailureMsg = "cerberus query failed"
 // log in telemetry.QueryMiddleware); this line's job is visibility, not
 // alerting.
 func (e *Engine) logQueryFailure(language string, plan chplan.Node, decision *solver.Decision, duration time.Duration, queryID string, err error) {
-	if err == nil {
+	// A native kernel's failure does not fail the query: its generated SQL
+	// answers it (withoutNativeKernels, which logs the failure).
+	if err == nil || nativeKernelFailed(err, plan) {
 		return
 	}
 	shapeID := ""
@@ -1700,6 +1708,15 @@ func (e *Engine) runSidePlan(ctx context.Context, lang Lang, what string, plan c
 	if err := requireSubquerySampleBudget(plan, e.MaxQuerySamples); err != nil {
 		return nil, err
 	}
+	samples, err := e.dispatchSidePlan(ctx, lang, what, plan)
+	if err != nil && nativeKernelFailed(err, plan) {
+		return e.dispatchSidePlan(ctx, lang, what, withoutNativeKernels(lang.Name(), plan, err))
+	}
+	return samples, err
+}
+
+// dispatchSidePlan emits and runs an optimized side plan.
+func (e *Engine) dispatchSidePlan(ctx context.Context, lang Lang, what string, plan chplan.Node) ([]chclient.Sample, error) {
 	sideCtx, _ := e.execContext(ctx, plan, lang.Name(), nil)
 	sql, args, physicalScans, err := emitForHead(sideCtx, lang, plan, e.DeltaPrefixLookback, e.DeltaPrefixReadEnabled, e.routeAResourceBounds(), e.RangeBucketGridNativeMaxRows, e.RangeBucketGridNativeMaxDensityUnits)
 	if err != nil {
@@ -1969,6 +1986,15 @@ func (e *Engine) QueryPlan(ctx context.Context, lang Lang, plan chplan.Node, met
 		return Result{}, err
 	}
 
+	result, err := e.dispatchPlan(ctx, lang, meta, plan)
+	if err != nil && nativeKernelFailed(err, plan) {
+		return e.dispatchPlan(chclient.RenewDrainByteBudget(ctx, ctx), lang, meta, withoutNativeKernels(lang.Name(), plan, err))
+	}
+	return result, err
+}
+
+// dispatchPlan routes, emits and runs an optimized plan, and drains its result.
+func (e *Engine) dispatchPlan(ctx context.Context, lang Lang, meta Meta, plan chplan.Node) (Result, error) {
 	// Solver classification (DARK). When the Solver is wired it classifies
 	// the optimized plan into a routing Decision between Optimizer.Run and
 	// chsql.Emit. Under Mode=single routed is always false: the Decision is
@@ -2284,7 +2310,9 @@ func routeBExecCtx(
 	// cache, aggregation-in-order): route B carried none of them before
 	// cerberus issue #3184, while observeRoutedQuery recorded enabledOpts()
 	// for its corpus row regardless.
-	ctx = applySharedQuerySettings(ctx, inspectPlanShape(plan, rules.Traces.TraceIDColumn), shardMemCap, rules)
+	f := inspectPlanShape(plan, rules.Traces.TraceIDColumn)
+	f.planLanguage = langName
+	ctx = applySharedQuerySettings(ctx, f, shardMemCap, rules)
 	if decisionHasTSGridNative(decision) {
 		ctx = chclient.WithTSGridSetting(ctx)
 	}
@@ -2538,9 +2566,14 @@ type CursorResult struct {
 	// the memo itself. On drainErr classifying as a genuine resource
 	// failure AND every other gate passing (eligibility, freshness, breaker,
 	// corroboration), Retry dispatches route B and returns a FRESH
-	// CursorResult (with its own nil Retry — at most one retry per request,
-	// no loop) for the caller to drain instead; retried=false means "keep
+	// CursorResult for the caller to drain instead; retried=false means "keep
 	// using drainErr", the safe default.
+	//
+	// It is also how a native kernel's failure mid-drain is answered with the
+	// generated SQL (withNativeKernelRetry), so a dispatch whose plan calls a
+	// kernel always carries one. The caller honours the fresh CursorResult's
+	// own Retry too. The chain ends: the memo retries once per plan, and the
+	// generated SQL calls no kernel.
 	//
 	// The caller MUST release ownership of the ORIGINAL cursor (Close it)
 	// before calling Retry, and must drop any partial result it accumulated
@@ -2596,7 +2629,6 @@ func (e *Engine) QueryPlanCursor(ctx context.Context, lang Lang, plan chplan.Nod
 		return CursorResult{}, stageError(StageSetup, errNilPlan)
 	}
 	ctx = withSchemaStrategies(ctx, lang)
-	strategies, _ := chsql.SchemaStrategiesFromContext(ctx)
 
 	// Inflight bookkeeping — symmetrical with QueryPlan so the gauge
 	// covers both the eager and streaming pipelines. Cursor consumers
@@ -2635,6 +2667,14 @@ func (e *Engine) QueryPlanCursor(ctx context.Context, lang Lang, plan chplan.Nod
 	if err := requireSubquerySampleBudget(plan, e.MaxQuerySamples); err != nil {
 		return CursorResult{}, err
 	}
+
+	return e.openPlanCursor(ctx, lang, meta, plan)
+}
+
+// dispatchPlanCursor routes and emits an optimized plan and opens the cursor
+// over its result: dispatchPlan's streaming sibling.
+func (e *Engine) dispatchPlanCursor(ctx context.Context, lang Lang, meta Meta, plan chplan.Node) (CursorResult, error) {
+	strategies, _ := chsql.SchemaStrategiesFromContext(ctx)
 
 	// Solver classification (DARK) — symmetrical with QueryPlan. Under
 	// Mode=single routed is always false and the streaming path below is

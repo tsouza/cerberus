@@ -190,7 +190,7 @@ func ipLineFilterExpr(lf *syntax.LineFilter, body chplan.Expr) (chplan.Expr, err
 // The grammar only produces the two equality types for ip() label
 // filters, and an invalid pattern is rejected like the line filter
 // (reference parks it in IPLabelFilter.patError → 400 at stage-build).
-func ipLabelFilterExpr(f *syntax.IPLabelFilter, row pipelineRow) (chplan.Expr, error) {
+func ipLabelFilterExpr(f *syntax.IPLabelFilter, label keyRead, labelsExpr chplan.Expr) (chplan.Expr, error) {
 	switch f.Ty {
 	case syntax.LabelFilterEqual, syntax.LabelFilterNotEqual:
 	default:
@@ -201,16 +201,21 @@ func ipLabelFilterExpr(f *syntax.IPLabelFilter, row pipelineRow) (chplan.Expr, e
 		return nil, err
 	}
 
-	hasErr := fnCall(chplan.FnMapContainsKey, row.labels, &chplan.LitString{V: syntax.ErrorLabel})
-	if f.Ty == syntax.LabelFilterEqual {
-		// An absent label reads as the empty string, which holds no address.
-		return fnCall(chplan.FnMultiIf, hasErr, &chplan.LitBool{V: true}, ipSubjectMatchExpr(row.labelValue(f.Label), r)), nil
+	scan := ipSubjectMatchExpr(label.value, r)
+	if f.Ty == syntax.LabelFilterNotEqual {
+		scan = notExpr(scan)
 	}
-	// One arm for each place the label can be: ClickHouse computes the labels
-	// a parser extracts again for every read of them inside a condition.
-	arms := []chplan.Expr{hasErr, &chplan.LitBool{V: true}}
-	for _, read := range row.labelReads(f.Label) {
-		arms = append(arms, read.present, notExpr(ipSubjectMatchExpr(read.value, r)))
+
+	hasErr := &chplan.FuncCall{
+		Fn:   chplan.FnMapContainsKey,
+		Args: []chplan.Expr{labelsExpr, &chplan.LitString{V: syntax.ErrorLabel}},
 	}
-	return fnCall(chplan.FnMultiIf, append(arms, &chplan.LitBool{V: false})...), nil
+	return &chplan.FuncCall{
+		Fn: chplan.FnMultiIf,
+		Args: []chplan.Expr{
+			hasErr, &chplan.LitBool{V: true},
+			notExpr(label.presentAs(label.value)), &chplan.LitBool{V: false},
+			scan,
+		},
+	}, nil
 }

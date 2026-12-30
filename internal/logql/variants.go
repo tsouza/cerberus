@@ -81,6 +81,7 @@ func lowerMultiVariant(e *syntax.MultiVariantExpr, s schema.Logs, lc lowerCtx) (
 	}
 
 	armCtx := lc
+	armCtx.variantArm = true
 	for _, v := range variants {
 		armCtx.variantArmsReadLine = armCtx.variantArmsReadLine || readsLogLine(v)
 	}
@@ -90,7 +91,6 @@ func lowerMultiVariant(e *syntax.MultiVariantExpr, s schema.Logs, lc lowerCtx) (
 		if !ok {
 			return nil, fmt.Errorf("logql: variant %d is not an Expr (%T)", i, v)
 		}
-		_, armCtx.variantRange = ve.(*syntax.RangeAggregationExpr)
 		inner, err := lower(ve, s, armCtx)
 		if err != nil {
 			return nil, fmt.Errorf("logql: variant %d: %w", i, err)

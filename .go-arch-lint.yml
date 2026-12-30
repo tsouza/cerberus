@@ -135,6 +135,10 @@ components:
   # only chplan (to build the Key) and the standard library. Importable by
   # engine (which classifies dispatch outcomes through it) and cmd only.
   routememo: { in: routememo }
+  # The embedded WebAssembly module of native ClickHouse kernels: each
+  # kernel's versioned name, signature and self-check statements. cmd wires it
+  # into the fleet probe.
+  xcerb:     { in: xcerb }
   # Bounded predicted-vs-actual drift tracker for query resource usage
   # (issue #2789): records EXPLAIN ESTIMATE's advisory row prediction per
   # plan-shape id and the REAL read_rows/read_bytes/peak-memory a dispatch
@@ -327,6 +331,14 @@ deps:
   # are omitted for leaf components since go-arch-lint requires every
   # listed `mayDependOn` to be non-empty. Omitting the entry implicitly
   # forbids all internal imports, which is what we want.
+
+  # xcerb composes each kernel's self-check with the typed SQL builder and
+  # hands it to the fleet probe as a canary.
+  xcerb:
+    mayDependOn:
+      - chsql
+      - chclient
+      - chplan
 
   # routememo needs chplan to build the routing Key from a plan tree.
   # Nothing else — it must never import chclient/solver/engine (the memo
@@ -629,12 +641,14 @@ deps:
       - choptwire
   # choptwire composes the boot-resolved capability set onto the query stack:
   # the promql lowering table, the engine settings rules and the server facts
-  # of the chsql schema strategies. Those three are its whole dependency set.
+  # of the chsql schema strategies. xcerb names the native kernels the lowering
+  # table hands the plan. Those four are its whole dependency set.
   choptwire:
     mayDependOn:
       - promql
       - engine
       - chsql
+      - xcerb
   # api-reqctx resolves the per-request query budget and threads it onto
   # the context, so it needs chclient for the WithQueryTimeout carrier
   # (the `?timeout=` parse itself comes from the api-format

@@ -757,7 +757,7 @@ func (h *Handler) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 		retryCtx, retryCancel := context.WithCancel(ctx)
 		defer retryCancel()
 		if retryResult, retried := result.Retry(retryCtx, drainErr); retried {
-			h.respondRangeRetry(w, retryCtx, retryResult, retryCancel, start, end, step, limit, notes)
+			h.respondRangeRetry(ctx, w, retryCtx, retryResult, retryCancel, start, end, step, limit, notes)
 			return
 		}
 	}
@@ -785,21 +785,22 @@ func (h *Handler) respondRangeMatrix(w http.ResponseWriter, hdr map[string]strin
 	writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "matrix", Result: result}))
 }
 
-// respondRangeRetry drains the failure-driven route memo's retry cursor
-// (the CursorResult result.Retry handed back) and writes the response —
-// success or the retry's own failure. Factored out of handleQueryRange to
-// keep both callers' nesting shallow.
+// respondRangeRetry drains a retry cursor (the CursorResult result.Retry
+// handed back) and writes the response — success or the retry's own failure.
+// Factored out of handleQueryRange to keep both callers' nesting shallow.
 //
-// retryResult.Retry is expected nil here (at most one retry per request);
-// a non-nil value is never chained — a second retry would violate that
-// structural cap — the retry's own drain error is what surfaces instead,
-// exactly as if Retry were nil.
+// When the retry's drain fails too and it carries a Retry of its own, that one
+// is tried the same way: a query a native kernel did not answer keeps the
+// route memo's retry its generated SQL has. The engine ends the chain
+// (engine.CursorResult.Retry).
 //
+// ctx is the request's own context, each retry's is derived from it.
 // queryCtx is the context the retry cursor's ClickHouse query runs on and
 // cancel is its CancelFunc; chclient.CloseCursor drains before firing the
 // cancel so the connection is released to the pool rather than destroyed, and
 // reads the context to classify the teardown it could not have released.
 func (h *Handler) respondRangeRetry(
+	ctx context.Context,
 	w http.ResponseWriter,
 	queryCtx context.Context,
 	retryResult engine.CursorResult,
@@ -827,6 +828,16 @@ func (h *Handler) respondRangeRetry(
 	}
 	if retryResult.ObserveDrainOutcome != nil {
 		retryResult.ObserveDrainOutcome(retryErr)
+	}
+	if retryResult.Retry != nil {
+		// As in handleQueryRange, the failed cursor is released first.
+		closeRetry()
+		nextCtx, nextCancel := context.WithCancel(ctx)
+		defer nextCancel()
+		if next, retried := retryResult.Retry(nextCtx, retryErr); retried {
+			h.respondRangeRetry(ctx, w, nextCtx, next, nextCancel, start, end, step, limit, notes)
+			return
+		}
 	}
 	// A cerberus-side outcome surfaced during the retry's drain. A sample-
 	// budget 422 fires after a clean CH finish (query_log shows ok with

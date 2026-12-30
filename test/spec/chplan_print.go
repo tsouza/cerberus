@@ -537,6 +537,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.ArgAndMaxFusion {
 			b.WriteString(" argAndMaxFusion")
 		}
+		if v.RefuseUnpairedDuplicates {
+			b.WriteString(" refuseUnpairedDuplicates")
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Left, depth+1)
 		printChild(b, visited, v.Right, depth+1)
@@ -803,6 +806,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		}
 		if v.UseNativeQuantileAggregate {
 			b.WriteString(" useNativeQuantileAggregate")
+		}
+		if v.NativeKernel != "" {
+			fmt.Fprintf(b, " nativeKernel=%s", v.NativeKernel)
 		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Input, depth+1)
@@ -1236,7 +1242,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnRegexExtractFirst:                "FnRegexExtractFirst",
 	chplan.FnRegexExtractAll:                  "FnRegexExtractAll",
 	chplan.FnRegexExtractAllGroupsHorizontal:  "FnRegexExtractAllGroupsHorizontal",
-	chplan.FnRegexExtractGroup:                "FnRegexExtractGroup",
+	chplan.FnRegexExtractGroups:               "FnRegexExtractGroups",
 	chplan.FnExtractKeyValuePairs:             "FnExtractKeyValuePairs",
 	chplan.FnIsValidJSON:                      "FnIsValidJSON",
 	chplan.FnJSONExtractKeysAndValuesRaw:      "FnJSONExtractKeysAndValuesRaw",
@@ -1263,6 +1269,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnIf:                               "FnIf",
 	chplan.FnIfNull:                           "FnIfNull",
 	chplan.FnIndexHint:                        "FnIndexHint",
+	chplan.FnIdentity:                         "FnIdentity",
 	chplan.FnIsInfinite:                       "FnIsInfinite",
 	chplan.FnIsNaN:                            "FnIsNaN",
 	chplan.FnBitAnd:                           "FnBitAnd",

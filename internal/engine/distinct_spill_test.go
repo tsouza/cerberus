@@ -6,6 +6,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/solver"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // TestApplyDistinctSpillSettings_StampsOnEveryPlanWhenEnabled pins the gate:
@@ -68,7 +69,7 @@ func TestDistinctSpill_StampedOnBothRoutes(t *testing.T) {
 	rules.DistinctSpill = true
 	plan := routeBTestPlan()
 
-	routeA := routeAQuerySettings(context.Background(), plan, memCap, rules)
+	routeA := routeAQuerySettings(context.Background(), plan, telemetry.QLTraceQL, memCap, rules)
 	if got, want := settingValue(routeA, settingMaxBytesBeforeExternalDistinct), spillThreshold(memCap); got != want {
 		t.Errorf("route A: max_bytes_before_external_distinct = %v; want %v", got, want)
 	}
@@ -82,7 +83,7 @@ func TestDistinctSpill_StampedOnBothRoutes(t *testing.T) {
 	}
 
 	rules.DistinctSpill = false
-	if got := settingValue(routeAQuerySettings(context.Background(), plan, memCap, rules), settingMaxBytesBeforeExternalDistinct); got != nil {
+	if got := settingValue(routeAQuerySettings(context.Background(), plan, telemetry.QLTraceQL, memCap, rules), settingMaxBytesBeforeExternalDistinct); got != nil {
 		t.Errorf("flag off: route A stamped max_bytes_before_external_distinct = %v; want absent", got)
 	}
 }

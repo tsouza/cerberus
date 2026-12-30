@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/prometheus/promql/parser"
@@ -102,6 +103,12 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 		{"logql bytes label filter", func(t *testing.T) chplan.Node {
 			return lowerLogQL(t, `{service_name="a"} | ccv > 2KB`)
 		}, 0, nil},
+		{"logql numeric label filter behind nested stages", func(t *testing.T) chplan.Node {
+			return lowerLogQL(t, `sum(count_over_time({service_name="a"} | logfmt | label_format x=ccv | logfmt | label_format y=x | logfmt | y > 2 [1h]))`)
+		}, 0, nil},
+		{"logql string label filter behind nested stages", func(t *testing.T) chplan.Node {
+			return lowerLogQL(t, `sum(count_over_time({service_name="a"} | logfmt | label_format x=ccv | logfmt | label_format y=x | logfmt | y = "2" [1h]))`)
+		}, 1, nil},
 		{"logql line filter", func(t *testing.T) chplan.Node {
 			return lowerLogQL(t, `sum(count_over_time({service_name="a"} |= "line" [1h]))`)
 		}, 1, nil},
@@ -157,7 +164,7 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := engine.SharedQuerySettingsForTest(shapeDefectFleetRules(), tc.plan(t))
+			got := engine.SharedQuerySettingsForTest(shapeDefectFleetRules(), tc.plan(t), strings.Fields(tc.name)[0])
 			if got[settingQCC] != tc.wantQCC {
 				t.Errorf("%s = %v; want %v", settingQCC, got[settingQCC], tc.wantQCC)
 			}

@@ -25,9 +25,10 @@ name: CodeQL
 # required-checks list (`gh api repos/tsouza/cerberus/rules/branches/main`).
 #
 # LANGUAGES: every language the tree carries source in:
-#   go, javascript-typescript, actions
+#   go, javascript-typescript, actions, rust
 # The `actions` language scans workflow YAML for injection vulnerabilities.
 # The `javascript-typescript` language covers the .github/scripts/*.mjs files.
+# The `rust` language covers the WebAssembly module's crates under rust/.
 #
 # TEST REGRESSION PIN: test/regression/merge_queue_test.go previously recorded
 # `CodeQL` in `queueExternalContexts` because default setup produced it with no
@@ -64,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [go, javascript-typescript, actions]
+        language: [go, javascript-typescript, actions, rust]
     steps:
       - uses: actions/checkout@v7
 

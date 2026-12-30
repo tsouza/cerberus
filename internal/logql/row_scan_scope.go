@@ -133,13 +133,7 @@ const maxScanScopeExpansion = 3
 // computes: every layer is a pure per-row value, and an AND of predicates
 // over the same row keeps the same rows wherever each of them runs.
 func (r *rowLayers) gatherAtScan(maps []string, inWhereOrder bool, consumer ...chplan.Projection) {
-	var items []chplan.Node
-	base := r.node
-	for r.stackNode(base) {
-		items = append(items, base)
-		base = inputOf(base)
-	}
-	slices.Reverse(items)
+	base, items := r.stack()
 	items = r.dropUnread(items, consumer)
 	if r.keyPresence {
 		valuesPresenceFromKeys(base, items, maps, consumer, nil)
@@ -929,8 +923,14 @@ func (s *scanScope) add(e chplan.Expr) {
 	s.expandedTotal += s.expandedSize(e)
 }
 
+// maxExpandedSize is what [scanScope.expandedSize] answers for any larger
+// size: a stage that reads the labels before it several times multiplies the
+// size, so a few dozen stages pass every integer's range. It is far past
+// each bound a size is held against, and a sum of them stays in range.
+const maxExpandedSize = 1 << 30
+
 // expandedSize is e's size with every read of a scope alias replaced by
-// the alias's own expanded size.
+// the alias's own expanded size, at most [maxExpandedSize].
 func (s *scanScope) expandedSize(e chplan.Expr) int {
 	n := 0
 	chplan.InspectExpr(e, func(sub chplan.Expr) bool {
@@ -947,7 +947,7 @@ func (s *scanScope) expandedSize(e chplan.Expr) int {
 		if _, done := s.expanded[ref.Name]; !done {
 			s.expanded[ref.Name] = s.expandedSize(def)
 		}
-		n += s.expanded[ref.Name]
+		n = min(n+s.expanded[ref.Name], maxExpandedSize)
 		return true
 	})
 	return n
@@ -965,9 +965,14 @@ func exprSize(e chplan.Expr) int {
 
 // conjunction ANDs preds left to right.
 func conjunction(preds []chplan.Expr) chplan.Expr {
-	out := preds[0]
-	for _, p := range preds[1:] {
-		out = &chplan.Binary{Op: chplan.OpAnd, Left: out, Right: p}
+	return joinOperands(chplan.OpAnd, preds)
+}
+
+// joinOperands folds operands, of which there is at least one, with op.
+func joinOperands(op chplan.BinaryOp, operands []chplan.Expr) chplan.Expr {
+	out := operands[0]
+	for _, operand := range operands[1:] {
+		out = &chplan.Binary{Op: op, Left: out, Right: operand}
 	}
 	return out
 }
@@ -1013,8 +1018,9 @@ func constantKeyOf(m, key chplan.Expr, maps []string) (string, string, bool) {
 
 // logMapColumns names the map columns of the logs table s.
 func logMapColumns(s schema.Logs) []string {
-	var maps []string
-	for _, name := range []string{s.ResourceAttributesColumn, s.AttributesColumn, s.ScopeAttributesColumn} {
+	columns := [...]string{s.ResourceAttributesColumn, s.AttributesColumn, s.ScopeAttributesColumn}
+	maps := make([]string, 0, len(columns))
+	for _, name := range columns {
 		if name != "" {
 			maps = append(maps, name)
 		}

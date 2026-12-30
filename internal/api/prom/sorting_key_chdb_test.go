@@ -23,6 +23,7 @@ import (
 	"github.com/tsouza/cerberus/internal/preflight"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/schema/ddl"
+	"github.com/tsouza/cerberus/internal/telemetry"
 )
 
 // The ORDER BY clauses of the exporter's metrics templates: the v0.157 one
@@ -135,7 +136,7 @@ func TestDeployedMetricsSortingKeyDecidesAggregationInOrder(t *testing.T) {
 				}
 				for i, cols := range groupBys {
 					plan := metricsAggOverScan(table, cols...)
-					got := engine.ProbeQuerySettings(plan, rules, sortingKeyProbeMemCap, strategies).
+					got := engine.ProbeQuerySettings(plan, telemetry.QLPromQL, rules, sortingKeyProbeMemCap, strategies).
 						Settings["optimize_aggregation_in_order"] == 1
 					if got != w.stamped[i] {
 						t.Errorf("%s GROUP BY %v: stamped = %v, want %v", table, cols, got, w.stamped[i])
@@ -143,7 +144,7 @@ func TestDeployedMetricsSortingKeyDecidesAggregationInOrder(t *testing.T) {
 					if w.name != "cerberus" {
 						continue
 					}
-					provisioned := engine.ProbeQuerySettings(plan, rules, sortingKeyProbeMemCap, chsql.SchemaStrategies{}).
+					provisioned := engine.ProbeQuerySettings(plan, telemetry.QLPromQL, rules, sortingKeyProbeMemCap, chsql.SchemaStrategies{}).
 						Settings["optimize_aggregation_in_order"] == 1
 					if got != provisioned {
 						t.Errorf("%s GROUP BY %v: stamped = %v over cerberus's tables, %v under the provisioned key",

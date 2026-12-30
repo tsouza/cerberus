@@ -27,7 +27,7 @@ import (
 // expression, which the production callers supply as a closure.
 const dropKeepValueColumn = "SyntheticValue"
 
-// dropKeepMatches is the per-entry predicate the folds are given.
+// dropKeepMatches is the closure the folds call once per entry.
 func dropKeepMatches(m *labels.Matcher) chplan.Expr {
 	return matcherOn(&chplan.ColumnRef{Name: dropKeepValueColumn}, m)
 }

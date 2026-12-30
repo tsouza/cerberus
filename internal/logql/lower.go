@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -63,22 +64,10 @@ type lowerCtx struct {
 	// `sum by (SeverityText) (rate({}[5m]))` collapsed every row into
 	// one series `{SeverityText:""}` because `SeverityText` is a
 	// top-level otel_logs column, not a key inside the
-	// ResourceAttributes Map. See [pipelineRow.withDetectedLevel] for the wrap
+	// ResourceAttributes Map. See [withDetectedLevel] for the wrap
 	// that consumes this list and [topLevelLogColumnFor] for the
 	// label→column resolution.
 	OuterByLabels []string
-
-	// groupsSamples marks OuterByLabels as the labels the reference groups
-	// the samples of the enclosed range aggregation by where it extracts them
-	// ([groupsAtExtraction]), which [groupedLabel] tells apart from grouping
-	// the series the range aggregation answers.
-	groupsSamples bool
-
-	// variantRange marks the lowering of a range aggregation that is itself
-	// an arm of `variants(...) of (...)`. The reference runs its pipeline
-	// ahead of the arm's extractor, whose grouping then sees no label as
-	// deleted ([groupedLabel]).
-	variantRange bool
 
 	// TextIndexLineFilter is the resolved chopt text_index_line_filter
 	// verdict (cerberus issue #2773), threaded from [LowerOpts] down to
@@ -151,34 +140,88 @@ type lowerCtx struct {
 	// which keeps a `count_over_time` arm and a `bytes_over_time` arm over
 	// one range on the same row stage.
 	variantArmsReadLine bool
+
+	// variantArm marks the lowering of an arm of a `variants(...)` query.
+	variantArm bool
+
+	// labelsRead are the labels anything reads of those the pipeline
+	// leaves ([labelsReadAfterPipeline]); nil when that can be any label.
+	labelsRead labelNames
+
+	// row is the row stage the pipeline's label filters are lowered
+	// onto; see [filterRow].
+	row filterRow
 }
 
-// withOuterGrouping returns a copy of c with OuterByLabels set to the
-// by-clause of the vector aggregation e, when it has one. Used before
-// recursing into e's inner expression so the inner identity can surface any
-// top-level OTel-CH columns the by-clause references.
-func (c lowerCtx) withOuterGrouping(e *syntax.VectorAggregationExpr) lowerCtx {
-	c.groupsSamples = false
-	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		c.OuterByLabels, c.groupsSamples = e.Grouping.Groups, groupsAtExtraction(e)
-	}
-	return c
+// filterRow is the row stage a label filter is lowered onto. level is
+// the stage's normalised `detected_level` column ([defineDetectedLevel]),
+// which a `detected_level` matcher compares instead of re-deriving the
+// level cascade; rows is the stage a duration filter defines its parse's
+// repeated values on ([rowLayers.scope]). The zero value derives the
+// level and inlines every value at the filter.
+type filterRow struct {
+	level chplan.Expr
+	// levelSource is the stage's level source column, or nil. When set,
+	// a `detected_level` equality or inequality reads it through
+	// [levelEqualsExpr], and a regex matcher through [levelMatchesExpr],
+	// instead of level, so the filter reads only the table's columns and
+	// can run where the table is read.
+	levelSource chplan.Expr
+	// levelState is what the stages before the filter did to
+	// `detected_level`.
+	levelState levelState
+	// read is [pipelineRow.stagedRead] of the row the filter is on, or nil.
+	read func(name string) (keyRead, bool)
+	rows *rowLayers
 }
 
-// groupsAtExtraction reports whether the reference pushes e's grouping down
-// into the sample extractor of the range aggregation e aggregates: a `sum` of
-// one that adds up over its series and has no grouping of its own
-// (pkg/logql/syntax/ast.go::canInjectVectorGrouping).
-func groupsAtExtraction(e *syntax.VectorAggregationExpr) bool {
-	inner, ok := e.Left.(*syntax.RangeAggregationExpr)
-	if !ok || inner.Grouping != nil || e.Operation != syntax.OpTypeSum {
-		return false
+// recordLevelMatches is the predicate that m, a `detected_level` matcher,
+// matches the level the record gives the row.
+func (f filterRow) recordLevelMatches(m *labels.Matcher, s schema.Logs) chplan.Expr {
+	var args []chplan.Expr
+	for _, value := range streamLevels(s) {
+		args = append(args, isHeld(value), matcherOn(value, m))
 	}
-	switch inner.Operation {
-	case syntax.OpRangeTypeBytes, syntax.OpRangeTypeBytesRate, syntax.OpRangeTypeSum, syntax.OpRangeTypeRate, syntax.OpRangeTypeCount:
-		return true
+	return fnCall(chplan.FnMultiIf, append(args, f.derivedLevelMatches(m, s))...)
+}
+
+// streamLevels are the values the record's stream has `detected_level` under.
+// The first that is not empty is the label's value, ahead of the derived
+// level: the reference stores that one with the record under another name
+// where the stream has the label ([labelReads]).
+func streamLevels(s schema.Logs) []chplan.Expr {
+	return spelledValues(&chplan.ColumnRef{Name: s.ResourceAttributesColumn}, DetectedLevelLabel)
+}
+
+// derivedLevelMatches is the predicate that m matches the derived level.
+func (f filterRow) derivedLevelMatches(m *labels.Matcher, s schema.Logs) chplan.Expr {
+	switch {
+	case f.levelSource != nil:
+		return levelSourceMatches(f.levelSource, m)
+	case f.levelState.source != nil:
+		return levelSourceMatches(f.levelState.source, m)
+	case f.level != nil:
+		return matcherOn(chplan.CloneExpr(f.level), m)
 	}
-	return false
+	return matcherOn(detectedLevelExpr(s), m)
+}
+
+// definer returns the [defineFunc] one filter defines its values with.
+func (f filterRow) definer() defineFunc {
+	if f.rows == nil {
+		return inlineDefine
+	}
+	return f.rows.scope()
+}
+
+// withOuterByLabels returns a copy of c with OuterByLabels set to
+// labels. Used by [lowerVectorAggregation] before recursing into the
+// inner range aggregation so the inner identity can surface any
+// top-level OTel-CH columns the outer by-clause references.
+func (c lowerCtx) withOuterByLabels(labels []string) lowerCtx {
+	out := c
+	out.OuterByLabels = labels
+	return out
 }
 
 // hasTimeWindow reports whether the context carries a non-degenerate
@@ -423,8 +466,8 @@ const duplicateSuffix = "_extracted"
 // `key=value` text into a `Map(String, String)`; the separator /
 // pair-delimiter / quote arguments mirror Loki's logfmt parser
 // defaults.
-func logfmtMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
-	return concatParsedLabels(prev, logfmtParsedLabels(stream, line))
+func logfmtMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan.Expr {
+	return concatParsedLabels(prev, logfmtParsedLabels(s, line))
 }
 
 // LogfmtParsedLabels returns the `Map(String, String)` of labels a bare
@@ -443,33 +486,33 @@ func logfmtMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) 
 // characters Loki's own decoder would rewrite to `_`, so the two
 // extractors genuinely disagree on the KEY NAMES — `(method='GET')`
 // yields `method` here and `_method` under a Loki-shaped decoder.
-func logfmtParsedLabels(stream streamLabels, line chplan.Expr) chplan.Expr {
-	return renameExtractedOnCollision(stream, extractKVPairs(line))
+func logfmtParsedLabels(s schema.Logs, line chplan.Expr) chplan.Expr {
+	return renameExtractedOnCollision(s, extractKVPairs(line))
 }
 
 // JSONParsedLabels is the `| json` counterpart of [LogfmtParsedLabels]:
 // the top-level key/value pairs a bare `| json` stage contributes, with
 // the collision rename applied. Same single-source-of-truth contract —
 // `/detected_fields` projects it instead of re-parsing bodies in Go.
-func jsonParsedLabels(stream streamLabels, line chplan.Expr) chplan.Expr {
-	return renameExtractedOnCollision(stream, jsonFlattenedMap(line))
+func jsonParsedLabels(s schema.Logs, line chplan.Expr) chplan.Expr {
+	return renameExtractedOnCollision(s, jsonFlattenedMap(line))
 }
 
 // LogfmtParsedLabels is [logfmtParsedLabels] over the stored body.
 func LogfmtParsedLabels(s schema.Logs) chplan.Expr {
-	return logfmtParsedLabels(storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn})
+	return logfmtParsedLabels(s, &chplan.ColumnRef{Name: s.BodyColumn})
 }
 
 // JSONParsedLabels is [jsonParsedLabels] over the stored body.
 func JSONParsedLabels(s schema.Logs) chplan.Expr {
-	return jsonParsedLabels(storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn})
+	return jsonParsedLabels(s, &chplan.ColumnRef{Name: s.BodyColumn})
 }
 
 // concatParsedLabels merges an already-renamed parsed-label map onto the
 // running labels map. Stream-selector labels win on collision because
 // the renamed map has had its colliding keys suffixed already.
 //
-// Together with [mergeParsedFields] this is one of the only two ways to
+// Together with [parsedFieldMap] this is one of the only two ways to
 // build a parser-stage labels merge, and its argument comes from
 // [LogfmtParsedLabels] or [JSONParsedLabels] — the two constructors that
 // apply the collision policy. No parser family can therefore merge
@@ -490,30 +533,29 @@ type parsedField struct {
 	value chplan.Expr
 }
 
-// mergeParsedFields folds a parser stage's statically-known destination
-// identifiers onto the running labels map, applying Loki's collision
-// policy to each name. Used by the parser forms whose destination
-// identifier set is fixed at SQL-emit time — typed `| logfmt foo="..."`,
-// typed `| json foo="..."`, and `| regexp` (named captures) — where the
-// rename is a per-key `if(mapContains(<stream>, '<id>'), '<id>_extracted',
-// '<id>')` evaluated once per row instead of via `mapApply`.
+// mergeParsedFields folds a typed `| logfmt foo="..."` stage's fields onto the
+// running labels map. A name the map holds takes the field's value.
+func mergeParsedFields(prev chplan.Expr, s schema.Logs, fields []parsedField) chplan.Expr {
+	return fnCall(chplan.FnMapMerge, prev, parsedFieldMap(s, fields))
+}
+
+// parsedFieldMap is the map a parser stage extracts fields into, for the parser
+// forms whose destination identifiers are fixed at SQL-emit time: typed
+// `| logfmt foo="..."`, typed `| json foo="..."` and `| regexp`. Each field is
+// under its name or, where the stream has a label of that name, under
+// `<name>_extracted`, a per-key `if(mapContains(<stream>, '<id>'), ...)`
+// evaluated once per row instead of via `mapApply`.
 //
 // Callers hand over the raw identifier, never a pre-built key expression:
 // the rename is this constructor's job, so a new parser family cannot
 // forget it. See [LogfmtParsedLabels] / [JSONParsedLabels] for the
 // dynamic-key counterparts.
-func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedField) chplan.Expr {
+func parsedFieldMap(s schema.Logs, fields []parsedField) chplan.Expr {
 	args := make([]chplan.Expr, 0, len(fields)*2)
 	for _, f := range fields {
-		args = append(args, renameIdentifierOnCollision(stream, f.name), f.value)
+		args = append(args, renameIdentifierOnCollision(s, f.name), f.value)
 	}
-	return &chplan.FuncCall{
-		Fn: chplan.FnMapMerge,
-		Args: []chplan.Expr{
-			prev,
-			&chplan.FuncCall{Fn: chplan.FnMap, Args: args},
-		},
-	}
+	return fnCall(chplan.FnMap, args...)
 }
 
 // logfmtExpressionMergeLabels wraps labelsExpr with a `mapConcat` that
@@ -526,12 +568,12 @@ func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedFie
 // '<id>')` — same conflict-resolution contract as [logfmtMergeLabels],
 // applied at SQL-emit time for each user-chosen identifier since the
 // identifier set is known statically.
-func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
+func logfmtExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| logfmt` form. Treat it as such so we don't drop the
 		// stage entirely.
-		return logfmtMergeLabels(prev, stream, line), nil
+		return logfmtMergeLabels(prev, s, line), nil
 	}
 	kvBase := extractKVPairs(line)
 	fields := make([]parsedField, 0, len(exprs))
@@ -555,8 +597,12 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chp
 			},
 		})
 	}
-	return mergeParsedFields(prev, stream, fields), nil
+	return mergeParsedFields(prev, s, fields), nil
 }
+
+// labelNamesType is the type of a list of label names, with plain String
+// elements whatever the key type of the map they come from.
+const labelNamesType = "Array(String)"
 
 // renameExtractedOnCollision wraps a Map(String,String) expression with
 // a `mapApply` that renames any key that already exists in the stream's
@@ -570,7 +616,15 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chp
 // `| logfmt` and bare `| json`
 // forms, where the extracted-key set is unknown at SQL-emit time so the
 // rename has to happen per-key inside the lambda.
-func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chplan.Expr {
+//
+// The lambda looks the key up in a list of the stream's keys as plain Strings.
+// ClickHouse computes what of a lambda does not depend on its parameters once
+// per row, ahead of it, and copies the result once per element: copying the
+// stream's map, with its LowCardinality keys, takes longer than the extraction.
+func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Expr {
+	streamKeys := fnCall(chplan.FnCast,
+		fnCall(chplan.FnMapKeys, &chplan.ColumnRef{Name: s.ResourceAttributesColumn}),
+		&chplan.LitString{V: labelNamesType})
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapApply,
 		Args: []chplan.Expr{
@@ -582,7 +636,7 @@ func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chpl
 						&chplan.FuncCall{
 							Fn: chplan.FnIf,
 							Args: []chplan.Expr{
-								stream.collides(&chplan.BareIdent{Name: "k"}),
+								fnCall(chplan.FnArrayHas, streamKeys, &chplan.BareIdent{Name: "k"}),
 								&chplan.FuncCall{
 									Fn: chplan.FnConcat,
 									Args: []chplan.Expr{
@@ -602,26 +656,19 @@ func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chpl
 	}
 }
 
-// renameIdentifierOnCollision returns a chplan.Expr that resolves at
-// query time to either `<id>` (when the stream's label set does not
-// contain `<id>`) or `<id>_extracted` (when it does). Applied by
-// [mergeParsedFields] for the typed `| logfmt foo="..."` / typed
-// `| json foo="..."` / `| regexp` lowerings, where each destination
-// identifier is known statically — the rename is a per-key
-// `if(mapContains(<stream>, '<id>'), '<id>_extracted', '<id>')`
-// evaluated once per row instead of via mapApply.
-func renameIdentifierOnCollision(stream streamLabels, id string) chplan.Expr {
-	if stream.has(id) {
-		return &chplan.LitString{V: id + duplicateSuffix}
+// renameIdentifierOnCollision is the name a parser with fixed names writes id
+// under: `<id>_extracted` where the stream has a label of that name, and id
+// elsewhere. A label the stream stores under a dotted spelling of id is one of
+// that name unless its value is empty.
+func renameIdentifierOnCollision(s schema.Logs, id string) chplan.Expr {
+	stream := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
+	held := fnCall(chplan.FnMapContainsKey, stream, &chplan.LitString{V: id})
+	for _, spelling := range labelSpellings(id) {
+		if spelling != id {
+			held = orExpr(held, isHeld(&chplan.MapAccess{Map: stream, Key: &chplan.LitString{V: spelling}}))
+		}
 	}
-	return &chplan.FuncCall{
-		Fn: chplan.FnIf,
-		Args: []chplan.Expr{
-			stream.collides(&chplan.LitString{V: id}),
-			&chplan.LitString{V: id + duplicateSuffix},
-			&chplan.LitString{V: id},
-		},
-	}
+	return fnCall(chplan.FnIf, held, &chplan.LitString{V: id + duplicateSuffix}, &chplan.LitString{V: id})
 }
 
 // extractKVPairs renders the CH built-in
@@ -714,8 +761,8 @@ const (
 // Nested objects stringify to their JSON form rather than flattening to
 // `parent_child` keys — that's an approximation of Loki's bare `| json`
 // semantics; the common flat-object case is exact.
-func jsonBareMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
-	return concatParsedLabels(prev, jsonParsedLabels(stream, line))
+func jsonBareMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan.Expr {
+	return concatParsedLabels(prev, jsonParsedLabels(s, line))
 }
 
 // jsonFlattenedMap renders the `Map(String, String)` of every scalar leaf
@@ -1137,11 +1184,11 @@ const UnexpectedJSONObjectDetail = "expecting json object(6), but it is not"
 // stage's own diagnostics rather than payload-derived keys, so renaming
 // them on collision would hide them from the very filter that looks for
 // them.
-func unpackMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) chplan.Expr {
+func unpackMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapMerge,
 		Args: []chplan.Expr{
-			concatParsedLabels(prev, unpackParsedLabels(stream, line)),
+			concatParsedLabels(prev, unpackParsedLabels(s, line)),
 			unpackErrorMarkers(line),
 		},
 	}
@@ -1152,13 +1199,13 @@ func unpackMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr) 
 // payload contributes, with the collision rename applied and without the
 // merge onto the running map. Same single-source-of-truth contract, so
 // the field surface and the query path read one expression.
-func unpackParsedLabels(stream streamLabels, line chplan.Expr) chplan.Expr {
-	return renameExtractedOnCollision(stream, unpackExtractedMap(line))
+func unpackParsedLabels(s schema.Logs, line chplan.Expr) chplan.Expr {
+	return renameExtractedOnCollision(s, unpackExtractedMap(line))
 }
 
 // UnpackParsedLabels is [unpackParsedLabels] over the stored body.
 func UnpackParsedLabels(s schema.Logs) chplan.Expr {
-	return unpackParsedLabels(storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn})
+	return unpackParsedLabels(s, &chplan.ColumnRef{Name: s.BodyColumn})
 }
 
 // unpackLineExpr renders the line `| unpack` yields: the unescaped
@@ -1359,15 +1406,22 @@ func emptyLabelMap() chplan.Expr {
 // renders `JSONExtractString(Body, <segment...>)` with one variadic
 // argument per path segment — CH treats string segments as object keys
 // and integer segments as array indexes, the same shape Loki's runtime
-// expects. Each destination identifier goes through [mergeParsedFields],
+// expects. Each destination identifier goes through [parsedFieldMap],
 // so one that collides with a stream label lands under
 // `<id>_extracted` and the stream label wins.
-func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
+func jsonExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| json` form. Treat it as such so we don't drop the
 		// stage entirely.
-		return jsonBareMergeLabels(prev, stream, line), nil
+		return jsonBareMergeLabels(prev, s, line), nil
+	}
+	// The reference extracts nothing from a line that does not start as JSON,
+	// and every named label, empty where the path is not there, from one that
+	// does (pkg/logql/log/parser.go::isValidJSONStart).
+	var startsJSON chplan.Expr
+	for _, lead := range []string{"{", "[", `"`} {
+		startsJSON = orExpr(startsJSON, fnCall(chplan.FnStartsWith, chplan.CloneExpr(line), &chplan.LitString{V: lead}))
 	}
 	fields := make([]parsedField, 0, len(exprs))
 	for _, ext := range exprs {
@@ -1386,7 +1440,7 @@ func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chpla
 		}
 		fields = append(fields, parsedField{name: ext.Identifier, value: extract})
 	}
-	return mergeParsedFields(prev, stream, fields), nil
+	return fnCall(chplan.FnMapMerge, prev, fnCall(chplan.FnIf, startsJSON, parsedFieldMap(s, fields), emptyLabelMap())), nil
 }
 
 // jsonExtractStringExpr renders `JSONExtractString(Body, segment1,
@@ -1417,16 +1471,19 @@ func jsonExtractStringExpr(line chplan.Expr, path string) (chplan.Expr, error) {
 // regexpMergeLabels lowers a `| regexp "<pattern>"` stage to a label-map
 // merge. The pattern is compiled in Go so we can discover the
 // named-capture positions (Go's regexp/syntax matches RE2 — the same
-// engine CH uses for regexpExtract). Each named capture becomes a key in
-// a `map(<name>, regexpExtract(Body, <pattern>, <i>), ...)` literal that
-// gets mapConcat'd onto the running labels expression. regexpExtract
-// reads group `i` of the leftmost-first match only — Loki's regexp parser
+// engine CH uses for extractGroups). Each named capture becomes a key in a
+// `map(<name>, extractGroups(Body, <pattern>)[<i>], ...)` literal.
+// extractGroups reads the leftmost-first match only — Loki's regexp parser
 // records only the first match per group on each line — so an every-match
-// function, which diverges from Go on a pattern that can match the empty
-// string, is never needed. Each capture name
-// goes through [mergeParsedFields], so one that collides with a stream
-// label lands under `<name>_extracted` and the stream label wins.
-func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, pattern string) (chplan.Expr, error) {
+// function, which diverges from Go on a pattern that can match the empty string,
+// is never needed. ClickHouse evaluates the one call once for all its readers.
+//
+// A line the pattern does not match gives no label. In one it matches, a group
+// that took no part gives an empty label, as in the reference. A capture named
+// like a stream label lands under `<name>_extracted`, and a label the row holds
+// under the resulting name keeps its value: the reference skips a name an
+// earlier stage extracted.
+func regexpMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Expr, pattern string) (chplan.Expr, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("logql: `| regexp` requires a non-empty pattern")
 	}
@@ -1453,34 +1510,26 @@ func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, 
 	if len(named) == 0 {
 		return nil, fmt.Errorf("logql: `| regexp` pattern %q has no named captures", pattern)
 	}
+	groups := func() chplan.Expr {
+		return fnCall(chplan.FnRegexExtractGroups, chplan.CloneExpr(line), &chplan.LitString{V: pattern})
+	}
 	fields := make([]parsedField, 0, len(named))
 	for _, g := range named {
-		fields = append(fields, parsedField{
-			name: g.name,
-			// regexpExtract(Body, <pattern>, <group>) — group i of the
-			// first match, the one Loki's regexp parser records. A
-			// fresh FuncCall per named capture keeps the chplan tree
-			// free of shared sub-pointers an optimizer rule might
-			// rewrite in place.
-			value: &chplan.FuncCall{
-				Fn: chplan.FnRegexExtractGroup,
-				Args: []chplan.Expr{
-					chplan.CloneExpr(line),
-					&chplan.LitString{V: pattern},
-					&chplan.LitInt{V: int64(g.index)},
-				},
-			},
-		})
+		fields = append(fields, parsedField{name: g.name, value: fnCall(chplan.FnArrayElement, groups(), &chplan.LitInt{V: int64(g.index)})})
 	}
-	return mergeParsedFields(prev, stream, fields), nil
+	matched := &chplan.Binary{Op: chplan.OpNe, Left: fnCall(chplan.FnLength, groups()), Right: &chplan.LitInt{V: 0}}
+	return fnCall(chplan.FnMapUpdate, fnCall(chplan.FnIf, matched, parsedFieldMap(s, fields), emptyLabelMap()), prev), nil
 }
 
 // labelFiltererLower handles `| label="val"` / `| label=~"regex"` and
 // the boolean conjunctions Loki packs into BinaryLabelFilter, lowering
 // one label-filterer tree to (predicate, `__error__` marks). The named
-// label is resolved against row, the labels as the stages before the
-// filter left them ([pipelineRow.labelValue]). define yields the
-// [defineFunc] one filter defines its values with.
+// label is resolved against labelsExpr — initially the schema's
+// ResourceAttributes column, but after a `| logfmt` parser stage a
+// `mapConcat(ResourceAttributes, extractKeyValuePairs(Body, ...))`
+// wrapper so parsed keys are also visible. The schema is threaded so
+// the synthesized `detected_level` label can short-circuit the
+// MapAccess resolution and emit a SeverityText normalisation instead.
 //
 // The marks mirror reference Loki's per-row error
 // stamping (pkg/logql/log/label_filter.go) including the engine's
@@ -1501,19 +1550,19 @@ func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, 
 // humanize.ParseBytes — see durationLabelFilterExpr /
 // numericLabelFilterExpr / bytesLabelFilterExpr). String filters never
 // error in reference Loki, so they contribute no mark.
-func labelFiltererLower(lf syntax.LabelFilterer, row pipelineRow, define func() defineFunc) (chplan.Expr, []labelFilterMark, error) {
+func labelFiltererLower(lf syntax.LabelFilterer, s schema.Logs, labelsExpr chplan.Expr, row filterRow) (chplan.Expr, []labelFilterMark, error) {
 	switch v := lf.(type) {
 	case *syntax.StringLabelFilter:
-		return row.filterMatches(v.Matcher), nil, nil
+		return row.stringFilter(v.Matcher, s, labelsExpr), nil, nil
 	case *syntax.BinaryLabelFilter:
-		if levels, ok := detectedLevelEqualities(lf); ok && row.levelFiltersReadSource && row.synthetic.level.asDerived() {
-			return levelEqualsExpr(row.synthetic.level.levelSource, levels...), nil, nil
+		if levels, ok := detectedLevelEqualities(lf); ok && row.levelSource != nil && row.levelState.asDerived() {
+			return levelEqualsExpr(row.levelSource, levels...), nil, nil
 		}
-		left, leftMarks, err := labelFiltererLower(v.Left, row, define)
+		left, leftMarks, err := labelFiltererLower(v.Left, s, labelsExpr, row)
 		if err != nil {
 			return nil, nil, err
 		}
-		right, rightMarks, err := labelFiltererLower(v.Right, row, define)
+		right, rightMarks, err := labelFiltererLower(v.Right, s, labelsExpr, row)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1532,23 +1581,68 @@ func labelFiltererLower(lf syntax.LabelFilterer, row pipelineRow, define func() 
 		return &chplan.Binary{Op: op, Left: left, Right: right},
 			append(leftMarks, rightMarks...), nil
 	case *syntax.NumericLabelFilter:
-		pred, mark := numericLabelFilterExpr(v, row)
+		pred, mark := numericLabelFilterExpr(v, row.label(v.Name, s, labelsExpr))
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.DurationLabelFilter:
-		pred, mark := durationLabelFilterExpr(v, row, define())
+		pred, mark := durationLabelFilterExpr(v, row.label(v.Name, s, labelsExpr), row.definer())
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.BytesLabelFilter:
-		pred, mark := bytesLabelFilterExpr(v, row, define())
+		pred, mark := bytesLabelFilterExpr(v, row.label(v.Name, s, labelsExpr), row.definer())
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.IPLabelFilter:
 		// `| addr = ip("...")` / `!= ip("...")` — no marks: reference
 		// Loki's IPLabelFilter never stamps `__error__` itself (its
 		// only failure mode is an invalid pattern, rejected at
 		// lowering). See internal/logql/ip.go.
-		pred, err := ipLabelFilterExpr(v, row)
+		pred, err := ipLabelFilterExpr(v, row.ipLabel(v.Label, labelsExpr), labelsExpr)
 		return pred, nil, err
 	}
 	return nil, nil, fmt.Errorf("logql: unsupported label filterer %T", lf)
+}
+
+// stringFilter is the predicate that m matches the row's label of its name.
+func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chplan.Expr) chplan.Expr {
+	switch {
+	case !isDetectedLevelLabel(m.Name):
+	case !f.levelState.asDerived():
+		derived := func() chplan.Expr { return f.recordLevelMatches(m, s) }
+		return andExpr(f.levelState.settles(m, derived, s), f.levelState.matches(m, derived(), labelsExpr))
+	case f.levelSource != nil:
+		return levelSourceMatches(f.levelSource, m)
+	}
+	if f.read != nil && !isDetectedLevelLabel(m.Name) {
+		if got, ok := f.read(m.Name); ok {
+			return foldConditions(matcherOn(got.value, m))
+		}
+	}
+	return labelMatcherToExpr(m, s, labelsExpr, f.level)
+}
+
+// label is what the row holds under name, for a filter that parses the value.
+func (f filterRow) label(name string, s schema.Logs, labelsExpr chplan.Expr) keyRead {
+	if got, ok := f.spelled(name); ok {
+		return got
+	}
+	return keyRead{present: labelPresenceOnMap(s, labelsExpr, name), value: structuredOrStreamLookupOnMap(s, labelsExpr, name)}
+}
+
+// ipLabel is what labelsExpr holds under name, or the row's label where a
+// parser may have written it and the record can store it under another spelling.
+func (f filterRow) ipLabel(name string, labelsExpr chplan.Expr) keyRead {
+	if got, ok := f.spelled(name); ok && got.inMap != nil {
+		return got
+	}
+	return keyRead{present: liveMapPresence(labelsExpr, name), value: &chplan.MapAccess{Map: labelsExpr, Key: &chplan.LitString{V: name}}}
+}
+
+// spelled is [filterRow.read] of a label the record can store under more than
+// one spelling.
+func (f filterRow) spelled(name string) (keyRead, bool) {
+	if f.read == nil || isDetectedLevelLabel(name) || !hasOtherSpellings(name) {
+		return keyRead{}, false
+	}
+	got, ok := f.read(name)
+	return keyRead{present: foldConditions(got.present), value: foldConditions(got.value), inMap: got.inMap}, ok
 }
 
 // detectedLevelEqualities returns the levels lf compares `detected_level`
@@ -1593,10 +1687,9 @@ func detectedLevelEqualities(lf syntax.LabelFilterer) ([]string, bool) {
 // unparseable value keeps-and-marks the row instead of silently
 // falling through as 0 (the prior `toFloat64OrZero` behaviour diverged
 // from reference, which stamps LabelFilterErr).
-func numericLabelFilterExpr(f *syntax.NumericLabelFilter, row pipelineRow) (chplan.Expr, labelFilterMark) {
-	access := row.labelValue(f.Name)
-	parse := newNumericParse(access)
-	exists := row.labelPresence(f.Name)
+func numericLabelFilterExpr(f *syntax.NumericLabelFilter, label keyRead) (chplan.Expr, labelFilterMark) {
+	parse := newNumericParse(label.value)
+	exists := label.presentAs(label.value)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
@@ -1637,10 +1730,10 @@ func numericLabelFilterExpr(f *syntax.NumericLabelFilter, row pipelineRow) (chpl
 // the first row it can't parse — including Go-valid shapes like
 // `291.792µs` on CH 24.8 — aborting the whole query where reference
 // Loki degrades per-row.
-func durationLabelFilterExpr(f *syntax.DurationLabelFilter, row pipelineRow, define defineFunc) (chplan.Expr, labelFilterMark) {
-	access := define("source", row.labelValue(f.Name))
+func durationLabelFilterExpr(f *syntax.DurationLabelFilter, label keyRead, define defineFunc) (chplan.Expr, labelFilterMark) {
+	access := define("source", label.source())
 	parse := newDurationParse(access, define)
-	exists := row.labelPresence(f.Name)
+	exists := label.presentAs(access)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
@@ -1685,10 +1778,10 @@ func durationLabelFilterExpr(f *syntax.DurationLabelFilter, row pipelineRow, def
 // `f * multiplier` arithmetic rather than CH's `parseReadableSize`,
 // which threw on four shapes humanize accepts and rounded where
 // humanize truncates — see [newBytesParse].
-func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, row pipelineRow, define defineFunc) (chplan.Expr, labelFilterMark) {
-	access := define("source", row.labelValue(f.Name))
+func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, label keyRead, define defineFunc) (chplan.Expr, labelFilterMark) {
+	access := define("source", label.source())
 	parse := newBytesParse(access, define)
-	exists := row.labelPresence(f.Name)
+	exists := label.presentAs(access)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
@@ -1729,6 +1822,33 @@ func labelFilterOp(t syntax.LabelFilterType) chplan.BinaryOp {
 	return chplan.OpEq
 }
 
+// labelMatcherToExpr renders a Prometheus-style label Matcher against
+// labelsExpr — the live "labels map" for the current point in the
+// pipeline. Shared between StringLabelFilter and the short-circuit-
+// friendly LineFilterLabelFilter (both embed the same *labels.Matcher).
+//
+// The synthesized `detected_level` label short-circuits the standard
+// MapAccess resolution: instead of reading `<labels>[detected_level]`,
+// the LHS is level — the row stage's normalised level column — or, when
+// level is nil, the `multiIf(...)` normalisation of SeverityText that
+// matches upstream Loki's `normalizeLogLevel` mapping.
+func labelMatcherToExpr(m *labels.Matcher, s schema.Logs, labelsExpr, level chplan.Expr) chplan.Expr {
+	var lhs chplan.Expr
+	switch {
+	case isDetectedLevelLabel(m.Name) && level != nil:
+		lhs = level
+	case isDetectedLevelLabel(m.Name):
+		lhs = detectedLevelExpr(s)
+	default:
+		lhs = structuredOrStreamLookupOnMap(s, labelsExpr, m.Name)
+	}
+	return &chplan.Binary{
+		Op:    matchOp(m.Type),
+		Left:  lhs,
+		Right: &chplan.LitString{V: m.Value},
+	}
+}
+
 // attributeLookupExpr returns the chplan.Expr that resolves an
 // underscored Loki label `key` against the live `labelsMap` (the
 // schema's ResourceAttributes column or a `mapConcat(...)` wrapping it
@@ -1753,7 +1873,24 @@ func attributeLookupExpr(labelsMap chplan.Expr, key string) chplan.Expr {
 	if !format.PromLabelNeedsDottedFallback(key) {
 		return &chplan.MapAccess{Map: labelsMap, Key: &chplan.LitString{V: key}}
 	}
-	return qlcommon.OTelDottedFallbackChain(labelsMap, labelSpellings(key))
+	// Dotted-fallback is meaningful only when `labelsMap` points at an
+	// OTel-shaped map column directly — that's where keys can be stored
+	// in dotted form. After a parser stage (`| logfmt`, `| json`) the
+	// labels map is a mapConcat(...) / mapApply(...) wrapper, or the
+	// column a row layer defines for it ([pipelineLabelsAlias]), whose
+	// extracted keys come from the log payload, NOT from OTel semantic
+	// conventions, so dotted-fallback would only add lookups of the
+	// payload map under spellings the parser never writes. Restrict the
+	// fallback to bare ColumnRef carriers other than a pipeline labels
+	// column; everything else takes the single-MapAccess fast path.
+	if col, isBareCol := labelsMap.(*chplan.ColumnRef); !isBareCol || strings.HasPrefix(col.Name, pipelineLabelsAliasPrefix) {
+		return &chplan.MapAccess{Map: labelsMap, Key: &chplan.LitString{V: key}}
+	}
+	candidates := format.PromLabelToOTelCandidates(key)
+	if len(candidates) <= 1 {
+		return &chplan.MapAccess{Map: labelsMap, Key: &chplan.LitString{V: key}}
+	}
+	return qlcommon.OTelDottedFallbackChain(labelsMap, candidates)
 }
 
 // attributeLookupColumn is the column-name convenience wrapper for
@@ -1827,12 +1964,7 @@ func attributeLookupColumn(col, key string) chplan.Expr {
 // [buildMatchersPredicate] keep resolving against ResourceAttributes
 // alone — only pipeline label-filters and groupings coalesce.
 func structuredOrStreamLookup(s schema.Logs, key string) chplan.Expr {
-	return structuredOver(s, key, attributeLookupColumn(s.ResourceAttributesColumn, key))
-}
-
-// structuredOver is the value of label key where the structured metadata
-// holds it, and streamSide where it does not.
-func structuredOver(s schema.Logs, key string, streamSide chplan.Expr) chplan.Expr {
+	streamSide := attributeLookupColumn(s.ResourceAttributesColumn, key)
 	if s.AttributesColumn == "" {
 		// Custom schema with no structured-metadata column: nothing to
 		// coalesce, fall back to the stream-label lookup unchanged.
@@ -1857,21 +1989,96 @@ func structuredOver(s schema.Logs, key string, streamSide chplan.Expr) chplan.Ex
 // candidate (`cerberus.ql`) is a key in the map, so the value-side
 // lookup and the presence guard agree on which candidate they read.
 func structuredMetadataPresence(s schema.Logs, key string) chplan.Expr {
-	return mapHasLabel(&chplan.ColumnRef{Name: s.AttributesColumn}, key)
-}
-
-// mapHasLabel is the predicate that m holds label key in any spelling.
-func mapHasLabel(m chplan.Expr, key string) chplan.Expr {
-	return mapHasAny(m, labelSpellings(key))
-}
-
-// mapHasAny is the predicate that m holds one of keys.
-func mapHasAny(m chplan.Expr, keys []string) chplan.Expr {
+	col := &chplan.ColumnRef{Name: s.AttributesColumn}
+	candidates := []string{key}
+	if format.PromLabelNeedsDottedFallback(key) {
+		candidates = format.PromLabelToOTelCandidates(key)
+	}
 	var out chplan.Expr
-	for _, c := range keys {
-		out = orExpr(out, fnCall(chplan.FnMapContainsKey, m, &chplan.LitString{V: c}))
+	for _, c := range candidates {
+		has := &chplan.FuncCall{
+			Fn:   chplan.FnMapContainsKey,
+			Args: []chplan.Expr{col, &chplan.LitString{V: c}},
+		}
+		if out == nil {
+			out = has
+			continue
+		}
+		out = &chplan.Binary{Op: chplan.OpOr, Left: out, Right: has}
 	}
 	return out
+}
+
+// structuredOrStreamLookupOnMap is the labels-map-carrier variant of
+// [structuredOrStreamLookup] used by the pipeline label-filter sites,
+// where the live labels map (`labelsExpr`) may already be a
+// parser-stage `mapConcat(...)` wrapper rather than the bare
+// ResourceAttributes column.
+//
+//   - No parser stage ran (labelsExpr is the bare ResourceAttributes
+//     column): resolve with full precedence
+//     structured-metadata > stream via [structuredOrStreamLookup].
+//   - A parser stage ran (labelsExpr is a mapConcat wrapper whose
+//     extracted keys are the parsed labels, which already SHADOW the
+//     stream labels): parsed labels must win over structured metadata
+//     (reference precedence parsed > structured > stream), so resolve
+//     the parsed/stream side from the live map first and only fall back
+//     to structured metadata when the live map does NOT carry the key.
+func structuredOrStreamLookupOnMap(s schema.Logs, labelsExpr chplan.Expr, key string) chplan.Expr {
+	if col, ok := labelsExpr.(*chplan.ColumnRef); ok && col.Name == s.ResourceAttributesColumn {
+		return structuredOrStreamLookup(s, key)
+	}
+	// Parser-merged labels map: parsed (and stream, folded into the
+	// merge base) keys take precedence; structured metadata fills the
+	// gap for keys the parser did not extract.
+	parsedOrStream := attributeLookupExpr(labelsExpr, key)
+	if s.AttributesColumn == "" {
+		return parsedOrStream
+	}
+	return &chplan.FuncCall{
+		Fn: chplan.FnIf,
+		Args: []chplan.Expr{
+			liveMapPresence(labelsExpr, key),
+			parsedOrStream,
+			attributeLookupColumn(s.AttributesColumn, key),
+		},
+	}
+}
+
+// liveMapPresence returns the "is `key` present in the live labels map"
+// guard for [structuredOrStreamLookupOnMap]'s parser-merged branch. The
+// live map already folds stream labels (the merge base) under any
+// parser-extracted keys, so presence here means "the parsed-or-stream
+// resolution has a value" — and only its absence defers to structured
+// metadata.
+func liveMapPresence(labelsExpr chplan.Expr, key string) chplan.Expr {
+	return &chplan.FuncCall{
+		Fn:   chplan.FnMapContainsKey,
+		Args: []chplan.Expr{labelsExpr, &chplan.LitString{V: key}},
+	}
+}
+
+// labelPresenceOnMap returns the "is `key` resolvable as a label at this
+// point in the pipeline" guard, with the SAME category coverage as
+// [structuredOrStreamLookupOnMap]: present in the live labels map
+// (stream label or parser-extracted) OR present in the structured-
+// metadata (LogAttributes) map. Used by [durationLabelFilterExpr], where
+// reference Loki DROPS the row when the named label is absent — and a
+// structured-metadata-only key must now count as present so the
+// duration comparison runs against its value rather than the row being
+// dropped.
+func labelPresenceOnMap(s schema.Logs, labelsExpr chplan.Expr, key string) chplan.Expr {
+	live := liveMapPresence(labelsExpr, key)
+	if s.AttributesColumn == "" {
+		return live
+	}
+	// Present in the live map (stream label, or parser-extracted when a
+	// parser stage wrapped it) OR present in structured metadata.
+	return &chplan.Binary{
+		Op:    chplan.OpOr,
+		Left:  live,
+		Right: structuredMetadataPresence(s, key),
+	}
 }
 
 // lowerLineFilter handles `|=`, `!=`, `|~`, `!~` against the Body column.

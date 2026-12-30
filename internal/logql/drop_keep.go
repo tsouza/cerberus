@@ -27,7 +27,8 @@ const (
 // distinguishing two streams has to erase it BEFORE the group-by, or
 // ClickHouse aggregates the streams separately and the caller gets two
 // series where Loki returns one (issue #1491). The rules, as a ClickHouse
-// `mapFilter` predicate:
+// `mapFilter` predicate, over every spelling a key can store the label under
+// ([keyIsLabel]):
 //
 //   - `| drop`: a bare entry removes the named key; a matcher entry
 //     (`| drop x="v"`) removes it only when the value also matches.
@@ -58,9 +59,9 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 			// enclosing `by (...)` reads it from there.
 			var names []string
 			for _, f := range st.Formats {
-				names = append(names, f.Name)
+				names = append(names, labelSpellings(f.Name)...)
 				if f.Rename {
-					names = append(names, f.Value)
+					names = append(names, labelSpellings(f.Value)...)
 				}
 			}
 			identity = mapFilterExpr(identity, &chplan.FuncCall{
@@ -91,9 +92,9 @@ func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr
 // A nil predicate with `false` means no entry can ever match, i.e. the
 // stage drops the key on every row.
 //
-// Reserved error labels are not consulted: [specialLabelKeyPredicate]'s
-// always-kept set is real map keys, and no synthetic identity key is a
-// member of it.
+// matches is the predicate that a matcher of key matches its value. Reserved
+// error labels, which `| keep` always retains ([specialLabelKeyPredicate]),
+// are not consulted: the callers never ask for one.
 func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches func(*labels.Matcher) chplan.Expr) (chplan.Expr, bool) {
 	if len(entries) == 0 {
 		return nil, true
@@ -117,6 +118,11 @@ func keepPredicateForKey(entries []syntax.NamedLabelMatcher, key string, matches
 		pred = &chplan.Binary{Op: chplan.OpOr, Left: pred, Right: next}
 	}
 	return pred, false
+}
+
+// matcherOn is value compared as m compares a label's value.
+func matcherOn(value chplan.Expr, m *labels.Matcher) chplan.Expr {
+	return &chplan.Binary{Op: matchOp(m.Type), Left: value, Right: &chplan.LitString{V: m.Value}}
 }
 
 // andExpr AND-folds `next` onto `pred`, treating a nil `pred` as "no
@@ -175,32 +181,34 @@ func projectionEntryMatches(e syntax.NamedLabelMatcher) chplan.Expr {
 		return keyIsLabel(e.Name)
 	}
 	return &chplan.Binary{
-		Op:    chplan.OpAnd,
-		Left:  keyIsLabel(e.Matcher.Name),
-		Right: matcherOn(&chplan.BareIdent{Name: projectionValueParam}, e.Matcher),
+		Op:   chplan.OpAnd,
+		Left: keyIsLabel(e.Matcher.Name),
+		Right: &chplan.Binary{
+			Op:    matchOp(e.Matcher.Type),
+			Left:  &chplan.BareIdent{Name: projectionValueParam},
+			Right: &chplan.LitString{V: e.Matcher.Value},
+		},
 	}
 }
 
 // specialLabelKeyPredicate matches the reserved error labels `| keep`
 // always retains.
 func specialLabelKeyPredicate() chplan.Expr {
-	list := make([]chplan.Expr, len(specialLabels))
-	for i, name := range specialLabels {
-		list[i] = &chplan.LitString{V: name}
+	return &chplan.InList{
+		Left: &chplan.BareIdent{Name: projectionKeyParam},
+		List: []chplan.Expr{
+			&chplan.LitString{V: syntax.ErrorLabel},
+			&chplan.LitString{V: syntax.ErrorDetailsLabel},
+			&chplan.LitString{V: syntax.PreserveErrorLabel},
+		},
 	}
-	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}
 }
 
-// specialLabels are the reserved error labels.
-var specialLabels = []string{syntax.ErrorLabel, syntax.ErrorDetailsLabel, syntax.PreserveErrorLabel}
-
-// keyIn matches a map entry whose key is one of names, in any spelling.
+// keyIn matches a map entry whose key is one of names.
 func keyIn(names []string) chplan.Expr {
-	var list []chplan.Expr
-	for _, n := range names {
-		for _, c := range labelSpellings(n) {
-			list = append(list, &chplan.LitString{V: c})
-		}
+	list := make([]chplan.Expr, len(names))
+	for i, n := range names {
+		list[i] = &chplan.LitString{V: n}
 	}
 	return &chplan.InList{Left: &chplan.BareIdent{Name: projectionKeyParam}, List: list}
 }

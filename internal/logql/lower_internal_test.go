@@ -59,8 +59,8 @@ func TestHasTimeWindowAsymmetric(t *testing.T) {
 // out on patterns LogQL accepts. Flipping the connective to `&&` keeps
 // the i==0 skip but lets every positional subexp leak through.
 //
-// The returned expression is a `mapConcat(prev, map(<key>, <val>, ...))`
-// FuncCall — the inner `map(...)` must carry exactly `2*len(named)` args.
+// The returned expression is a `mapUpdate(if(match(...), map(<key>, <val>, ...),
+// <empty>), prev)` FuncCall — the inner `map(...)` must carry exactly `2*len(named)` args.
 // We pin both directions: (a) the inner map has 2 args (one named
 // capture, key+value), (b) every other arg of that map is a non-empty
 // string literal (so unnamed subexps with `n == ""` did not leak in
@@ -77,7 +77,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	// the "duplicate named capture" error on the second empty name.
 	pattern := `(\d+)-(\d+) (?P<name>\w+)`
 
-	expr, err := regexpMergeLabels(nil, storedStreamLabels(s), &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
+	expr, err := regexpMergeLabels(nil, s, &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
 	if err != nil {
 		t.Fatalf("regexpMergeLabels(%q) returned error: %v — unnamed subexps leaked into the duplicate-check map", pattern, err)
 	}
@@ -87,18 +87,22 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 
 	outer, ok := expr.(*chplan.FuncCall)
 	if !ok {
-		t.Fatalf("regexpMergeLabels(%q) returned %T, want *chplan.FuncCall (mapConcat)", pattern, expr)
+		t.Fatalf("regexpMergeLabels(%q) returned %T, want *chplan.FuncCall (mapUpdate)", pattern, expr)
 	}
-	if outer.Fn != chplan.FnMapMerge {
-		t.Fatalf("regexpMergeLabels(%q) outer FuncCall.Fn = %q, want %q", pattern, outer.Fn, chplan.FnMapMerge)
+	if outer.Fn != chplan.FnMapUpdate {
+		t.Fatalf("regexpMergeLabels(%q) outer FuncCall.Fn = %q, want %q", pattern, outer.Fn, chplan.FnMapUpdate)
 	}
 	if len(outer.Args) != 2 {
-		t.Fatalf("regexpMergeLabels(%q) mapConcat has %d args, want 2", pattern, len(outer.Args))
+		t.Fatalf("regexpMergeLabels(%q) mapUpdate has %d args, want 2", pattern, len(outer.Args))
 	}
 
-	inner, ok := outer.Args[1].(*chplan.FuncCall)
+	matched, ok := outer.Args[0].(*chplan.FuncCall)
+	if !ok || matched.Fn != chplan.FnIf || len(matched.Args) != 3 {
+		t.Fatalf("regexpMergeLabels(%q) Args[0] is %#v, want if(match(...), map(...), <empty>)", pattern, outer.Args[0])
+	}
+	inner, ok := matched.Args[1].(*chplan.FuncCall)
 	if !ok {
-		t.Fatalf("regexpMergeLabels(%q) inner Args[1] is %T, want *chplan.FuncCall (map)", pattern, outer.Args[1])
+		t.Fatalf("regexpMergeLabels(%q) extracted fields are %T, want *chplan.FuncCall (map)", pattern, matched.Args[1])
 	}
 	if inner.Fn != chplan.FnMap {
 		t.Fatalf("regexpMergeLabels(%q) inner FuncCall.Fn = %q, want %q", pattern, inner.Fn, chplan.FnMap)
@@ -112,7 +116,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	}
 
 	// First arg is the destination key. Each capture name goes through
-	// the stream-label collision rename (see mergeParsedFields), so the
+	// the stream-label collision rename (see parsedFieldMap), so the
 	// key is an `if(mapContains(<stream>, '<name>'), '<name>_extracted',
 	// '<name>')` call rather than a bare literal. Args[2] is the
 	// no-collision branch — the capture name itself. Confirm it's the

@@ -36,6 +36,11 @@
       "ceiling_bytes": 134656699
     },
     {
+      "name": "logql_window_adaptive_aggregator",
+      "max_of_n_bytes": 61898958,
+      "ceiling_bytes": 92848437
+    },
+    {
       "name": "merge_plan_filters_withheld_level_filter",
       "max_of_n_bytes": 47662838,
       "ceiling_bytes": 71494257

@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// `ch-server-safety-shard (rest)` (strict-scan.yml) was cancelled at its job
-// timeout with every test passing (#4400). The leg pulls about a dozen pinned
+// A `ch-server-safety-shard` leg (strict-scan.yml) was cancelled at its job
+// timeout with every test passing (#4400). It pulled about a dozen pinned
 // ClickHouse images from the ghcr.io mirror through `_pull-retry`'s bounded
-// pool, then runs test/chserver. The pulls usually take about 2 minutes; on a slow registry
+// pool, then ran test/chserver. The pulls usually take about 2 minutes; on a slow registry
 // they took 9 to 13.5, and with the job's one budget shared between the two,
 // a slow pull spent the time the tests needed.
 //
@@ -51,7 +51,7 @@ const (
 	slowestShardPullPhase = 13*time.Minute + 30*time.Second
 
 	// shardSetupAllowance is the time the shard's steps before the pulls may
-	// take: the checkout, the disk reclaim, Go, just and the registry login.
+	// take: the checkout, Go, just and the registry login.
 	// They took 3 to 7 minutes in the runs measured.
 	shardSetupAllowance = 10 * time.Minute
 )

@@ -19,7 +19,7 @@ func parseProjectionExpr(t *testing.T, q string) syntax.Expr {
 	return expr
 }
 
-// TestSyntheticLevel_ProjectionOutcomes pins issue #1607:
+// TestLevelAfterPipeline_ProjectionOutcomes pins issue #1607:
 // the synthesized `detected_level` is ordinary structured metadata in
 // reference Loki, so a `| drop` / `| keep` stage projects it exactly
 // like an indexed label. Cerberus splices it into the identity map
@@ -39,7 +39,7 @@ func parseProjectionExpr(t *testing.T, q string) syntax.Expr {
 // unconditional cascade: the old static gate only recognised a BARE
 // `| drop detected_level` and a keep list that named the key, and it
 // had no way to express a per-row decision at all.
-func TestSyntheticLevel_ProjectionOutcomes(t *testing.T) {
+func TestLevelAfterPipeline_ProjectionOutcomes(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
@@ -58,7 +58,7 @@ func TestSyntheticLevel_ProjectionOutcomes(t *testing.T) {
 		}
 		fc, ok := e.(*chplan.FuncCall)
 		if !ok {
-			t.Fatalf("projected level -> %T, want *chplan.FuncCall or nil", e)
+			t.Fatalf("the level left -> %T, want *chplan.FuncCall or nil", e)
 		}
 		switch fc.Fn {
 		case chplan.FnIf:
@@ -74,7 +74,7 @@ func TestSyntheticLevel_ProjectionOutcomes(t *testing.T) {
 		case chplan.FnMultiIf:
 			return unconditional
 		default:
-			t.Fatalf("projected level -> FuncCall %q, want if / multiIf", fc.Fn)
+			t.Fatalf("the level left -> FuncCall %q, want if / multiIf", fc.Fn)
 			return ""
 		}
 	}
@@ -104,27 +104,27 @@ func TestSyntheticLevel_ProjectionOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
-			got := classify(t, pipelineRowForTest(t, parseProjectionExpr(t, tc.query), s).synthetic.level.projected())
+			got := classify(t, levelAfterPipeline(t, parseProjectionExpr(t, tc.query), detectedLevelExpr(s)))
 			if got != tc.want {
-				t.Errorf("the level %q leaves = %s, want %s — %s", tc.query, got, tc.want, tc.why)
+				t.Errorf("level after %s = %s, want %s — %s", tc.query, got, tc.want, tc.why)
 			}
 		})
 	}
 }
 
-// TestSyntheticLevel_MultipleKeepEntriesOr pins that two
+// TestLevelAfterPipeline_MultipleKeepEntriesOr pins that two
 // keep entries naming the level with different values compose as OR,
 // not AND: `| keep detected_level="info", detected_level="warn"` keeps
 // a row whose level is EITHER, and an AND fold would keep neither.
-func TestSyntheticLevel_MultipleKeepEntriesOr(t *testing.T) {
+func TestLevelAfterPipeline_MultipleKeepEntriesOr(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
 	expr := parseProjectionExpr(t, `{job="api"} | keep detected_level="info", detected_level="warn"`)
 
-	got, ok := pipelineRowForTest(t, expr, s).synthetic.level.projected().(*chplan.FuncCall)
+	got, ok := levelAfterPipeline(t, expr, detectedLevelExpr(s)).(*chplan.FuncCall)
 	if !ok || got.Fn != chplan.FnIf {
-		t.Fatalf("projected level -> %#v, want an if(...) FuncCall", got)
+		t.Fatalf("the level left -> %#v, want an if(...) FuncCall", got)
 	}
 	pred, ok := got.Args[0].(*chplan.Binary)
 	if !ok {
@@ -136,20 +136,20 @@ func TestSyntheticLevel_MultipleKeepEntriesOr(t *testing.T) {
 	}
 }
 
-// TestSyntheticLevel_TwoDropMatchersAnd is the complement:
+// TestLevelAfterPipeline_TwoDropMatchersAnd is the complement:
 // two `| drop` value matchers each REMOVE a row's label, so the
 // survival predicate is the conjunction of both negations. An OR fold
 // would keep the label on rows the first matcher already removed it
 // from.
-func TestSyntheticLevel_TwoDropMatchersAnd(t *testing.T) {
+func TestLevelAfterPipeline_TwoDropMatchersAnd(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
 	expr := parseProjectionExpr(t, `{job="api"} | drop detected_level="info", detected_level="warn"`)
 
-	got, ok := pipelineRowForTest(t, expr, s).synthetic.level.projected().(*chplan.FuncCall)
+	got, ok := levelAfterPipeline(t, expr, detectedLevelExpr(s)).(*chplan.FuncCall)
 	if !ok || got.Fn != chplan.FnIf {
-		t.Fatalf("projected level -> %#v, want an if(...) FuncCall", got)
+		t.Fatalf("the level left -> %#v, want an if(...) FuncCall", got)
 	}
 	pred, ok := got.Args[0].(*chplan.Binary)
 	if !ok {
@@ -161,45 +161,51 @@ func TestSyntheticLevel_TwoDropMatchersAnd(t *testing.T) {
 	}
 }
 
-// TestSyntheticLabel_EmptyKeepIsIdentity mirrors
+// TestLevelAfterPipeline_EmptyKeepIsIdentity mirrors
 // [TestNarrowIdentityByProjection_EmptyKeepIsIdentity] for the
 // synthetic-key half: a zero-entry `| keep` keeps EVERYTHING. The
-// grammar has no source spelling for it, so the stage's entries are given
+// grammar has no source spelling for it, so the stage is built
 // directly. The inverted reading would delete the level from every
 // series.
-func TestSyntheticLabel_EmptyKeepIsIdentity(t *testing.T) {
+func TestLevelAfterPipeline_EmptyKeepIsIdentity(t *testing.T) {
 	t.Parallel()
 
 	value := &chplan.LitString{V: "sentinel"}
-	got := syntheticLabel{name: DetectedLevelLabel, value: value}.keep(nil)
-	if !got.asDerived() || !got.projected().Equal(value) {
-		t.Errorf("empty keep list changed the label to %#v; want it untouched", got)
+	got := levelAfterPipeline(t, &syntax.PipelineExpr{MultiStages: []syntax.StageExpr{&syntax.KeepLabelsExpr{}}}, value)
+	if got != chplan.Expr(value) {
+		t.Errorf("empty keep list rewrote the value to %#v; want it untouched", got)
 	}
 }
 
-// TestSyntheticLabel_FreshValuePerUse pins that a conditional outcome, which
-// puts the value in both the predicate and the retained branch, does not
-// alias one plan node into two live positions, which is exactly what the
-// chplan tree forbids.
-func TestSyntheticLabel_FreshValuePerUse(t *testing.T) {
+// TestLevelAfterPipeline_FreshValuePerUse pins that a conditional outcome,
+// which holds the value in both the predicate and the retained branch, holds
+// two nodes: aliasing one plan node into two live positions is exactly what
+// the chplan tree forbids.
+func TestLevelAfterPipeline_FreshValuePerUse(t *testing.T) {
 	t.Parallel()
 
-	stage := parseProjectionExpr(t, `{job="api"} | drop detected_level="info"`).(*syntax.PipelineExpr).MultiStages[0]
-	label := syntheticLabel{name: DetectedLevelLabel, value: &chplan.LitString{V: "v"}}
-	got := label.drop(stage.(*syntax.DropLabelsExpr).Matchers()).projected()
+	got := levelAfterPipeline(t, parseProjectionExpr(t, `{job="api"} | drop detected_level="info"`), &chplan.LitString{V: "v"})
 	fc, ok := got.(*chplan.FuncCall)
 	if !ok || fc.Fn != chplan.FnIf {
-		t.Fatalf("projected -> %#v, want an if(...) FuncCall", got)
+		t.Fatalf("the level left -> %#v, want an if(...) FuncCall", got)
 	}
 	not, ok := fc.Args[0].(*chplan.FuncCall)
 	if !ok || not.Fn != chplan.FnNot {
 		t.Fatalf("if(...) predicate = %#v, want not(...)", fc.Args[0])
 	}
-	cmp, ok := not.Args[0].(*chplan.Binary)
-	if !ok {
-		t.Fatalf("not(...) operand = %T, want *chplan.Binary", not.Args[0])
+	matches, ok := not.Args[0].(*chplan.FuncCall)
+	if !ok || matches.Fn != chplan.FnMultiIf {
+		t.Fatalf("not(...) operand = %#v, want multiIf(...)", not.Args[0])
 	}
-	if cmp.Left == fc.Args[1] {
+	cmp, ok := matches.Args[len(matches.Args)-1].(*chplan.Binary)
+	if !ok {
+		t.Fatalf("the derived level's predicate = %T, want *chplan.Binary", matches.Args[len(matches.Args)-1])
+	}
+	retained, ok := fc.Args[1].(*chplan.FuncCall)
+	if !ok || retained.Fn != chplan.FnMultiIf {
+		t.Fatalf("if(...) retained branch = %#v, want multiIf(...)", fc.Args[1])
+	}
+	if cmp.Left == retained.Args[len(retained.Args)-1] {
 		t.Error("the predicate's value node is the SAME pointer as the retained branch's")
 	}
 }
@@ -213,14 +219,14 @@ func TestSyntheticLabel_FreshValuePerUse(t *testing.T) {
 func TestLevelAwareRangeGroupKey_RemovedLevelCollapsesToEmpty(t *testing.T) {
 	t.Parallel()
 
-	row := pipelineRowForTest(t, parseProjectionExpr(t, `{job="api"} | drop detected_level`), schema.DefaultOTelLogs())
+	s := schema.DefaultOTelLogs()
 	for _, label := range []string{"detected_level", "level"} {
 		t.Run(label, func(t *testing.T) {
 			t.Parallel()
-			got := levelAwareRangeGroupKey(label, row)
+			got := levelAwareRangeGroupKey(label, s, func() chplan.Expr { return nil })
 			lit, ok := got.(*chplan.LitString)
 			if !ok {
-				t.Fatalf("levelAwareRangeGroupKey(%q, no level) -> %T, want *chplan.LitString", label, got)
+				t.Fatalf("levelAwareRangeGroupKey(%q, nil-level) -> %T, want *chplan.LitString", label, got)
 			}
 			if lit.V != "" {
 				t.Errorf("group key = %q, want the empty string", lit.V)
@@ -236,9 +242,10 @@ func TestLevelAwareRangeGroupKey_RemovedLevelCollapsesToEmpty(t *testing.T) {
 func TestLevelAwareRangeGroupKey_UsesProjectedValue(t *testing.T) {
 	t.Parallel()
 
-	row := pipelineRowForTest(t, parseProjectionExpr(t, `{job="api"} | drop detected_level="info"`), schema.DefaultOTelLogs())
-	want := row.synthetic.level.projected()
-	if got := levelAwareRangeGroupKey("level", row); !got.Equal(want) {
-		t.Errorf("levelAwareRangeGroupKey -> %#v, want the projected value %#v", got, want)
+	s := schema.DefaultOTelLogs()
+	sentinel := &chplan.LitString{V: "projected"}
+	got := levelAwareRangeGroupKey("level", s, func() chplan.Expr { return sentinel })
+	if got != chplan.Expr(sentinel) {
+		t.Errorf("levelAwareRangeGroupKey -> %#v, want the projected value verbatim", got)
 	}
 }

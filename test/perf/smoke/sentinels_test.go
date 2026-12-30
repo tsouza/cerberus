@@ -14,7 +14,7 @@ import (
 // broken request in the real-ClickHouse integration lane, where a driver
 // error is much more expensive to root-cause than this unit check.
 func TestSentinels_Roster(t *testing.T) {
-	const wantCount = 11
+	const wantCount = 12
 	if len(Sentinels) != wantCount {
 		t.Fatalf("len(Sentinels) = %d, want %d", len(Sentinels), wantCount)
 	}
@@ -251,6 +251,24 @@ func TestSentinels_MetadataSpillStampsAreAsserted(t *testing.T) {
 	if len(s.AbsentQuerySettings) != 1 || s.AbsentQuerySettings[0] != settingMaxBytesBeforeExternalDistinct {
 		t.Errorf("metadata_spill sentinel AbsentQuerySettings = %v; want [%s]",
 			s.AbsentQuerySettings, settingMaxBytesBeforeExternalDistinct)
+	}
+}
+
+// TestSentinels_LogQLWindowStampsAreAsserted pins what makes the LogQL window
+// sentinel falsifiable: on the 26.9 tier's "auto" lane it requires the
+// adaptive aggregator's byte limit off and the aggregator's own switch
+// absent, over a query whose every line is a series of its own.
+func TestSentinels_LogQLWindowStampsAreAsserted(t *testing.T) {
+	s := distinctSpillFloorSentinel(t, "logql_window_adaptive_aggregator")
+	if s.Optimizations != "" || !strings.HasPrefix(s.Path, "/loki/") {
+		t.Errorf("sentinel resolves %q on %s; want the auto lane of the Loki head", s.Optimizations, s.Path)
+	}
+	const cap1GiB int64 = 1 << 30
+	if got := s.RequiredSettings(cap1GiB); len(got) != 1 || got["adaptive_aggregator_freeze_threshold_bytes"] != "0" {
+		t.Errorf("RequiredSettings = %v; want adaptive_aggregator_freeze_threshold_bytes = 0 alone", got)
+	}
+	if got := s.AbsentQuerySettings; len(got) != 1 || got[0] != "enable_adaptive_aggregator" {
+		t.Errorf("AbsentQuerySettings = %v; want [enable_adaptive_aggregator]", got)
 	}
 }
 
