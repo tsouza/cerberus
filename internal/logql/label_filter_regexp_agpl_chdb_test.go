@@ -80,6 +80,26 @@ func TestLabelFilterRegexpMatchesReference(t *testing.T) {
 	}
 }
 
+// TestLabelFilterRegexpKeepsAnyValueBesideALiteral requires Loki's own lines of
+// a filter with a `.*` beside a literal that Loki looks for anywhere in the
+// value: `neu` has the `eu` of `eu.*`.
+func TestLabelFilterRegexpKeepsAnyValueBesideALiteral(t *testing.T) {
+	job := map[string]string{"job": "a"}
+	db, streams := filteredLogs(t, []filteredRecord{
+		{job, nil, "absent"},
+		{job, map[string]string{"region": "neu"}, "contains"},
+		{job, map[string]string{"region": "eu"}, "equals"},
+	})
+	for _, expr := range []string{`eu.*|.*`, `eu|eu-1|.*`} {
+		for op, want := range map[string][]string{`=~`: {"contains", "equals"}, `!~`: {"absent"}} {
+			q := fmt.Sprintf("{job=\"a\"} | region%s`%s`", op, expr)
+			if got := requireReferenceLines(t, db, streams, q); !slices.Equal(got, want) {
+				t.Errorf("%s: the reference answers %q, want %q", q, got, want)
+			}
+		}
+	}
+}
+
 // TestLabelFilterRegexpOverFixtureMatchesReference requires Loki's own lines of
 // the query and the seed of label_filter_regex_literal_set_absent_label.txtar,
 // whose seed the spec layer cannot show to Loki: it has structured metadata.

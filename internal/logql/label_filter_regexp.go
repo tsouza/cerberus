@@ -8,8 +8,12 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 )
 
-// anyValuePattern matches every value of a label.
-const anyValuePattern = ".*"
+const (
+	// anyValuePattern matches every value of a label, and no label.
+	anyValuePattern = ".*"
+	// anyLabelPattern matches every value of a label.
+	anyLabelPattern = ".+"
+)
 
 // labelFilterMatcher is m, the matcher of a label filter, with its regular
 // expression as Loki reads it. Loki turns an alternation of literals and
@@ -17,6 +21,11 @@ const anyValuePattern = ".*"
 // empty or `.*`: `eu|` and `.*|eu` accept `eu` alone, not a line without the
 // label. An expression that is nothing but empty accepts every value. One that
 // Loki cannot turn into comparisons (`[0-9]+|`) keeps its meaning.
+//
+// Loki looks for the literal of a concatenation (`eu.*`, or `eu|eu-1`, which
+// parses as `eu(|-1)`) anywhere in the value, where the matcher is anchored. A
+// `.*` beside one accepts every value still, so that no line Loki finds is lost,
+// but not a line without the label.
 //
 // A stream selector, `| drop` and `| keep` read the expression as written.
 func labelFilterMatcher(m *labels.Matcher) *labels.Matcher {
@@ -39,6 +48,8 @@ func labelFilterMatcher(m *labels.Matcher) *labels.Matcher {
 	switch {
 	case len(compared) == len(alternatives):
 		return m
+	case slices.ContainsFunc(alternatives, isAnyRun) && slices.ContainsFunc(compared, isConcat):
+		pattern = anyLabelPattern
 	case len(compared) > 0:
 		texts := make([]string, len(compared))
 		for i, alt := range compared {
@@ -139,6 +150,8 @@ func extendsLiteral(alt, prefix *syntax.Regexp) bool {
 func acceptsAnyValue(re *syntax.Regexp) bool {
 	return re.Op == syntax.OpEmptyMatch || isAnyRun(re)
 }
+
+func isConcat(re *syntax.Regexp) bool { return re.Op == syntax.OpConcat }
 
 // isAnyRun reports whether re is `.*`.
 func isAnyRun(re *syntax.Regexp) bool {

@@ -41,10 +41,15 @@ func TestLabelFilterMatcherAgreesWithLoki(t *testing.T) {
 		}
 		return strings.Join(parts, "|")
 	}
-	values := []string{"", "eu", "us", "1", "a", "b", "EU", "77", "\n"}
-	changed := 0
+	values := []string{"", "eu", "neu", "us", "1", "a", "b", "EU", "77", "\n"}
+	// A `.*` beside a literal Loki looks for anywhere, an alternative that ignores
+	// case after a literal that does not, and a repetition of a letter.
+	exprs := []string{`eu.*|.*`, `eu|eu-1|.*`, `a(us|(?i:eu))|`, `a*|.*`}
 	for range expressions {
-		expr := build(2)
+		exprs = append(exprs, build(2))
+	}
+	changed := 0
+	for _, expr := range exprs {
 		if _, err := regexp.Compile("^(?s:" + expr + ")$"); err != nil {
 			continue
 		}
