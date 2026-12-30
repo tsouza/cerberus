@@ -228,7 +228,14 @@ func referenceSeriesOf(t *testing.T, q, named string, rows []labelStateRow) []st
 			})
 		}
 		for _, s := range samples {
-			lbls := labels.NewBuilder(s.Labels.Labels()).Del(metadata...).Labels()
+			// A labels.Builder would leave out the labels with an empty value.
+			kept := labels.NewScratchBuilder(s.Labels.Labels().Len())
+			s.Labels.Labels().Range(func(l labels.Label) {
+				if !slices.Contains(metadata, l.Name) {
+					kept.Add(l.Name, l.Value)
+				}
+			})
+			lbls := kept.Labels()
 			key := lbls.String()
 			if values[key] == nil {
 				values[key] = &referenceSeries{labels: lbls}

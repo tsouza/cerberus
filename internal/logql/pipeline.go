@@ -60,6 +60,8 @@ type pipelineRow struct {
 	// derivedLevel is what a sample is grouped by under `level` on a row that
 	// still has its derived level, or nil where that is the label itself.
 	derivedLevel chplan.Expr
+	// emptyLabelsCount is [lowerCtx.emptyLabelsCount].
+	emptyLabelsCount bool
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -258,7 +260,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	switch stage.(type) {
 	case *syntax.LineParserExpr, *syntax.LogfmtParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr:
 		row.grouped.write("")
-		out, err := lowerParserStage(stage, row, define)
+		out, err := lowerParserStage(stage, row, lc, define)
 		level := row.level.parsed(levelMention(stage, row))
 		out.level, out.parsed = &level, true
 		if out.reads == nil {
@@ -323,7 +325,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 }
 
 // lowerParserStage lowers one parser stage against row.
-func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefine) (stageResult, error) {
+func lowerParserStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define stageDefine) (stageResult, error) {
 	switch st := stage.(type) {
 	case *syntax.LineParserExpr:
 		switch st.Op {
@@ -354,18 +356,22 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefin
 		// and always drops bare keys (no KeepEmpty equivalent), which
 		// matches Loki's non-strict default semantics for the common
 		// case.
-		return stageResult{labels: logfmtMergeLabels(row.labels, row.stream, row.line)}, nil
+		parsed := logfmtParsedLabels(row.stream, row.line)
+		if lc.emptyLabelsCount && !st.KeepEmpty {
+			parsed = withoutEmptyLabels(parsed)
+		}
+		return stageResult{labels: concatParsedLabels(row.labels, parsed)}, nil
 	case *syntax.JSONExpressionParserExpr:
 		// Typed `| json foo="response.code", bar="status"` — maps
 		// caller-chosen local names to specific JSON paths. Resulting
 		// labels expose only the named fields (no implicit merge of all
 		// top-level keys).
-		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
+		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, lc.emptyLabelsCount)
 		return stageResult{labels: merged}, err
 	case *syntax.LogfmtExpressionParserExpr:
 		// Typed `| logfmt foo="bar", baz="qux"` — maps caller-chosen
 		// local names to specific logfmt keys.
-		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
+		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, lc.emptyLabelsCount)
 		return stageResult{labels: merged}, err
 	}
 	return stageResult{}, fmt.Errorf("logql: pipeline stage %T is not yet supported", stage)

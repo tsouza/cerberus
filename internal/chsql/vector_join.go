@@ -154,7 +154,7 @@ const (
 //   - CardOneToOne with full-Attributes match → each side is "many";
 //     the per-series aggregation already guarantees one row per
 //     matching key, unless the side's series can differ in their metric
-//     name alone (defaultMatchRole).
+//     name alone or in an empty label alone (defaultMatchRole).
 func vectorJoinRoles(j *chplan.VectorJoin) (sideRole, sideRole) {
 	switch j.Card {
 	case chplan.CardManyToOne:
@@ -163,19 +163,21 @@ func vectorJoinRoles(j *chplan.VectorJoin) (sideRole, sideRole) {
 		return roleOne, roleMany
 	}
 	if len(j.Match.Labels) == 0 && !j.Match.On {
-		return defaultMatchRole(j.Match.Names.LeftVaries), defaultMatchRole(j.Match.Names.RightVaries)
+		empty := j.Match.EmptyIsAbsent
+		return defaultMatchRole(empty || j.Match.Names.LeftVaries), defaultMatchRole(empty || j.Match.Names.RightVaries)
 	}
 	return roleOne, roleOne
 }
 
 // defaultMatchRole is a side's role under default one-to-one matching:
 // roleMany, whose per-series rows are unique on the label set, unless two
-// of its series can differ in their metric name alone. Such a side groups
+// of its series can differ in what the match key leaves out: their metric name,
+// or a label with an empty value. Such a side groups
 // by the label set, the match key, and counts the series each group holds,
-// as roleOne does, so the guard sees the duplicates the name tells apart
-// (#4793).
-func defaultMatchRole(nameVaries bool) sideRole {
-	if nameVaries {
+// as roleOne does, so the guard sees the duplicates the match key does not tell
+// apart (#4793).
+func defaultMatchRole(varies bool) sideRole {
+	if varies {
 		return roleOne
 	}
 	return roleMany
@@ -995,7 +997,7 @@ func matchKeyGroupFrags(m chplan.VectorMatch, attrsCol string, wire Frag) []Frag
 	if len(rest) == 0 {
 		return []Frag{wire}
 	}
-	return []Frag{wire, matchKeyGroupExprFrag(chplan.VectorMatch{Labels: rest, On: true}, attrsCol)}
+	return []Frag{wire, matchKeyGroupExprFrag(chplan.VectorMatch{Labels: rest, On: true, EmptyIsAbsent: m.EmptyIsAbsent}, attrsCol)}
 }
 
 // sideWireColumn is an aggregating side's inner wire-name column for an
@@ -1230,7 +1232,7 @@ func setOpMatchKeyFrag(m chplan.VectorMatch, metricNameCol, attrsCol string) Fra
 		labels = append(labels, label)
 	}
 
-	attrsMatch := matchKeyGroupExprFrag(chplan.VectorMatch{Labels: labels, On: m.On}, attrsCol)
+	attrsMatch := matchKeyGroupExprFrag(chplan.VectorMatch{Labels: labels, On: m.On, EmptyIsAbsent: m.EmptyIsAbsent}, attrsCol)
 	if !matchMetricName {
 		return attrsMatch
 	}
@@ -1264,7 +1266,7 @@ func canonicalMatchKeyFrag(key Frag) Frag { return CanonicalMap(key) }
 // Map-valued, so each is canonicalised — see canonicalMatchKeyFrag.
 func matchKeyGroupExprFrag(m chplan.VectorMatch, attrsCol string) Frag {
 	if len(m.Labels) == 0 && !m.On {
-		return canonicalMatchKeyFrag(Col(attrsCol))
+		return canonicalMatchKeyFrag(matchedLabelsFrag(m, Col(attrsCol)))
 	}
 	if m.On && len(m.Labels) == 0 {
 		// on() with no labels - group everything onto a single
@@ -1282,12 +1284,22 @@ func matchKeyGroupExprFrag(m chplan.VectorMatch, attrsCol string) Frag {
 		return canonicalMatchKeyFrag(Call(
 			"mapFilter",
 			Lambda2("k", "v", In(BareIdent("k"), lbls...)),
-			Col(attrsCol),
+			matchedLabelsFrag(m, Col(attrsCol)),
 		))
 	}
 	// ignoring(...) — the complementary mapFilter. MapFilterExcept is a
 	// Builder helper that renders `mapFilter((k, v) -> NOT (k IN (…)), col)`.
-	return canonicalMatchKeyFrag(func(b *Builder) { b.MapFilterExcept(attrsCol, m.Labels...) })
+	stripped := Frag(func(b *Builder) { b.MapFilterExcept(attrsCol, m.Labels...) })
+	return canonicalMatchKeyFrag(matchedLabelsFrag(m, stripped))
+}
+
+// matchedLabelsFrag is labels, a label map of an operand, as m matches by it:
+// less the labels with an empty value where such a label stands for none.
+func matchedLabelsFrag(m chplan.VectorMatch, labels Frag) Frag {
+	if !m.EmptyIsAbsent {
+		return labels
+	}
+	return Call("mapFilter", Lambda2("k", "v", Neq(BareIdent("v"), Lit(""))), labels)
 }
 
 // outputMatchSetFrag returns a Frag for the qualified output Attributes
@@ -1319,7 +1331,7 @@ func matchKeyGroupExprFrag(m chplan.VectorMatch, attrsCol string) Frag {
 // `side` is the bare L / R qualifier the output projection reads from
 // (always "L" for one-to-one).
 func outputMatchSetFrag(m chplan.VectorMatch, side, attrsCol string) Frag {
-	qual := qualColFrag(side, attrsCol)
+	qual := matchedLabelsFrag(m, qualColFrag(side, attrsCol))
 	if len(m.Labels) == 0 {
 		if m.On {
 			// on() - Keep() with no labels yields an empty map. A
@@ -1401,12 +1413,12 @@ func outputAttributesFrag(j *chplan.VectorJoin) Frag {
 		// every wrapping SELECT fails with "Unknown expression
 		// identifier 'Attributes'" - the group_right bug the
 		// showcase-promql sweep surfaced.
-		return As(qualColFrag(manySide, attrs), attrs)
+		return As(matchedLabelsFrag(j.Match, qualColFrag(manySide, attrs)), attrs)
 	}
 
 	// group_left/right with Include labels — the "one" side's include
 	// labels replace the "many" side's.
-	return As(includeOverlayAttributesFrag(manySide, vectorJoinOneSide(manySide), attrs, j.Include), attrs)
+	return As(matchedLabelsFrag(j.Match, includeOverlayAttributesFrag(manySide, vectorJoinOneSide(manySide), attrs, j.Include)), attrs)
 }
 
 // includeOverlayAttributesFrag renders the group_left(<labels>) /
@@ -1652,8 +1664,8 @@ func vectorMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, step
 func matchKeyPredicateFrag(m chplan.VectorMatch, attrsCol string) Frag {
 	if len(m.Labels) == 0 && !m.On {
 		return Eq(
-			canonicalMatchKeyFrag(qualColFrag("L", attrsCol)),
-			canonicalMatchKeyFrag(qualColFrag("R", attrsCol)),
+			canonicalMatchKeyFrag(matchedLabelsFrag(m, qualColFrag("L", attrsCol))),
+			canonicalMatchKeyFrag(matchedLabelsFrag(m, qualColFrag("R", attrsCol))),
 		)
 	}
 	if m.On {
@@ -1685,5 +1697,5 @@ func matchKeyPredicateFrag(m chplan.VectorMatch, attrsCol string) Frag {
 			qualColFrag(side, attrsCol),
 		)
 	}
-	return Eq(canonicalMatchKeyFrag(ignFilter("L")), canonicalMatchKeyFrag(ignFilter("R")))
+	return Eq(canonicalMatchKeyFrag(matchedLabelsFrag(m, ignFilter("L"))), canonicalMatchKeyFrag(matchedLabelsFrag(m, ignFilter("R"))))
 }
