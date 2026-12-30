@@ -1,0 +1,298 @@
+//go:build integration
+
+package chserver
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tsouza/cerberus/internal/chopt"
+	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/schema/ddl"
+	oracle "github.com/tsouza/cerberus/test/spec/parityoracle/promql"
+)
+
+// The seed of the computed-argument test: native histograms at
+// nativeArgsScales, and at each of the nativeArgsSteps evaluation steps ending
+// at classicMergeEvalTime another level and another bound, so an argument read
+// at the wrong step answers another value. The names are short, for a
+// statement carries every spelling a name can be stored under.
+const (
+	nativeArgsHistogram = "args_exp_hist"
+	nativeArgsLevel     = "level"
+	nativeArgsBound     = "bound"
+	// nativeArgsPair is a gauge of two series, which match each other many to
+	// many on no label.
+	nativeArgsPair = "pair"
+	nativeArgsStep = time.Minute
+	// nativeArgsOctaves is how many powers of two each ladder spans either
+	// side of 1.
+	nativeArgsOctaves = 2
+)
+
+var (
+	nativeArgsScales = []int32{1, 3}
+	nativeArgsLevels = []float64{0, 0.4, 1}
+	nativeArgsBounds = []float64{1, 2.82842712474619, 0.7071067811865475}
+)
+
+// nativeArgsQueries are the range queries the test compares with the
+// reference engine: a level or a bound the statement computes per step, over a
+// bare selector and over the operands whose rows reach the quantile through
+// another plan, infinite bounds, whose log2 has no integer, and bounds of
+// several scalars each, whose statements are near the size ClickHouse parses.
+// The last ones have a level outside [0, 1] or a reader that never reads the
+// value.
+var nativeArgsQueries = []string{
+	`histogram_quantile(scalar(level), args_exp_hist)`,
+	`histogram_quantile((time() % 180) / 150, args_exp_hist)`,
+	`histogram_quantile(scalar(clamp_max(level, scalar(level) / 2)), args_exp_hist)`,
+	`histogram_quantiles(args_exp_hist, "q", scalar(level), 0.5)`,
+	`histogram_quantile(scalar(level), sum by (scale) (args_exp_hist))`,
+	`histogram_quantile((time() % 180) / 150, args_exp_hist * 2)`,
+	`histogram_fraction(scalar(bound) - 1, scalar(bound), args_exp_hist)`,
+	`histogram_fraction(-scalar(bound), (time() % 180) / 40, args_exp_hist)`,
+	`histogram_fraction(-scalar(bound), (time() % 180) / 40, sum by (scale) (args_exp_hist))`,
+	`histogram_fraction(-Inf, 2.82842712474619, args_exp_hist)`,
+	`histogram_fraction(-1, +Inf, args_exp_hist)`,
+	`histogram_fraction(scalar(vector(-Inf)), scalar(bound), args_exp_hist)`,
+	`histogram_fraction(scalar(bound), scalar(vector(+Inf)), args_exp_hist)`,
+	`histogram_fraction(scalar(level), scalar(bound) + 1, args_exp_hist * 2)`,
+	`histogram_fraction(min_of(scalar(level), 0.7) - 1, scalar(sum(level + scalar(level))) * 3, sum(args_exp_hist))`,
+	`histogram_fraction(scalar(clamp_max(level, scalar(level) / 2)) - 1, scalar(nosuch) * 3, sum by (scale) (args_exp_hist * 2))`,
+	`histogram_quantile(1.5, args_exp_hist)`,
+	`histogram_quantile(-1, args_exp_hist * 2)`,
+	`histogram_quantiles(args_exp_hist, "q", -1, 2)`,
+	`count by (scale) (histogram_quantile(scalar(level), args_exp_hist))`,
+	`count(histogram_quantiles(args_exp_hist, "q", 0.5, 0.9))`,
+	`timestamp(histogram_fraction(0, scalar(bound), args_exp_hist))`,
+	`level and on () histogram_fraction(0, scalar(bound), args_exp_hist{scale="1"})`,
+	`level unless histogram_quantile(0.5, args_exp_hist)`,
+}
+
+// nativeArgsFailing is a level or bound the reference engine fails to
+// evaluate, on a many-to-many match.
+const nativeArgsFailing = `scalar(pair / on () pair)`
+
+// nativeArgsFailures are queries that fail on nativeArgsFailing, though
+// nobody reads the value it is an argument of. The legacy analyzer, which
+// cerberus selects for native histograms on some builds, drops an unread
+// fraction of its own accord, and the bound's query with it. So only a build
+// under the current one is asked for the fractions.
+func nativeArgsFailures(currentAnalyzer bool) []string {
+	values := []string{`histogram_quantile(` + nativeArgsFailing + `, args_exp_hist)`}
+	if currentAnalyzer {
+		values = append(values,
+			`histogram_fraction(0, `+nativeArgsFailing+`, args_exp_hist)`,
+			`histogram_fraction(0, `+nativeArgsFailing+`, args_exp_hist * 2)`)
+	}
+	var out []string
+	for _, value := range values {
+		for _, reader := range []string{`count(%s)`, `timestamp(%s)`, `absent(%s)`, `level and on () %s`, `level unless on () %s`} {
+			out = append(out, fmt.Sprintf(reader, value))
+		}
+	}
+	return out
+}
+
+// TestNativeHistogramComputedArguments_ExactReference serves nativeArgsQueries
+// through the production handler on each build and requires the reference
+// engine's answer bit for bit, and its error for nativeArgsFailures. The
+// builds select different query analyzers, and a level or bound computed per
+// step must resolve its step under each.
+func TestNativeHistogramComputedArguments_ExactReference(t *testing.T) {
+	series := nativeArgsSeries()
+	for _, image := range nativeQuantileRangeBuilds {
+		t.Run(image, func(t *testing.T) {
+			ctx := context.Background()
+			s := startServer(ctx, t, image)
+			if err := ddl.Apply(ctx, s.admin.Conn(), []ddl.Signal{ddl.Metrics}); err != nil {
+				t.Fatalf("%s: apply DDL: %v", s.image, err)
+			}
+			s.seedNativeArgs(ctx, t, series)
+			mux := classicMergeMux(ctx, t, s, "auto")
+			for _, query := range nativeArgsQueries {
+				t.Run(query, func(t *testing.T) {
+					assertNativeArgsAnswer(ctx, t, mux, series, query)
+				})
+			}
+			for _, query := range nativeArgsFailures(chopt.NativeHistogramAnalyzerFaster(s.version)) {
+				t.Run(query, func(t *testing.T) {
+					assertNativeArgsFailure(ctx, t, mux, series, query)
+				})
+			}
+		})
+	}
+}
+
+// nativeArgsStart is the first evaluation step.
+func nativeArgsStart() time.Time {
+	return classicMergeEvalTime.Add(-time.Duration(len(nativeArgsLevels)-1) * nativeArgsStep)
+}
+
+// nativeArgsSeries is the seed as the reference engine reads it.
+func nativeArgsSeries() []oracle.Series {
+	at := nativeArgsStart()
+	var out []oracle.Series
+	for _, scale := range nativeArgsScales {
+		half := int32(nativeArgsOctaves) << scale
+		h := oracle.Histogram{
+			Sum: 1, Scale: scale, Count: 3, ZeroCount: 3,
+			PositiveOffset: -half, PositiveBuckets: make([]float64, 2*half),
+			NegativeOffset: -half, NegativeBuckets: make([]float64, 2*half),
+		}
+		// The first and the last bucket of each ladder stay empty.
+		for i := 1; i < len(h.PositiveBuckets)-1; i++ {
+			h.PositiveBuckets[i], h.NegativeBuckets[i] = float64(1+5*i%7), float64(2+3*i%8)
+			h.Count += h.PositiveBuckets[i] + h.NegativeBuckets[i]
+		}
+		out = append(out, oracle.Series{
+			Labels: map[string]string{"__name__": nativeArgsHistogram, "scale": strconv.Itoa(int(scale))},
+			Points: []oracle.Point{{TMillis: at.UnixMilli(), Histogram: &h}},
+		})
+	}
+	for _, scale := range nativeArgsScales {
+		out = append(out, oracle.Series{
+			Labels: map[string]string{"__name__": nativeArgsPair, "scale": strconv.Itoa(int(scale))},
+			Points: []oracle.Point{{TMillis: at.UnixMilli(), Value: 1}},
+		})
+	}
+	for name, values := range map[string][]float64{nativeArgsLevel: nativeArgsLevels, nativeArgsBound: nativeArgsBounds} {
+		gauge := oracle.Series{Labels: map[string]string{"__name__": name}}
+		for i, v := range values {
+			gauge.Points = append(gauge.Points, oracle.Point{TMillis: at.Add(time.Duration(i) * nativeArgsStep).UnixMilli(), Value: v})
+		}
+		out = append(out, gauge)
+	}
+	return out
+}
+
+// seedNativeArgs inserts series.
+func (s *server) seedNativeArgs(ctx context.Context, t *testing.T, series []oracle.Series) {
+	t.Helper()
+	ladder := func(buckets []float64) []uint64 {
+		counts := make([]uint64, len(buckets))
+		for i, c := range buckets {
+			counts[i] = uint64(c)
+		}
+		return counts
+	}
+	for _, in := range series {
+		name, attributes := in.Labels["__name__"], maps.Clone(in.Labels)
+		delete(attributes, "__name__")
+		for _, p := range in.Points {
+			at := time.UnixMilli(p.TMillis).UTC()
+			if p.Histogram == nil {
+				s.exec(ctx, t, "INSERT INTO otel_metrics_gauge (MetricName, Attributes, TimeUnix, Value) VALUES (?, ?, ?, ?)", name, attributes, at, p.Value)
+				continue
+			}
+			h := p.Histogram
+			s.exec(ctx, t, `INSERT INTO otel_metrics_exponential_histogram
+    (MetricName, Attributes, TimeUnix, Count, Sum, Scale, ZeroCount, PositiveOffset, PositiveBucketCounts, NegativeOffset, NegativeBucketCounts, AggregationTemporality)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)`,
+				name, attributes, at, uint64(h.Count), h.Sum, h.Scale, uint64(h.ZeroCount),
+				h.PositiveOffset, ladder(h.PositiveBuckets), h.NegativeOffset, ladder(h.NegativeBuckets))
+		}
+	}
+}
+
+// assertNativeArgsAnswer serves query over the seeded steps and compares every
+// point with the reference engine's.
+func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler, series []oracle.Series, query string) {
+	t.Helper()
+	start, end := nativeArgsStart(), classicMergeEvalTime
+	reference, err := oracle.Evaluate(t, series, oracle.Query{Expr: query, Start: start, End: end, Step: nativeArgsStep})
+	if err != nil {
+		t.Fatalf("reference: %v", err)
+	}
+	want := map[string]float64{}
+	for _, r := range reference {
+		want[nativeArgsPointKey(r.Labels, r.TMillis)] = r.Value
+	}
+	if len(want) == 0 {
+		t.Fatal("the reference answers no point")
+	}
+
+	rec := nativeArgsServe(ctx, mux, query)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			Result []struct {
+				Metric map[string]string `json:"metric"`
+				Values [][2]any          `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	decodeJSON(t, rec.Body.String(), &resp)
+	got := 0
+	for _, r := range resp.Data.Result {
+		for _, v := range r.Values {
+			got++
+			seconds, _ := v[0].(float64)
+			raw, _ := v[1].(string)
+			value, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				t.Fatalf("value %v: %v", v[1], err)
+			}
+			key := nativeArgsPointKey(r.Metric, int64(seconds*1000))
+			expected, ok := want[key]
+			if !ok || !sameFloat(value, expected) {
+				t.Errorf("%s answered %v; the reference answers %v (present: %v)", key, value, expected, ok)
+			}
+		}
+	}
+	if got != len(want) {
+		t.Errorf("%d points; the reference answers %d", got, len(want))
+	}
+}
+
+// assertNativeArgsFailure serves query over the seeded steps and requires the
+// many-to-many error the reference engine fails it with.
+func assertNativeArgsFailure(ctx context.Context, t *testing.T, mux http.Handler, series []oracle.Series, query string) {
+	t.Helper()
+	_, err := oracle.Evaluate(t, series, oracle.Query{Expr: query, Start: nativeArgsStart(), End: classicMergeEvalTime, Step: nativeArgsStep})
+	if err == nil {
+		t.Fatal("the reference answers the query")
+	}
+	rec := nativeArgsServe(ctx, mux, query)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), chplan.ManyToManyMatchMessage) {
+		t.Errorf("HTTP %d: %.300s; want 422 naming %q, as the reference fails with %v",
+			rec.Code, rec.Body.String(), chplan.ManyToManyMatchMessage, err)
+	}
+}
+
+// nativeArgsServe serves query over the seeded steps.
+func nativeArgsServe(ctx context.Context, mux http.Handler, query string) *httptest.ResponseRecorder {
+	params := url.Values{
+		"query": {query},
+		"start": {strconv.FormatInt(nativeArgsStart().Unix(), 10)},
+		"end":   {strconv.FormatInt(classicMergeEvalTime.Unix(), 10)},
+		"step":  {strconv.Itoa(int(nativeArgsStep / time.Second))},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/query_range?"+params.Encode(), nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// nativeArgsPointKey names one point of an answer.
+func nativeArgsPointKey(metric map[string]string, tMillis int64) string {
+	return strings.TrimPrefix(fmt.Sprintf("%v@%d", metric, tMillis), "map")
+}
+
+// sameFloat reports whether a and b are the same float bit for bit, or both
+// NaN.
+func sameFloat(a, b float64) bool {
+	return math.Float64bits(a) == math.Float64bits(b) || (math.IsNaN(a) && math.IsNaN(b))
+}

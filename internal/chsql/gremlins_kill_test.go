@@ -1343,12 +1343,15 @@ func TestHistogramQuantileNative_AliasFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if !strings.Contains(sql, "`A` AS `alias_a`") {
+	if !strings.Contains(sql, "`_cerb_hq_key_0` AS `alias_a`") {
 		t.Errorf("expected aliased projection of A; SQL=%s", sql)
 	}
-	// B without alias.
-	if !strings.Contains(sql, "`B`") {
-		t.Errorf("expected bare B projection; SQL=%s", sql)
+	// B carries no alias and keeps its own name.
+	if !strings.Contains(sql, "`_cerb_hq_key_1` AS `B`") {
+		t.Errorf("expected B projected under its own name; SQL=%s", sql)
+	}
+	if !strings.Contains(sql, "arrayJoin([(`A`, `B`, ") {
+		t.Errorf("expected the reduced row to hold A and B; SQL=%s", sql)
 	}
 }
 
@@ -3774,11 +3777,11 @@ func TestEmitHistogramQuantileNative_ComputedPhiNaNGuard(t *testing.T) {
 		return sql
 	}
 	computed := build(&chplan.ColumnRef{Name: "Phi"})
-	if !strings.Contains(computed, "isNaN(`Phi`)") {
+	if !strings.Contains(computed, "isNaN(`_cerb_hq_phi`)") {
 		t.Errorf("computed-phi native quantile must carry the isNaN(phi) NaN-guard; got:\n%s", computed)
 	}
 	literal := build(nil)
-	if strings.Contains(literal, "isNaN(`Phi`)") {
+	if strings.Contains(literal, "isNaN(`_cerb_hq_phi`)") {
 		t.Errorf("literal-phi native quantile must NOT carry a phi NaN-guard; got:\n%s", literal)
 	}
 	// Both literal and computed phi still carry the isNaN(Sum)
