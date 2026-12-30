@@ -368,13 +368,13 @@ CREATE TABLE otel_logs (
     SeverityNumber UInt8 DEFAULT 0
 ) ENGINE = Memory;
 INSERT INTO otel_logs (Body) VALUES
-    ('ts=2026-01-01 size=5KB msg="small"'),
-    ('ts=2026-01-01 size=20KB msg="medium"'),
+    ('ts=2026-01-01 size=10KB msg="limit"'),
+    ('ts=2026-01-01 size=10100B msg="over"'),
     ('ts=2026-01-01 size=100KB msg="large"');
 -- expected_rows --
 [
   ["ts=2026-01-01 size=100KB msg=\"large\"", {"detected_level": "unknown", "job": "api", "msg": "large", "size": "100KB", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}],
-  ["ts=2026-01-01 size=20KB msg=\"medium\"", {"detected_level": "unknown", "job": "api", "msg": "medium", "size": "20KB", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}]
+  ["ts=2026-01-01 size=10100B msg=\"over\"", {"detected_level": "unknown", "job": "api", "msg": "over", "size": "10100B", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}]
 ]
 -- chplan --
 Project [Body AS Line, FnMapMerge(_logql_labels_1, FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", _logql_detected_level))) AS Attributes, Timestamp AS TimeUnix, FnToJSONString(FnMapFilter((k, v) -> (v != ""), LogAttributes)) AS Metadata] oneScopeRows

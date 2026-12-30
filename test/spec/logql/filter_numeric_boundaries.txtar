@@ -1,0 +1,30 @@
+-- query.logql --
+{job="api"} | logfmt | status >= 400 | status < 500 | tries > 1 | tries <= 3
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
+-- seed --
+-- A line on each side of every limit, and one on it.
+CREATE TABLE otel_logs (
+    LogAttributes Map(String, String) MATERIALIZED map(),
+    Body String,
+    ResourceAttributes Map(String, String) MATERIALIZED map('job', 'api'),
+    Timestamp DateTime64(9) DEFAULT 0,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0
+) ENGINE = Memory;
+INSERT INTO otel_logs (Body) VALUES
+    ('ts=2026-01-01 status=399 tries=2'),
+    ('ts=2026-01-01 status=400 tries=2'),
+    ('ts=2026-01-01 status=499 tries=2'),
+    ('ts=2026-01-01 status=500 tries=2'),
+    ('ts=2026-01-01 status=450 tries=1'),
+    ('ts=2026-01-01 status=450 tries=3'),
+    ('ts=2026-01-01 status=450 tries=4');
+-- expected_rows --
+[
+  ["ts=2026-01-01 status=400 tries=2", {"detected_level": "unknown", "job": "api", "status": "400", "tries": "2", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}],
+  ["ts=2026-01-01 status=450 tries=3", {"detected_level": "unknown", "job": "api", "status": "450", "tries": "3", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}],
+  ["ts=2026-01-01 status=499 tries=2", {"detected_level": "unknown", "job": "api", "status": "499", "tries": "2", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}]
+]
