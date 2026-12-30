@@ -307,9 +307,6 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 	if err != nil {
 		t.Fatalf("reference engine: %v", err)
 	}
-	for _, sample := range want {
-		withoutEmpty(sample.Labels)
-	}
 	got := seriesKeyAnswer(t, db, q)
 	if !q.IsRange() {
 		// The HTTP response stamps an instant query's samples.
@@ -548,6 +545,7 @@ func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 		t.Fatalf("query: %v\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
+	named := answersEmptyLabelsOf(t, q.Expr)
 	var out []oracle.Result
 	for rows.Next() {
 		var attrs string
@@ -558,7 +556,9 @@ func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
 			t.Fatalf("labels %q: %v", attrs, err)
 		}
-		withoutEmpty(r.Labels)
+		if !named {
+			withoutEmpty(r.Labels)
+		}
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}

@@ -73,7 +73,7 @@ func (e *emitter) emitVectorJoin(j *chplan.VectorJoin) error {
 		Join(
 			guardedJoinKind(leftGuard, rightGuard),
 			aliasedFrag(rightFrag, "R"),
-			guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard),
+			guardedMatchPredicateFrag(sidesMatch(j), j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard),
 		)
 	var where []Frag
 	if leftGuard != guardNone {
@@ -367,8 +367,13 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		}
 		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names)
 		// argMax picks the representative label set of a match group by
-		// its latest sample (oneAttrsFrag).
+		// its latest sample (oneAttrsFrag). The result of a match without
+		// empty labels has the match key for labels, so the group holds no
+		// second map.
 		groupAttrs := func(pick Frag) Frag {
+			if collision == nil && matchesWithoutEmpty(j.Match) {
+				pick = matchKeyGroupExprFrag(j.Match, j.AttributesColumn)
+			}
 			return As(oneAttrsFrag(j.AttributesColumn, collision, pick), joinAlias(j.AttributesColumn))
 		}
 		switch {
@@ -1293,6 +1298,22 @@ func matchKeyGroupExprFrag(m chplan.VectorMatch, attrsCol string) Frag {
 	return canonicalMatchKeyFrag(matchedLabelsFrag(m, stripped))
 }
 
+// matchesWithoutEmpty reports whether m matches by the whole label set less its
+// empty labels. A roleOne side then answers its match key as its labels.
+func matchesWithoutEmpty(m chplan.VectorMatch) bool {
+	return m.EmptyIsAbsent && !m.On && len(m.Labels) == 0
+}
+
+// sidesMatch is j.Match as it reads the labels the sides of j answer: both sides
+// of a one-to-one match without empty labels have left those out.
+func sidesMatch(j *chplan.VectorJoin) chplan.VectorMatch {
+	m := j.Match
+	if j.Card == chplan.CardOneToOne && matchesWithoutEmpty(m) {
+		m.EmptyIsAbsent = false
+	}
+	return m
+}
+
 // matchedLabelsFrag is labels, a label map of an operand, as m matches by it:
 // less the labels with an empty value where such a label stands for none.
 func matchedLabelsFrag(m chplan.VectorMatch, labels Frag) Frag {
@@ -1399,7 +1420,7 @@ func outputAttributesFrag(j *chplan.VectorJoin) Frag {
 		// CardOneToOne — output is the LHS Attributes reduced to the
 		// matching label set per Prometheus resultMetric. The explicit
 		// `AS Attributes` alias re-canonicalises the column name.
-		return As(outputMatchSetFrag(j.Match, "L", attrs), attrs)
+		return As(outputMatchSetFrag(sidesMatch(j), "L", attrs), attrs)
 	}
 	if len(j.Include) == 0 {
 		// Bare group_left/right (no Include labels) - output is the

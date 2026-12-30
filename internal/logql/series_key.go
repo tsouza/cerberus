@@ -98,31 +98,33 @@ func keepsEmptyLabels(e *syntax.RangeAggregationExpr, lc lowerCtx) bool {
 }
 
 // writesEmptyLabels reports whether a stage of sel can write a label with an empty
-// value. The reference keeps such a label (pkg/logql/log/labels.go::LabelsBuilder.Set):
-// of its stages that write labels, only a `| logfmt` without `--keep-empty` skips
-// an empty value.
+// value.
 func writesEmptyLabels(sel syntax.LogSelectorExpr) bool {
 	pipe, ok := sel.(*syntax.PipelineExpr)
-	if !ok {
-		return false
-	}
-	return slices.ContainsFunc(pipe.MultiStages, func(stage syntax.StageExpr) bool {
-		switch st := stage.(type) {
-		case *syntax.LogfmtParserExpr:
-			return st.KeepEmpty
-		case *syntax.LineParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr, *syntax.LabelFmtExpr:
-			return true
-		}
-		return false
-	})
+	return ok && slices.ContainsFunc(pipe.MultiStages, writesEmptyLabel)
 }
 
-// answersEmptyLabels reports whether a series that e answers can have a label with
-// an empty value.
+// writesEmptyLabel reports whether stage can write a label with an empty value.
+// The reference keeps such a label (pkg/logql/log/labels.go::LabelsBuilder.Set): of
+// its stages that write labels, only a `| logfmt` without `--keep-empty` skips an
+// empty value.
+func writesEmptyLabel(stage syntax.StageExpr) bool {
+	switch st := stage.(type) {
+	case *syntax.LogfmtParserExpr:
+		return st.KeepEmpty
+	case *syntax.LineParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr, *syntax.LabelFmtExpr:
+		return true
+	}
+	return false
+}
+
+// answersEmptyLabels reports whether two series that e answers can differ in a
+// label with an empty value alone. It is so of the groups of a `without (...)`,
+// too, whose labels do not name the label ([AnswersEmptyLabels]).
 func answersEmptyLabels(e syntax.SampleExpr) bool {
 	switch e := e.(type) {
 	case *syntax.RangeAggregationExpr:
-		return (e.Grouping == nil || e.Grouping.Without) && writesEmptyLabels(e.Left.Left)
+		return e.Operation != syntax.OpRangeTypeAbsent && (e.Grouping == nil || e.Grouping.Without) && writesEmptyLabels(e.Left.Left)
 	case *syntax.VectorAggregationExpr:
 		return (keepsSeries(e.Operation) || excludesLabels(e.Grouping)) && answersEmptyLabels(e.Left)
 	case *syntax.LabelReplaceExpr:
@@ -131,6 +133,33 @@ func answersEmptyLabels(e syntax.SampleExpr) bool {
 		return answersEmptyLabels(e.SampleExpr) || answersEmptyLabels(e.RHS)
 	}
 	return false
+}
+
+// AnswersEmptyLabels reports whether the answer to e names a label with an empty
+// value that a stage wrote. The reference builds the labels of a `without (...)`
+// and of a pair of matched series without such a label. In an answer that names
+// none, an empty value stands for no label.
+func AnswersEmptyLabels(e syntax.Expr) bool {
+	switch e := e.(type) {
+	case *syntax.RangeAggregationExpr:
+		return answersEmptyLabels(e)
+	case *syntax.VectorAggregationExpr:
+		return keepsSeries(e.Operation) && AnswersEmptyLabels(e.Left)
+	case *syntax.LabelReplaceExpr:
+		return AnswersEmptyLabels(e.Left)
+	case *syntax.BinOpExpr:
+		left, right := AnswersEmptyLabels(e.SampleExpr), AnswersEmptyLabels(e.RHS)
+		if e.Op == syntax.OpTypeOr || isLiteral(e.SampleExpr) || isLiteral(e.RHS) {
+			return left || right
+		}
+		return left && (e.Op == syntax.OpTypeAnd || e.Op == syntax.OpTypeUnless)
+	}
+	return false
+}
+
+func isLiteral(e syntax.SampleExpr) bool {
+	_, ok := e.(*syntax.LiteralExpr)
+	return ok
 }
 
 // seriesHashKey is the entry of a [hashedIdentity] that holds the hash. No
@@ -634,10 +663,10 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 		if len(r.beside) > 0 {
 			under = withoutEmptyLabels(under)
 		}
-		return fnCall(chplan.FnMapUpdate, under, withoutEmptyLabels(r.base))
-	case r.raw && newLevel != nil && r.noneEmpty(outerBy):
+		return fnCall(chplan.FnMapUpdate, under, r.row.heldLabels(r.base))
+	case r.raw && r.merged && newLevel != nil && r.noneEmpty(outerBy):
 		return fnCall(chplan.FnMapUpdate, r.base, fnCall(chplan.FnMap, levelAndColumns(newLevel, added)...))
-	case r.raw:
+	case r.raw && r.merged:
 		return withDetectedLevelAndColumns(r.base, newLevel, added)
 	}
 	return r.row.labelSetOf(r.base, newLevel, added)
