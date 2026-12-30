@@ -123,7 +123,12 @@ func (e *emitter) emitVectorSetOp(s *chplan.VectorSetOp) error {
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.subqueryFrag(s.Right)
+	right := s.Right
+	if s.Op != chplan.VectorSetOr {
+		// The rows of `and` / `unless`'s right arm are read for their match key.
+		right = withoutUnreadValue(right)
+	}
+	rightFrag, err := e.subqueryFrag(right)
 	if err != nil {
 		return err
 	}

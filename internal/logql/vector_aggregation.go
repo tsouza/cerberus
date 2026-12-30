@@ -42,44 +42,33 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 	// to surface, they only strip keys from the existing identity.
 	// See [lowerCtx.OuterByLabels] and [withDetectedLevelAndColumns]
 	// for the consumer side.
-	innerLc := lc
-	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		innerLc = lc.withOuterByLabels(e.Grouping.Groups)
-	}
 	if inner, ok := innerExpr.(*syntax.RangeAggregationExpr); ok && sumsAllSeries(e) {
 		innerExpr = withoutIdleUnpack(inner, lc)
 	}
-	input, err := lower(innerExpr, s, innerLc)
+	input, err := lower(innerExpr, s, lc.withOuterGrouping(e))
 	if err != nil {
 		return nil, err
 	}
 
-	groupBy, aliases := vectorAggregationGroupBy(e, s)
-	aggFunc, err := buildVectorAggFunc(e, s)
+	// The labels, the value and the time of the operand are where its own shape
+	// has them: a bare range aggregation has other columns than the rest.
+	cols, err := logSampleColumns(input, s)
+	if err != nil {
+		return nil, err
+	}
+	groupBy, aliases := vectorAggregationGroupBy(e, s, cols.attrsCol)
+	aggFunc, err := buildVectorAggFunc(e, cols.valueCol)
 	if err != nil {
 		return nil, err
 	}
 
-	// In range mode the inner plan is a matrix-shape RangeWindow (or a
-	// nested aggregation that bottoms out at one) that exposes a
-	// per-row anchor-timestamp column. The aggregation MUST include
-	// that anchor in its GROUP BY keys — otherwise CH collapses every
-	// per-step row of a series-set into one aggregate and the wire
-	// matrix has a single value per series instead of one per step.
-	// Mirrors the PromQL aggregate lowering's `rangeBucketed` path in
-	// internal/promql/lower.go.
-	//
-	// The bucket column's name depends on plan depth: a direct matrix
-	// RangeWindow surfaces `anchor_ts`; a nested vector-aggregation
-	// surfaces `TimeUnix` (the wrap Project re-aliases `bucket_ts` to
-	// match the canonical Sample shape). [matrixBucketExpr] resolves
-	// which column the input exposes so nested aggregations
-	// (`max(avg by (level) (avg_over_time(...)))`) bucket correctly
-	// instead of collapsing the whole matrix into one row.
+	// A range query has one answer for each step, so the rows of a step are a
+	// group. An operand has the step in its time column, whatever it is: a range
+	// aggregation, another aggregation, a join, a set operation or a topk.
 	const bucketAlias = "bucket_ts"
-	rangeBucketed := lc.rangeMode() && bottomsOutAtMatrixRangeWindow(input)
+	rangeBucketed := lc.rangeMode() && cols.hasNativeTime
 	if rangeBucketed {
-		groupBy = append(groupBy, matrixBucketExpr(input))
+		groupBy = append(groupBy, cols.timeExpr)
 		aliases = append(aliases, bucketAlias)
 	}
 
@@ -98,36 +87,21 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 	return wrapVectorAggregateForSample(agg, e, s, lc, userAliases, rangeBucketed, bucketAlias), nil
 }
 
-// vectorAggregationGroupBy mirrors PromQL aggregateGroupBy, but Loki's
-// LogQL groups against the carrier-stream attributes (ResourceAttributes
-// in OTel-CH). The output shape exposes group-key columns as
-// `gkey_0`, `gkey_1`, ... so the wrapping Project can build a
-// Map(String, String) Attributes column from them.
-//
-// The synthesized `detected_level` label (and its `level` alias) is
-// special-cased: instead of accessing the RangeWindow's downstream
-// ResourceAttributes column under a key the seeder doesn't write, the
-// group-key expression resolves to the same SeverityText-derived
-// `multiIf(...)` normalisation upstream Loki's `normalizeLogLevel`
-// produces. Without this, `sum by (level) (...)` collapses every record
-// into one empty-value group (the user-facing reason 15 loki-compat
-// `matrix length: expected=4 actual=1` failures persisted post-PR #545).
-func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs) ([]chplan.Expr, []string) {
+// vectorAggregationGroupBy mirrors PromQL aggregateGroupBy over the labels of
+// the operand, the map in its column attrsCol. The output shape exposes
+// group-key columns as `gkey_0`, `gkey_1`, ... so the wrapping Project can build
+// a Map(String, String) Attributes column from them.
+func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs, attrsCol string) ([]chplan.Expr, []string) {
 	if e.Grouping == nil {
 		return nil, nil
 	}
 	if e.Grouping.Without {
-		// `without (k1, k2)`: group by the full ResourceAttributes map
-		// minus the excluded keys. Normalise `level` to its
-		// `detected_level` canonical form so the exclusion strips the
-		// synthesized-severity key the inner range-aggregation
-		// projection added (via withDetectedLevel). Mirroring the
-		// `by (...)` alias surface keeps the two grouping shapes
-		// symmetric.
+		// `without (k1, k2)`: group by the full label map
+		// minus every key the excluded labels can be held under.
 		return []chplan.Expr{
 				&chplan.MapWithoutKeys{
-					Map:  &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
-					Keys: canonicalLevelKeys(e.Grouping.Groups),
+					Map:  &chplan.ColumnRef{Name: attrsCol},
+					Keys: excludedKeys(e.Grouping.Groups, holdsLevelLabel(e.Left)),
 				},
 			},
 			[]string{"gkey_0"}
@@ -137,8 +111,8 @@ func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs) ([
 	}
 	out := make([]chplan.Expr, 0, len(e.Grouping.Groups))
 	aliases := make([]string, 0, len(e.Grouping.Groups))
-	for i, label := range e.Grouping.Groups {
-		out = append(out, levelAwareGroupKey(label, s))
+	for i, label := range groupKeys(e.Grouping.Groups, holdsLevelLabel(e.Left)) {
+		out = append(out, levelAwareGroupKey(label, s, attrsCol))
 		aliases = append(aliases, fmt.Sprintf("gkey_%d", i))
 	}
 	return out, aliases
@@ -147,29 +121,27 @@ func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs) ([
 // levelAwareGroupKey returns the chplan expression that resolves to the
 // group-by value for `label` in a vector-aggregation context (outer
 // `sum by (...)` / `max without (...)`, etc., wrapping a range
-// aggregation). The `detected_level` family (`detected_level` and its
-// `level` alias) reaches through the augmented `ResourceAttributes` map
-// under the canonical `detected_level` key — the inner range
+// aggregation), where label is a key of [groupKeys] and attrsCol the column of
+// the operand's labels. `detected_level` reaches through that map under the canonical `detected_level` key — the inner range
 // aggregation's [withDetectedLevel] projection is what populates that
 // key from SeverityText (see detected_level.go). Reading the
 // synthesized key from the map (rather than re-deriving from
 // `SeverityText`) keeps the outer aggregation SQL self-contained:
 // SeverityText is only visible inside the inner Scan, and the outer
-// SELECT only sees the (ResourceAttributes, Value) tuple the RangeWindow
-// projected.
+// SELECT only sees the labels and the value the operand projected.
 //
 // Other labels fall back to the standard map lookup. The inner
 // range-aggregation `by/without` uses the SeverityText-derived
-// expression directly via [levelAwareRangeGroupKey] because at that
+// expression directly via [pipelineRow.groupedValue] because at that
 // layer SeverityText is still in scope.
-func levelAwareGroupKey(label string, s schema.Logs) chplan.Expr {
-	if isDetectedLevelGroupingLabel(label) {
+func levelAwareGroupKey(label string, s schema.Logs, attrsCol string) chplan.Expr {
+	if isDetectedLevelLabel(label) {
 		// `detected_level` is a synthesised key the inner range
 		// aggregation writes verbatim into the augmented map, so it
 		// always lives under the underscored form — no dotted-fallback
 		// needed.
 		return &chplan.MapAccess{
-			Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+			Map: &chplan.ColumnRef{Name: attrsCol},
 			Key: &chplan.LitString{V: DetectedLevelLabel},
 		}
 	}
@@ -181,12 +153,12 @@ func levelAwareGroupKey(label string, s schema.Logs) chplan.Expr {
 		// the outer by-clause references them via OuterByLabels). The
 		// outer aggregate reads them back via MapAccess on the column
 		// name, matching the key the wrap wrote. Without this branch
-		// `attributeLookupColumn` would look up the column name in
-		// ResourceAttributes (where it isn't present) and the
+		// `attributeLookupColumn` would look up the column name under its
+		// dotted spellings (where it isn't present) and the
 		// aggregate would collapse every row into one
 		// `{<col>:""}` series — the bug task #218 fixed.
 		return &chplan.MapAccess{
-			Map: &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+			Map: &chplan.ColumnRef{Name: attrsCol},
 			Key: &chplan.LitString{V: col},
 		}
 	}
@@ -194,86 +166,10 @@ func levelAwareGroupKey(label string, s schema.Logs) chplan.Expr {
 	// The inner range-aggregation Project inflates the identity map with
 	// structured-metadata + stream values for this key (see
 	// [withDetectedLevelAndColumns] / OuterByLabels), so reading it back
-	// from the ResourceAttributes-aliased identity column resolves the
+	// from the operand's label column resolves the
 	// coalesced value the inner layer wrote. The dotted-fallback chain
 	// keeps `cerberus_ql`-style keys resolving against the inflated map.
-	return attributeLookupColumn(s.ResourceAttributesColumn, label)
-}
-
-// levelAwareRangeGroupKey is the inner-range-aggregation companion of
-// [levelAwareGroupKey]: it resolves the `detected_level` family
-// (`detected_level` and its `level` alias) to the row stage's level
-// column ([projectedLevelColumn]) directly, because the inner Project
-// sits on the per-row stage where that column is in scope. The outer
-// vector-aggregation reads from the post-RangeWindow scope where
-// SeverityText is no longer visible, so it has to reach through the
-// augmented map's `detected_level` key instead.
-//
-// `newLevelValue` supplies that expression with the pipeline's
-// `| drop` / `| keep` projection already applied
-// ([levelState.derived]). A nil value means the projection
-// removed the label on every row, and grouping on a label the record
-// no longer carries is grouping on the empty string — the same collapse
-// reference Loki produces from its LabelsBuilder. The outer companion
-// [levelAwareGroupKey] needs no equivalent: it reads the key back out of
-// the identity map, where a removed key already resolves to `”`.
-func levelAwareRangeGroupKey(label string, s schema.Logs, newLevelValue func() chplan.Expr) chplan.Expr {
-	if isDetectedLevelGroupingLabel(label) {
-		if v := newLevelValue(); v != nil {
-			return v
-		}
-		return &chplan.LitString{V: ""}
-	}
-	if matCol, ok := materializedColumnFor(label, s); ok {
-		// At the inner range-aggregation layer the Scan/Filter sits
-		// directly below, so the exporter's MATERIALIZED k8s.* column is
-		// in scope and resolves to a bare ColumnRef — byte-for-byte
-		// equivalent to `ResourceAttributes[<key>]` (the column's
-		// MATERIALIZED expression) while avoiding the wide Map
-		// decompression. NOTE the OUTER post-RangeWindow companion
-		// [levelAwareGroupKey] is deliberately NOT routed here: after the
-		// RangeWindow identity Project only the augmented map survives,
-		// the bare column is out of scope, so it stays a map access.
-		return topLevelColumnRef(matCol)
-	}
-	if col, ok := topLevelLogColumnFor(label, s); ok {
-		// At the inner range-aggregation layer the top-level OTel
-		// column (SeverityText, ServiceName, ...) is still in scope —
-		// the inner Project reads directly from the Scan — so the
-		// group-key resolves to a plain ColumnRef rather than a map
-		// lookup. The outer aggregation's
-		// [levelAwareGroupKey] hops through the augmented
-		// ResourceAttributes map instead, since the post-RangeWindow
-		// scope only exposes the identity map.
-		return topLevelColumnRef(col)
-	}
-	// Non-top-level group key at the inner range-aggregation layer, where
-	// both the ResourceAttributes (stream) and LogAttributes (structured
-	// metadata) maps are still in scope. Resolve with reference-Loki
-	// precedence structured-metadata > stream so `by (query_kind)` on an
-	// OTel structured-metadata key groups by its real value rather than
-	// collapsing every row into a single `{query_kind:""}` series (task
-	// #59).
-	return structuredOrStreamLookup(s, label)
-}
-
-// canonicalLevelKeys returns the input `groups` with every
-// `detected_level`-family key (`detected_level` itself + its `level`
-// alias) normalised to the canonical `detected_level` form. Used by
-// the `without (...)` lowering so the exclusion strips the synthesized
-// key the inner range-aggregation projection added via
-// withDetectedLevel — both `without (level)` and
-// `without (detected_level)` reach the same downstream map shape.
-func canonicalLevelKeys(groups []string) []string {
-	out := make([]string, len(groups))
-	for i, g := range groups {
-		if isDetectedLevelGroupingLabel(g) {
-			out[i] = DetectedLevelLabel
-			continue
-		}
-		out[i] = g
-	}
-	return out
+	return attributeLookupColumn(attrsCol, label)
 }
 
 // lowerTopK lowers LogQL `topk(K, expr)` / `bottomk(K, expr)` /
@@ -355,11 +251,11 @@ func topKPartition(e *syntax.VectorAggregationExpr) []chplan.Expr {
 	if g.Without {
 		return []chplan.Expr{&chplan.MapWithoutKeys{
 			Map:  attrs,
-			Keys: canonicalLevelKeys(g.Groups),
+			Keys: excludedKeys(g.Groups, holdsLevelLabel(e.Left)),
 		}}
 	}
 	out := make([]chplan.Expr, 0, len(g.Groups))
-	for _, label := range canonicalLevelKeys(g.Groups) {
+	for _, label := range groupKeys(g.Groups, holdsLevelLabel(e.Left)) {
 		out = append(out, attributeLookupExpr(attrs, label))
 	}
 	return out
@@ -400,11 +296,7 @@ func sortableShapedInner(e *syntax.VectorAggregationExpr, s schema.Logs, lc lowe
 	if !ok {
 		return nil, fmt.Errorf("logql: vector-aggregation inner is not an Expr (%T)", e.Left)
 	}
-	innerLc := lc
-	if e.Grouping != nil && !e.Grouping.Without && len(e.Grouping.Groups) > 0 {
-		innerLc = lc.withOuterByLabels(e.Grouping.Groups)
-	}
-	inner, err := lower(innerExpr, s, innerLc)
+	inner, err := lower(innerExpr, s, lc.withOuterGrouping(e))
 	if err != nil {
 		return nil, err
 	}
@@ -415,9 +307,9 @@ func sortableShapedInner(e *syntax.VectorAggregationExpr, s schema.Logs, lc lowe
 // Output-shape-changing ops (topk, bottomk, sort, sort_desc) are
 // routed to [lowerTopK] / [lowerSort] before this function is
 // reached.
-func buildVectorAggFunc(e *syntax.VectorAggregationExpr, _ schema.Logs) (chplan.AggFunc, error) {
+func buildVectorAggFunc(e *syntax.VectorAggregationExpr, valueCol string) (chplan.AggFunc, error) {
 	const valueAlias = "Value"
-	valueArg := &chplan.ColumnRef{Name: valueAlias}
+	valueArg := &chplan.ColumnRef{Name: valueCol}
 
 	switch e.Operation {
 	case syntax.OpTypeSum:

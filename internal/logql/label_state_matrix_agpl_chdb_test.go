@@ -99,15 +99,15 @@ func (l matrixLabel) row(id int, keys matrixKeys, stream, metadata, field string
 //   - the stream has a `detected_level`, which collides with the derived one,
 //     and no `| drop` or `| keep` compared it (#4918);
 //   - a parser ran and the stream has the label empty (#5023);
-//   - a parser ran, the stream has the label under a dotted key, and the line
-//     has it too or only the parser ran (#5112);
-//   - a `| regexp` capture is named with an underscore (#5060);
+//   - a bare `| logfmt` or `| json` ran after a stage that may have deleted the
+//     label, and the stream has it under a dotted key and the line has it too
+//     (#5112);
 //   - the first stage is a parser, which finds the label only the line has,
 //     and a later filter refuses it (#5097);
 //   - a parser of named keys follows a `| label_format` that wrote the label
 //     (#5118).
 func (l matrixLabel) settled(chain string, r matrixRow) bool {
-	var changed, compared, parsed, parsedFirst bool
+	var changed, compared, parsed, parsedFirst, bareAfterChange bool
 	wrote := map[string]bool{}
 	for i, stage := range strings.Split(strings.TrimPrefix(chain, "| "), " | ") {
 		op, args, _ := strings.Cut(stage, " ")
@@ -122,9 +122,10 @@ func (l matrixLabel) settled(chain string, r matrixRow) bool {
 			}
 		case "logfmt", "json", "regexp":
 			name, _, _ := strings.Cut(args, "=")
-			if op == "regexp" && strings.Contains(args, "<"+l.name+">") && strings.Contains(l.name, "_") || op != "regexp" && wrote[name] {
+			if op != "regexp" && wrote[name] {
 				return false
 			}
+			bareAfterChange = bareAfterChange || changed && args == ""
 			parsed, parsedFirst = true, parsedFirst || i == 0
 		}
 	}
@@ -134,7 +135,7 @@ func (l matrixLabel) settled(chain string, r matrixRow) bool {
 		l.name == DetectedLevelLabel && held(r.stream) && !compared,
 		!changed && parsed && r.stream == matrixAbsent && r.metadata != matrixAbsent,
 		parsed && r.stream == "",
-		parsed && r.dotted && held(r.stream) && (r.field != matrixAbsent || !changed),
+		bareAfterChange && r.dotted && held(r.stream) && r.field != matrixAbsent,
 		parsedFirst && r.field != matrixAbsent && !held(r.stream) && !held(r.metadata):
 		return false
 	}
@@ -146,10 +147,18 @@ func (l matrixLabel) settled(chain string, r matrixRow) bool {
 //   - an empty label of the stream (#5023);
 //   - the name the reference gives a label that the structured metadata has too:
 //     the parser's, and the stream's under a dotted key, which the response
-//     folds with the metadata unless a stage compared the label (#4918).
+//     folds with the metadata unless a stage compared the label (#4918);
+//   - the name a bare `| logfmt` or `| json` gives a label that the stream has
+//     under a dotted key (#5112).
 func (l matrixLabel) settledPrint(chain string, r matrixRow) bool {
 	parses := strings.Contains(chain, "logfmt") || strings.Contains(chain, "json") || strings.Contains(chain, "regexp")
 	collides := parses && r.field != matrixAbsent || r.dotted && !strings.Contains(chain, l.name+`="`)
+	bare := slices.ContainsFunc(strings.Split(chain, "| "), func(stage string) bool {
+		return slices.Contains([]string{"logfmt", "json"}, strings.TrimSpace(stage))
+	})
+	if bare && r.dotted && r.stream != matrixAbsent && r.field != matrixAbsent {
+		return false
+	}
 	return r.stream != "" && (r.metadata == matrixAbsent || !collides)
 }
 
@@ -285,8 +294,7 @@ func TestLabelFilterAfterStagesMatrixMatchesReference(t *testing.T) {
 
 // TestLabelValueAfterStagesMatrixMatchesReference compares the value each
 // record's label has after a stage that names it, by grouping on it, with the
-// one the reference has. It leaves out a stream that has the label empty
-// (#5023), and a `detected_level` that no matcher compares (#4918, #5134).
+// one the reference has. It leaves out a stream that has the label empty (#5023).
 func TestLabelValueAfterStagesMatrixMatchesReference(t *testing.T) {
 	db := labelStateTable(t)
 	for _, l := range matrixLabels {
@@ -294,9 +302,7 @@ func TestLabelValueAfterStagesMatrixMatchesReference(t *testing.T) {
 		insertLabelStateRows(t, db, stored(rows))
 		for _, stage := range l.stages() {
 			_, args, _ := strings.Cut(strings.TrimPrefix(stage, "| "), " ")
-			compares := strings.HasPrefix(args, l.name+`="`) && !strings.Contains(stage, "label_format")
-			if !strings.HasPrefix(args, l.name) && !strings.HasPrefix(args, matrixCopy) || strings.Contains(stage, "logfmt") || strings.Contains(stage, "json") ||
-				l.name == DetectedLevelLabel && !compares {
+			if !strings.HasPrefix(args, l.name) && !strings.HasPrefix(args, matrixCopy) || strings.Contains(stage, "logfmt") || strings.Contains(stage, "json") {
 				continue
 			}
 			q := fmt.Sprintf(`sum by (%s, %s, %s) (count_over_time({job="%s"} %s [5m]))`, matrixRecord, l.name, matrixCopy, l.name,
@@ -389,8 +395,15 @@ func lineDifference(got, want []string) string {
 // labelStateStatement is the statement q runs as, its arguments inlined.
 func labelStateStatement(t *testing.T, q string) string {
 	t.Helper()
+	return labelStateStatementAt(t, q, 0)
+}
+
+// labelStateStatementAt is [labelStateStatement] of a range query of two
+// points, step apart, or of an instant one for no step.
+func labelStateStatementAt(t *testing.T, q string, step time.Duration) string {
+	t.Helper()
 	end := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
-	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end, End: end}
+	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end.Add(-step), End: end, Step: step}
 	if strings.HasPrefix(q, "{") {
 		l.Start, l.LogLineLimit, l.LogLineBackward = end.Add(-5*time.Minute), 1000, true
 	}

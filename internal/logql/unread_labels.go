@@ -14,20 +14,16 @@ import (
 type labelNames map[string]bool
 
 // labelsReadAfterPipeline returns the labels the lowering of e reads from the
-// labels its pipeline leaves, or nil when it can read any of them. The
-// identity of a metric query's series is the stream's own labels, which the
-// lowering narrows from the text of the query
+// labels its pipeline leaves, or nil when it can read any of them. A series is
+// the whole label set, so it reads every label unless the enclosing aggregation
+// merges the series ([lowerCtx.mergesSeries]): the identity then is the stream's
+// own labels, which the lowering narrows from the text of the query
 // ([narrowIdentityByProjection]), and the labels a `by` names. After an
 // `| unwrap` it is every label.
-//
-// This relies on an ungrouped series carrying only the stream's labels. Once
-// it carries the labels a parser or a `| label_format` adds, as reference
-// Loki's does (#4973), an ungrouped query reads every label, and this must
-// return nil for it.
 func labelsReadAfterPipeline(e *syntax.RangeAggregationExpr, lc lowerCtx) labelNames {
 	// The arms of a `variants` share one row stage only when they read the
 	// same labels.
-	if lc.variantArm || e.Left.Unwrap != nil {
+	if lc.variantArm || e.Left.Unwrap != nil || !lc.mergesSeries() {
 		return nil
 	}
 	read := labelNames{}

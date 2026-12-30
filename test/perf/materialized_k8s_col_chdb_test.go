@@ -234,7 +234,7 @@ func TestMaterializedK8sColumn_ChDB(t *testing.T) {
 
 	// --- (1b) GROUP-BY TWIN: inner-range by-key routing (SQL-level). -----
 	// `quantile_over_time(...) by (k8s_namespace_name)` resolves the inner
-	// range-aggregation group key through levelAwareRangeGroupKey, which
+	// range-aggregation group key through pipelineRow.groupedValue, which
 	// AFTER routes to the bare materialized column (BEFORE reads the Map).
 	// A non-k8s selector isolates the by-key routing from the matcher path.
 	// The aggregation's top-level output is a rebuilt ResourceAttributes

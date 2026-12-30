@@ -77,7 +77,7 @@ func TestRegexpMergeLabelsSkipsUnnamedSubexps(t *testing.T) {
 	// the "duplicate named capture" error on the second empty name.
 	pattern := `(\d+)-(\d+) (?P<name>\w+)`
 
-	expr, err := regexpMergeLabels(nil, s, &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
+	expr, err := regexpMergeLabels(nil, storedStream(s), &chplan.ColumnRef{Name: s.BodyColumn}, pattern)
 	if err != nil {
 		t.Fatalf("regexpMergeLabels(%q) returned error: %v — unnamed subexps leaked into the duplicate-check map", pattern, err)
 	}
@@ -280,8 +280,8 @@ func TestWithMatcherWindowExtension(t *testing.T) {
 // TestIsMatrixRangeWindowBoundary pins the `v.OuterRange > 0` boundary
 // in [bottomsOutAtMatrixRangeWindow]. A CONDITIONALS_BOUNDARY mutant flips `> 0`
 // to `>= 0`, which would classify a zero-OuterRange instant RangeWindow
-// as a matrix node. The caller — vector-aggregation lowering — would
-// then add a non-existent `anchor_ts` column to the GROUP BY and the
+// as a matrix node. Vector-aggregation lowering, through
+// [logSampleColumns], would then add a non-existent `anchor_ts` column to the GROUP BY and the
 // emitter would fail at SQL build time.
 //
 // Pin the boundary explicitly: OuterRange == 0 must report false,

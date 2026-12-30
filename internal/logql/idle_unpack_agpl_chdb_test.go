@@ -31,7 +31,7 @@ var idleEnd = time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
 
 // idleStreams are, by their job and zone, the packed lines the queries read,
 // one every 20 seconds back from idleEnd. The bare ones hold nothing but the
-// line they pack, so that the series of an ungrouped query are the streams.
+// line they pack.
 var idleStreams = map[[2]string][]string{
 	{"packed", "z1"}: {
 		`{"n":"1","_entry":"short"}`, `{"n":"2","msg":"m","_entry":"tiny"}`, `{"n":"3","msg":"a","_entry":"msg=z n=9"}`,
@@ -100,9 +100,9 @@ var idlePipelines = []string{
 }
 
 // idleAggregations are queries around a range aggregation of a pipeline, which
-// ends with UNPACK. Those whose answer turns on the labels of a line read the
-// bare streams, and a `without` names the level, which the reference's querier
-// does not store.
+// ends with UNPACK. An ungrouped one over the packed streams has a series for
+// each label set the lines hold, and over the bare ones for each stream. A
+// `without` names the level, which the reference's querier does not store.
 var idleAggregations = []string{
 	`sum(bytes_over_time({job="packed"} | UNPACK [2m]))`,
 	`sum(count_over_time({job="packed"} | UNPACK [2m]))`,
@@ -129,6 +129,17 @@ var idleAggregations = []string{
 	`min(bytes_over_time({job="bare"} | UNPACK [2m]))`,
 	`max(count_over_time({job="bare"} | UNPACK [2m]))`,
 	`count(rate({job="bare"} | UNPACK [2m]))`,
+	`count(count_over_time({job="packed"} | UNPACK [2m]))`,
+	`max(bytes_over_time({job="packed"} | UNPACK [2m]))`,
+	`avg(bytes_over_time({job="packed"} | UNPACK [2m]))`,
+	`count(count_over_time({job="packed"} | UNPACK [2m]) > 1)`,
+	`sum(bytes_over_time({job="packed"} | UNPACK [2m]) * 2)`,
+	`sum(bytes_over_time({job="packed"} | UNPACK [2m]) > 0)`,
+	`sum(max by (n) (bytes_over_time({job="packed"} | UNPACK [2m])))`,
+	`sum(topk(2, bytes_over_time({job="packed"} | UNPACK [2m])))`,
+	`sum(bytes_over_time({job="packed"} | UNPACK [2m]) + bytes_over_time({job="packed"} | UNPACK [2m]))`,
+	`sum by (job) (absent_over_time({job="bare"} | UNPACK |= "_entry\":\"short" [2m]))`,
+	`sum(absent_over_time({job="bare"} | UNPACK |= "nowhere" [2m]))`,
 }
 
 // idleQueries are the metric queries over the streams that run at one instant

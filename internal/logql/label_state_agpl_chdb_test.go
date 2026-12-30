@@ -45,7 +45,7 @@ func (r labelStateRow) stream() labels.Labels {
 	stream := map[string]string{}
 	for k, v := range r.resource {
 		if v != "" {
-			stream[strings.ReplaceAll(k, ".", "_")] = v
+			stream[strings.NewReplacer(".", "_", "/", "_").Replace(k)] = v
 		}
 	}
 	return labels.FromMap(stream)
@@ -419,8 +419,8 @@ type referenceSeries struct {
 	values []float64
 }
 
-// referenceAggregation is the series of expr, a range aggregation or vector
-// aggregations around one, over the samples its extractor answers.
+// referenceAggregation is the series of expr, a range aggregation, its series
+// above a number, or vector aggregations around either, over the samples its extractor answers.
 func referenceAggregation(t *testing.T, expr lokisyntax.SampleExpr, extracted []*referenceSeries) []*referenceSeries {
 	t.Helper()
 	switch e := expr.(type) {
@@ -429,6 +429,12 @@ func referenceAggregation(t *testing.T, expr lokisyntax.SampleExpr, extracted []
 			s.values = []float64{aggregateValues(t, strings.TrimSuffix(e.Operation, "_over_time"), s.values)}
 		}
 		return extracted
+	case *lokisyntax.BinOpExpr:
+		limit, err := e.RHS.(*lokisyntax.LiteralExpr).Value()
+		if err != nil || e.Op != lokisyntax.OpTypeGT {
+			t.Fatalf("no reference for %s", e)
+		}
+		return slices.DeleteFunc(referenceAggregation(t, e.SampleExpr, extracted), func(s *referenceSeries) bool { return s.values[0] <= limit })
 	case *lokisyntax.VectorAggregationExpr:
 		groups := map[string]*referenceSeries{}
 		for _, s := range referenceAggregation(t, e.Left, extracted) {
@@ -441,6 +447,10 @@ func referenceAggregation(t *testing.T, expr lokisyntax.SampleExpr, extracted []
 			groups[key].values = append(groups[key].values, s.values...)
 		}
 		for _, s := range groups {
+			if e.Operation == lokisyntax.OpTypeCount {
+				s.values = []float64{float64(len(s.values))}
+				continue
+			}
 			s.values = []float64{aggregateValues(t, e.Operation, s.values)}
 		}
 		return slices.Collect(maps.Values(groups))
@@ -460,6 +470,8 @@ func aggregateValues(t *testing.T, op string, values []float64) float64 {
 	switch op {
 	case "sum", "count":
 		return total
+	case "max":
+		return slices.Max(values)
 	}
 	t.Fatalf("no reference for %q", op)
 	return 0
