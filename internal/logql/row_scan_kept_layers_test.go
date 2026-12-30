@@ -15,7 +15,7 @@ import (
 func TestLabelsMapStaysWhereTheTableIsReadUnderALevelFilterAboveIt(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{`drop foo`, `keep env`, `label_format a="x"`} {
-		sql, _ := rangeAggregationSQLUnder(t, `sum by (tenant) (count_over_time({job="api"} | `+stage+` | detected_level="error" |= "err" [5m]))`, chplan.SchemaStrategies{})
+		sql, _ := rangeAggregationSQLUnder(t, `sum by (tenant, a) (count_over_time({job="api"} | `+stage+` | detected_level="error" |= "err" [5m]))`, chplan.SchemaStrategies{})
 		const filter = "lower(`_logql_level_source`)))"
 		scope := scopeAround(t, sql, "FROM `otel_logs`")
 		if strings.Contains(scope, filter) || !strings.Contains(sql, filter) {
