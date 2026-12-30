@@ -86,8 +86,7 @@ func TestRenameOfExtractedLabelMatchesReference(t *testing.T) {
 
 // TestFixedNameParserKeepsDottedStreamLabel extracts a label the stream stores
 // under a dotted spelling, which keeps the stream's value and leaves the line's
-// under another name. A filter on the label itself after a parser alone does not
-// find the dotted key (#5112).
+// under another name.
 func TestFixedNameParserKeepsDottedStreamLabel(t *testing.T) {
 	var rows []labelStateRow
 	for _, resource := range []map[string]string{{"k8s.pod.name": "p1"}, {"k8s.pod.name": "p2"}, {"k8s_pod_name": "p1"}, {}} {
@@ -113,10 +112,12 @@ func TestFixedNameParserKeepsDottedStreamLabel(t *testing.T) {
 				t.Errorf("%s\n%s", q, lineDifference(got, want))
 			}
 		}
-		q := `{job="api"} ` + stage + ` | k8s_pod_name_extracted="p2"`
-		l := matrixLabel{name: "k8s_pod_name_extracted"}
-		if got, want := matrixAnswers(t, db, l, []matrixQuery{{text: q}})[0], l.referenceLines(t, q, rows); !slices.Equal(got, want) {
-			t.Errorf("%s\n%s", q, lineDifference(got, want))
+		for _, name := range []string{"k8s_pod_name", "k8s_pod_name_extracted"} {
+			q := `{job="api"} ` + stage + ` | ` + name + `="p2"`
+			l := matrixLabel{name: name}
+			if got, want := matrixAnswers(t, db, l, []matrixQuery{{text: q}})[0], l.referenceLines(t, q, rows); !slices.Equal(got, want) {
+				t.Errorf("%s\n%s", q, lineDifference(got, want))
+			}
 		}
 	}
 }

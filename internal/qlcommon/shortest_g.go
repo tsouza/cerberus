@@ -238,14 +238,20 @@ func ShortestGExpr(value, valueDigits chplan.Expr, body func(ShortestGParts) chp
 // `arrayMap(param -> body, array(val))[1]`, ClickHouse's spelling of a
 // let-binding, so a value body reads many times is computed once.
 func Let(param string, val chplan.Expr, body func(ref chplan.Expr) chplan.Expr) chplan.Expr {
+	return LetAll([]string{param}, []chplan.Expr{val}, body(&chplan.BareIdent{Name: param}))
+}
+
+// LetAll is [Let] with several bindings: each of params, which body reads as
+// [chplan.BareIdent]s, is bound to the value at the same position. No value
+// sees the parameters.
+func LetAll(params []string, values []chplan.Expr, body chplan.Expr) chplan.Expr {
+	args := make([]chplan.Expr, 0, len(values)+1)
+	args = append(args, &chplan.Lambda{Params: params, Body: body})
+	for _, val := range values {
+		args = append(args, &chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{val}})
+	}
 	return &chplan.Subscript{
-		Container: &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
-			&chplan.Lambda{
-				Params: []string{param},
-				Body:   body(&chplan.BareIdent{Name: param}),
-			},
-			&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{val}},
-		}},
-		Key: &chplan.LitInt{V: 1},
+		Container: &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: args},
+		Key:       &chplan.LitInt{V: 1},
 	}
 }

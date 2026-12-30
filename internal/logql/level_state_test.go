@@ -12,9 +12,17 @@ import (
 // and its time range.
 func filtersAfterSelector(t *testing.T, query string) []string {
 	t.Helper()
-	return slices.DeleteFunc(emittedFilters(t, logPlan(t, query, LowerOpts{})), func(f string) bool {
+	filters := slices.DeleteFunc(emittedFilters(t, logPlan(t, query, LowerOpts{})), func(f string) bool {
 		return f == "(`ResourceAttributes`['job'] = 'j')" || strings.HasPrefix(f, "(`Timestamp` ")
 	})
+	for i, f := range filters {
+		// The wrapper that keeps a filter from the indexes ([opaqueToIndexes])
+		// says nothing of what the filter compares.
+		if inner, ok := strings.CutPrefix(f, "identity("); ok {
+			filters[i] = strings.TrimSuffix(inner, ")")
+		}
+	}
+	return filters
 }
 
 // streamLevelsSQL are the places the record's stream has detected_level in.
@@ -288,8 +296,13 @@ func TestLabelFilterFollowsTheLabelByName(t *testing.T) {
 		`| logfmt | label_format x="y" | k8s_pod="p"`:           parsed,
 		`| logfmt | drop zone | pod="p"`:                        "(" + firstHeldSQL("`ResourceAttributes`['pod']", "`LogAttributes`['pod']", "`_logql_labels_0`['pod']") + " = 'p')",
 		`| logfmt | drop zone="q" | keep zone="q" | zone="p"`:   "(if((if(not((" + parsedZone + " = 'q')), " + parsedZone + ", '') = 'q'), if(not((" + parsedZone + " = 'q')), " + parsedZone + ", ''), '') = 'p')",
-		"| pattern `<k8s_pod> <_>` | k8s_pod_extracted=\"p\"":   extracted + "'k8s_pod_extracted')",
-		`| logfmt | k8s_pod="p"`:                                extracted + "'k8s_pod')",
+		`| logfmt | pod="p"`:                                    extracted + "'pod')",
+		// The stream can store the label under another spelling.
+		`| logfmt | k8s_pod="p"`:          parsed,
+		`| logfmt k8s_pod | k8s_pod="p"`:  parsed,
+		`| json | k8s_pod="p"`:            parsed,
+		`| unpack | k8s_pod="p"`:          parsed,
+		"| pattern `<x> <_>` | pod=\"p\"": "(" + firstHeldSQL("`ResourceAttributes`['pod']", "`LogAttributes`['pod']") + " = 'p')",
 		"| pattern `<x> <_>` | label_format x=job | x=\"p\"": "(if(" + hasJob + ", if(if(" + hasJob + ", true, false), if(" + hasJob + ", " + storedJob + ", ''), `_logql_labels_0`['x']), " +
 			firstHeldSQL("`ResourceAttributes`['x']", "`LogAttributes`['x']", "`_logql_labels_0`['x']") + ") = 'p')",
 		`| drop zone | __error__="p"`:          "(if(has(`ResourceAttributes`.`keys`, '__error__'), `ResourceAttributes`['__error__'], `LogAttributes`['__error__']) = 'p')",

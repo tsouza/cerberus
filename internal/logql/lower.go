@@ -144,6 +144,13 @@ type lowerCtx struct {
 	// one range on the same row stage.
 	variantArmsReadLine bool
 
+	// variantArm marks the lowering of an arm of a `variants(...)` query.
+	variantArm bool
+
+	// labelsRead are the labels anything reads of those the pipeline
+	// leaves ([labelsReadAfterPipeline]); nil when that can be any label.
+	labelsRead labelNames
+
 	// row is the row stage the pipeline's label filters are lowered
 	// onto; see [filterRow].
 	row filterRow
@@ -467,7 +474,7 @@ const duplicateSuffix = "_extracted"
 // The renamed-extracted form is
 //
 //	mapApply(
-//	    (k, v) -> (if(mapContains(<stream>, k), concat(k, '_extracted'), k), v),
+//	    (k, v) -> (if(has(<stream keys>, k), concat(k, '_extracted'), k), v),
 //	    extractKeyValuePairs(Body, '=', ' ', '"'))
 //
 // where `<stream>` is the schema's ResourceAttributes column (NOT
@@ -614,18 +621,27 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chp
 	return mergeParsedFields(prev, stream, fields), nil
 }
 
+// labelNamesType is the type of a list of label names, with plain String
+// elements whatever the key type of the map they come from.
+const labelNamesType = "Array(String)"
+
 // renameExtractedOnCollision wraps a Map(String,String) expression with
 // a `mapApply` that renames any key that already exists in the stream's
 // label set. The CH shape is
 //
 //	mapApply(
-//	    (k, v) -> (if(mapContains(<stream>, k), concat(k, '_extracted'), k), v),
+//	    (k, v) -> (if(has(<stream keys>, k), concat(k, '_extracted'), k), v),
 //	    <extracted>)
 //
 // Applied by [LogfmtParsedLabels] and [JSONParsedLabels] for the bare
 // `| logfmt` and bare `| json`
 // forms, where the extracted-key set is unknown at SQL-emit time so the
 // rename has to happen per-key inside the lambda.
+//
+// The lambda looks the key up in a list of the stream's keys as plain Strings.
+// ClickHouse computes what of a lambda does not depend on its parameters once
+// per row, ahead of it, and copies the result once per element: copying the
+// stream's map, with its LowCardinality keys, takes longer than the extraction.
 func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chplan.Expr {
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapApply,
@@ -1586,20 +1602,20 @@ func labelFiltererLower(lf syntax.LabelFilterer, s schema.Logs, labelsExpr chpla
 		return &chplan.Binary{Op: op, Left: left, Right: right},
 			append(leftMarks, rightMarks...), nil
 	case *syntax.NumericLabelFilter:
-		pred, mark := numericLabelFilterExpr(v, s, labelsExpr)
+		pred, mark := numericLabelFilterExpr(v, row.label(v.Name, s, labelsExpr))
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.DurationLabelFilter:
-		pred, mark := durationLabelFilterExpr(v, s, labelsExpr, row.definer())
+		pred, mark := durationLabelFilterExpr(v, row.label(v.Name, s, labelsExpr), row.definer())
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.BytesLabelFilter:
-		pred, mark := bytesLabelFilterExpr(v, s, labelsExpr, row.definer())
+		pred, mark := bytesLabelFilterExpr(v, row.label(v.Name, s, labelsExpr), row.definer())
 		return pred, []labelFilterMark{mark}, nil
 	case *syntax.IPLabelFilter:
 		// `| addr = ip("...")` / `!= ip("...")` — no marks: reference
 		// Loki's IPLabelFilter never stamps `__error__` itself (its
 		// only failure mode is an invalid pattern, rejected at
 		// lowering). See internal/logql/ip.go.
-		pred, err := ipLabelFilterExpr(v, labelsExpr)
+		pred, err := ipLabelFilterExpr(v, row.ipLabel(v.Label, labelsExpr), labelsExpr)
 		return pred, nil, err
 	}
 	return nil, nil, fmt.Errorf("logql: unsupported label filterer %T", lf)
@@ -1621,6 +1637,33 @@ func (f filterRow) stringFilter(m *labels.Matcher, s schema.Logs, labelsExpr chp
 		}
 	}
 	return labelMatcherToExpr(m, s, labelsExpr, f.level)
+}
+
+// label is what the row holds under name, for a filter that parses the value.
+func (f filterRow) label(name string, s schema.Logs, labelsExpr chplan.Expr) keyRead {
+	if got, ok := f.spelled(name); ok {
+		return got
+	}
+	return keyRead{present: labelPresenceOnMap(s, labelsExpr, name), value: structuredOrStreamLookupOnMap(s, labelsExpr, name)}
+}
+
+// ipLabel is what labelsExpr holds under name, or the row's label where a
+// parser may have written it and the record can store it under another spelling.
+func (f filterRow) ipLabel(name string, labelsExpr chplan.Expr) keyRead {
+	if got, ok := f.spelled(name); ok && got.inMap != nil {
+		return got
+	}
+	return keyRead{present: liveMapPresence(labelsExpr, name), value: &chplan.MapAccess{Map: labelsExpr, Key: &chplan.LitString{V: name}}}
+}
+
+// spelled is [filterRow.read] of a label the record can store under more than
+// one spelling.
+func (f filterRow) spelled(name string) (keyRead, bool) {
+	if f.read == nil || isDetectedLevelLabel(name) || !hasOtherSpellings(name) {
+		return keyRead{}, false
+	}
+	got, ok := f.read(name)
+	return keyRead{present: foldConditions(got.present), value: foldConditions(got.value), inMap: got.inMap}, ok
 }
 
 // detectedLevelEqualities returns the levels lf compares `detected_level`
@@ -1665,10 +1708,9 @@ func detectedLevelEqualities(lf syntax.LabelFilterer) ([]string, bool) {
 // unparseable value keeps-and-marks the row instead of silently
 // falling through as 0 (the prior `toFloat64OrZero` behaviour diverged
 // from reference, which stamps LabelFilterErr).
-func numericLabelFilterExpr(f *syntax.NumericLabelFilter, s schema.Logs, labelsExpr chplan.Expr) (chplan.Expr, labelFilterMark) {
-	access := structuredOrStreamLookupOnMap(s, labelsExpr, f.Name)
-	parse := newNumericParse(access)
-	exists := labelPresenceOnMap(s, labelsExpr, f.Name)
+func numericLabelFilterExpr(f *syntax.NumericLabelFilter, label keyRead) (chplan.Expr, labelFilterMark) {
+	parse := newNumericParse(label.value)
+	exists := label.presentAs(label.value)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
@@ -1709,10 +1751,10 @@ func numericLabelFilterExpr(f *syntax.NumericLabelFilter, s schema.Logs, labelsE
 // the first row it can't parse — including Go-valid shapes like
 // `291.792µs` on CH 24.8 — aborting the whole query where reference
 // Loki degrades per-row.
-func durationLabelFilterExpr(f *syntax.DurationLabelFilter, s schema.Logs, labelsExpr chplan.Expr, define defineFunc) (chplan.Expr, labelFilterMark) {
-	access := define("source", structuredOrStreamLookupOnMap(s, labelsExpr, f.Name))
+func durationLabelFilterExpr(f *syntax.DurationLabelFilter, label keyRead, define defineFunc) (chplan.Expr, labelFilterMark) {
+	access := define("source", label.source())
 	parse := newDurationParse(access, define)
-	exists := labelPresenceOnMap(s, labelsExpr, f.Name)
+	exists := label.presentAs(access)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{
@@ -1757,10 +1799,10 @@ func durationLabelFilterExpr(f *syntax.DurationLabelFilter, s schema.Logs, label
 // `f * multiplier` arithmetic rather than CH's `parseReadableSize`,
 // which threw on four shapes humanize accepts and rounded where
 // humanize truncates — see [newBytesParse].
-func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, s schema.Logs, labelsExpr chplan.Expr, define defineFunc) (chplan.Expr, labelFilterMark) {
-	access := define("source", structuredOrStreamLookupOnMap(s, labelsExpr, f.Name))
+func bytesLabelFilterExpr(f *syntax.BytesLabelFilter, label keyRead, define defineFunc) (chplan.Expr, labelFilterMark) {
+	access := define("source", label.source())
 	parse := newBytesParse(access, define)
-	exists := labelPresenceOnMap(s, labelsExpr, f.Name)
+	exists := label.presentAs(access)
 	pred := &chplan.FuncCall{
 		Fn: chplan.FnMultiIf,
 		Args: []chplan.Expr{

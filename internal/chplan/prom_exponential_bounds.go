@@ -216,15 +216,15 @@ func ExponentialBucketBound(idx, schema int32) float64 {
 
 // ExponentialBoundsTableExpr is exponentialBounds flattened into one array,
 // schema by schema, so the row of schema s starts at position 2^s (1-based).
-// The fractions travel as one bound string of their IEEE-754 bit patterns,
-// cast to Array(UInt64) and reinterpreted, which reads back every Float64
-// exactly: ClickHouse analyses the one string literal once, where an array
-// of Float64 literals would be hundreds of nodes it folds one by one.
+// Each element is its fraction's IEEE-754 bit pattern, which
+// [ExponentialBoundExpr] reinterprets once it has picked the one it reads.
+// The table travels as one bound string cast to Array(UInt64): ClickHouse
+// analyses the one string literal once, where an array of Float64 literals
+// would be hundreds of nodes it folds one by one. It is a constant to every
+// query analyzer; a function mapped over it is not one to the legacy
+// analyzer, which would compute, and hold, the whole table for every row.
 func ExponentialBoundsTableExpr() Expr {
-	const bitsParam = "_eb_bits"
-	return pxCall(FnArrayMap,
-		&Lambda{Params: []string{bitsParam}, Body: pxCall(FnReinterpretAsFloat64, pxBare(bitsParam))},
-		pxCall(FnCast, &LitString{V: exponentialBoundBitsLiteral}, &LitString{V: exponentialBoundBitsType}))
+	return pxCall(FnCast, &LitString{V: exponentialBoundBitsLiteral}, &LitString{V: exponentialBoundBitsType})
 }
 
 // exponentialBoundBitsType is the type exponentialBoundBitsLiteral is cast to.
@@ -311,8 +311,8 @@ const (
 )
 
 // ExponentialBoundExpr renders ExponentialBucketBound over the Int64 index
-// idx and the scale column scale, reading the fractions from table, a
-// column holding ExponentialBoundsTableExpr. idx and scale mint a fresh
+// idx and the scale column scale, reading the fractions' bits from table,
+// a column holding ExponentialBoundsTableExpr. idx and scale mint a fresh
 // expression per call.
 //
 // It equals ExponentialBucketBound bit for bit at every index of every
@@ -342,7 +342,7 @@ func ExponentialBoundExpr(idx, scale func() Expr, table Expr) Expr {
 	frac := func() Expr { return pxBare(boundFractionParam) }
 	fineExp := func() Expr { return pxBare(boundFineExpParam) }
 	fine := bindValues([]string{boundFractionParam, boundFineExpParam}, []Expr{
-		pxCall(FnArrayElement, table, pxAdd(rowStart(), pxCall(FnBitAnd, idx(), pxSub(rowStart(), pxInt(1))))),
+		pxCall(FnReinterpretAsFloat64, pxCall(FnArrayElement, table, pxAdd(rowStart(), pxCall(FnBitAnd, idx(), pxSub(rowStart(), pxInt(1)))))),
 		pxAdd(pxCall(FnBitShiftRight, idx(), fineShift()), pxInt(1)),
 	}, pxCall(FnIf,
 		pxAnd(pxBin(OpEq, frac(), pxLit(lowestBoundFraction)), pxBin(OpEq, fineExp(), pxInt(overflowBoundExponent+1))),
