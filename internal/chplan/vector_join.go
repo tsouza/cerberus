@@ -57,6 +57,10 @@ type VectorMatch struct {
 	// `on(__name__)` and through the identity of a series. The zero value
 	// reads no name.
 	Names MatchNames
+	// EmptyIsAbsent is set where an operand can have two series that differ in
+	// a label with an empty value alone. Both Prometheus and Loki match by
+	// label sets that have no such label.
+	EmptyIsAbsent bool
 }
 
 // MatchNames is how a vector join reads its operands' metric names.
@@ -88,7 +92,7 @@ func (n MatchNames) Equal(other MatchNames) bool {
 
 // Equal reports structural equality with another VectorMatch.
 func (m VectorMatch) Equal(other VectorMatch) bool {
-	return m.On == other.On && slices.Equal(m.Labels, other.Labels) && m.Names.Equal(other.Names)
+	return m.On == other.On && m.EmptyIsAbsent == other.EmptyIsAbsent && slices.Equal(m.Labels, other.Labels) && m.Names.Equal(other.Names)
 }
 
 // VectorCard captures the cardinality modifier on a PromQL vector-vector

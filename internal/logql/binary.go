@@ -188,6 +188,7 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		return nil, err
 	}
 
+	match.EmptyIsAbsent = answersEmptyLabels(b)
 	return &chplan.VectorJoin{
 		Left:       leftShaped,
 		Right:      rightShaped,
@@ -310,6 +311,7 @@ func lowerVectorSetOp(b *syntax.BinOpExpr, s schema.Logs, lc lowerCtx) (chplan.N
 	if err != nil {
 		return nil, err
 	}
+	match.EmptyIsAbsent = answersEmptyLabels(b)
 	return &chplan.VectorSetOp{
 		Left:             leftShaped,
 		Right:            rightShaped,

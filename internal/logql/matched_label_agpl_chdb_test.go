@@ -309,6 +309,9 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 	if err != nil {
 		t.Fatalf("reference engine: %v", err)
 	}
+	for _, sample := range want {
+		withoutEmpty(sample.Labels)
+	}
 	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), want)
 }
 
@@ -557,7 +560,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
 			return nil, fmt.Errorf("labels %q: %w", attrs, err)
 		}
-		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
+		withoutEmpty(r.Labels)
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}
@@ -567,7 +570,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 // compareSamples orders samples by their labels, which fmt prints in key order,
 // and time.
 func compareSamples(a, b oracle.Result) int {
-	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis))
+	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis), cmp.Compare(a.Value, b.Value))
 }
 
 // sampleTolerance is the relative difference that adding the same floats in

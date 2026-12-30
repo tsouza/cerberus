@@ -31,13 +31,14 @@ var idleEnd = time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
 
 // idleStreams are, by their job and zone, the packed lines the queries read,
 // one every 20 seconds back from idleEnd. The bare ones hold nothing but the
-// line they pack.
+// line they pack. A packed label with an empty value tells a series from the one
+// without the label.
 var idleStreams = map[[2]string][]string{
 	{"packed", "z1"}: {
 		`{"n":"1","_entry":"short"}`, `{"n":"2","msg":"m","_entry":"tiny"}`, `{"n":"3","msg":"a","_entry":"msg=z n=9"}`,
 		`{"n":"4","msg":"a"}`, `{"msg":"b","_entry":"{\"msg\":\"c\",\"_entry\":\"inner\"}"}`, `{"n":"1","_entry":"short _entry"}`,
 	},
-	{"packed", "z2"}: {`{"n":"2","_entry":"shorter"}`, `{"_entry":""}`, `{"n":"1","msg":"m","_entry":"a longer entry"}`},
+	{"packed", "z2"}: {`{"n":"2","_entry":"shorter"}`, `{"n":"2","msg":"","_entry":"shorter still"}`, `{"_entry":""}`, `{"n":"1","msg":"m","_entry":"a longer entry"}`},
 	{"nested", "z1"}: {
 		`{"n":"1","_entry":"{\"n\":\"2\",\"_entry\":\"inner\"}"}`, `{"_entry":"{\"n\":\"3\"}"}`,
 		`{"msg":"m","_entry":"{\"msg\":\"a\",\"_entry\":\"deep inside\"}"}`,
@@ -137,7 +138,7 @@ var idleAggregations = []string{
 	`sum(bytes_over_time({job="packed"} | UNPACK [2m]) > 0)`,
 	`sum(max by (n) (bytes_over_time({job="packed"} | UNPACK [2m])))`,
 	`sum(topk(2, bytes_over_time({job="packed"} | UNPACK [2m])))`,
-	`sum(bytes_over_time({job="packed"} | UNPACK [2m]) + bytes_over_time({job="packed"} | UNPACK [2m]))`,
+	`sum(bytes_over_time({job="packed"} | UNPACK | drop msg [2m]) + bytes_over_time({job="packed"} | UNPACK | drop msg [2m]))`,
 	`sum by (job) (absent_over_time({job="bare"} | UNPACK |= "_entry\":\"short" [2m]))`,
 	`sum(absent_over_time({job="bare"} | UNPACK |= "nowhere" [2m]))`,
 }
