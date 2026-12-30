@@ -25,7 +25,7 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 	const (
 		indexedLevel   = "mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`"
 		indexedOnly    = "`ResourceAttributes` AS `Attributes`"
-		indexedMatched = "mapUpdate(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, ?))) AS `Attributes`"
+		indexedMatched = "mapUpdate(`ResourceAttributes`, map(?, ?)) AS `Attributes`"
 		plainMetadata  = "toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata`"
 		mergedMetadata = "toJSONString(mapFilter((k, v) -> (v != ?), mapUpdate(`LogAttributes`, map(?, `_logql_detected_level`)))) AS `Metadata`"
 		levelMetadata  = "toJSONString(mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Metadata`"
