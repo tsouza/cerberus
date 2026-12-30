@@ -24,9 +24,10 @@ const (
 //
 // Loki looks for the literal of a concatenation (`eu.*`, or `eu|eu-1`, which
 // parses as `eu(|-1)`) anywhere in the value, where the matcher is anchored. A
-// `.*` beside one accepts every value still, so that no line Loki finds is lost,
-// but not a line without the label. A value without the literal is kept too,
-// which Loki leaves out (#5171).
+// `.*` beside one accepts every value still, but not a line without the label.
+// So `=~` keeps every line Loki does, and also a value without the literal, and
+// `!~` drops every line that has the label, where Loki keeps such a value
+// (#5171).
 //
 // A stream selector, `| drop` and `| keep` read the expression as written.
 func labelFilterMatcher(m *labels.Matcher) *labels.Matcher {
