@@ -42,7 +42,7 @@ type trimHistogram struct {
 	h            oracle.Histogram
 }
 
-var trimHistograms = []trimHistogram{
+var trimHistograms = append([]trimHistogram{
 	// Scale 0: positive buckets (1,2], (2,4], (4,8]; negative buckets
 	// [-4,-2), [-8,-4); four zero-bucket observations.
 	{"trim_exp_hist", "h", oracle.Histogram{
@@ -65,7 +65,7 @@ var trimHistograms = []trimHistogram{
 		PositiveOffset: 6, PositiveBuckets: []float64{1, 2, 3, 4, 5, 6, 7, 8},
 		NegativeOffset: 6, NegativeBuckets: []float64{2, 1},
 	}},
-}
+}, nativeLadderHistograms()...)
 
 // trimFloat is one seeded float series.
 type trimFloat struct {

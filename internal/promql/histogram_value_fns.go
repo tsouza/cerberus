@@ -161,6 +161,19 @@ func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 		return emptyVectorFold(s, ctx)
 	}
 
+	// Range mode: fan the per-series newest-sample selection across the
+	// request's step grid so the matrix pivot sees one row per (series,
+	// step) instead of N now64(9) rows, through the same
+	// [rangeGridShapeFor] decision the native quantile path takes.
+	gridShape := rangeGridShapeFor(vs, ctx)
+	if !ctx.inRangeVector && gridShape == gridFanout {
+		value, bounds, err := histogramRangeValueExpr(c, s, ctx)
+		if err != nil {
+			return nil, err
+		}
+		return lowerHistogramValueFnRange(vs, value, bounds, s, ctx), nil
+	}
+
 	value, err := histogramValueExpr(c, s, ctx)
 	if err != nil {
 		return nil, err
@@ -173,16 +186,9 @@ func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 		return lowerHistogramValueFnPerSample(vs, value, s, ctx), nil
 	}
 
-	// Range mode: fan the per-series newest-sample selection across the
-	// request's step grid so the matrix pivot sees one row per (series,
-	// step) instead of N now64(9) rows. An absolute `@` pins one window
-	// for the whole query, so it is evaluated once and broadcast over the
-	// grid — mirrors the native quantile path, through the same
-	// [rangeGridShapeFor] decision.
-	switch rangeGridShapeFor(vs, ctx) {
-	case gridFanout:
-		return lowerHistogramValueFnRange(vs, value, s, ctx), nil
-	case gridBroadcast:
+	// An absolute `@` pins one window for the whole query, so it is
+	// evaluated once and broadcast over the grid.
+	if gridShape == gridBroadcast {
 		inner, err := lowerHistogramValueFnInstant(vs, value, s, ctx)
 		if err != nil {
 			return nil, err
@@ -418,9 +424,14 @@ func histogramValueLatestAggs(s schema.Metrics) []chplan.AggFunc {
 //	Project [MetricName='', Attributes, anchor_ts AS TimeUnix, Value]
 //	  RangeBucketFanout groupBy=[Attributes] funcs=[argMax(<col>, TimeUnix)…]
 //	    Filter(Scan, <matchers>)
+//
+// bounds are the columns value reads beside the fan-out's own
+// ([histogramRangeValueExpr]), computed in a projection of their own between
+// the two.
 func lowerHistogramValueFnRange(
 	vs *parser.VectorSelector,
 	value chplan.Expr,
+	bounds []chplan.Projection,
 	s schema.Metrics,
 	ctx lowerCtx,
 ) chplan.Node {
@@ -437,6 +448,16 @@ func lowerHistogramValueFnRange(
 	)
 	if guardNameDrop {
 		agg = subqueryNameCollisionFilter(agg, s, ctx)
+	}
+	if len(bounds) > 0 {
+		columns := []chplan.Projection{
+			{Expr: anchorRef, Alias: stepGridAnchorColumn},
+			{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+		}
+		for _, latest := range histogramValueLatestAggs(s) {
+			columns = append(columns, chplan.Projection{Expr: &chplan.ColumnRef{Name: latest.Alias}, Alias: latest.Alias})
+		}
+		agg = &chplan.Project{Input: agg, Projections: append(columns, bounds...)}
 	}
 
 	return &chplan.Project{
@@ -485,17 +506,57 @@ func histogramValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.
 	case "histogram_stdvar":
 		return histogramVarianceExpr(s, mean, countF), nil
 	case "histogram_fraction":
-		lowerE, err := histogramFractionBound(c.Args[0], s, ctx)
-		if err != nil {
-			return nil, err
-		}
-		upperE, err := histogramFractionBound(c.Args[1], s, ctx)
+		lowerE, upperE, err := histogramFractionBounds(c, s, ctx)
 		if err != nil {
 			return nil, err
 		}
 		return histogramFractionExpr(s, lowerE, upperE, countF), nil
 	}
 	return nil, fmt.Errorf("promql: %s is not a native-histogram value function", c.Func.Name)
+}
+
+// Columns [histogramRangeValueExpr] publishes the bounds a step computes under.
+const (
+	fractionLowerAlias = "_cerb_hf_lower"
+	fractionUpperAlias = "_cerb_hf_upper"
+)
+
+// histogramRangeValueExpr is [histogramValueExpr] over the step grid's rows,
+// and the columns it reads beside a histogram's own: each bound of a
+// histogram_fraction that a step computes. The walk reads a bound many times
+// over, and ClickHouse analyses an expression at every place it is written
+// out, so the value reads such a bound by name.
+func histogramRangeValueExpr(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Expr, []chplan.Projection, error) {
+	if c.Func.Name != histogramFractionFn {
+		value, err := histogramValueExpr(c, s, ctx)
+		return value, nil, err
+	}
+	lowerE, upperE, err := histogramFractionBounds(c, s, ctx.withStepGridAnchor())
+	if err != nil {
+		return nil, nil, err
+	}
+	var computed []chplan.Projection
+	for _, bound := range []struct {
+		expr  *chplan.Expr
+		alias string
+	}{{&lowerE, fractionLowerAlias}, {&upperE, fractionUpperAlias}} {
+		if _, literal := (*bound.expr).(*chplan.LitFloat); !literal {
+			computed = append(computed, chplan.Projection{Expr: *bound.expr, Alias: bound.alias})
+			*bound.expr = hvCol(bound.alias)
+		}
+	}
+	return histogramFractionExpr(s, lowerE, upperE, hvFloat(hvCol(s.CountColumn))), computed, nil
+}
+
+// histogramFractionBounds lowers histogram_fraction's two scalar bounds.
+func histogramFractionBounds(c *parser.Call, s schema.Metrics, ctx lowerCtx) (lowerE, upperE chplan.Expr, err error) {
+	if lowerE, err = histogramFractionBound(c.Args[0], s, ctx); err != nil {
+		return nil, nil, err
+	}
+	if upperE, err = histogramFractionBound(c.Args[1], s, ctx); err != nil {
+		return nil, nil, err
+	}
+	return lowerE, upperE, nil
 }
 
 // histogramFractionBound lowers one of histogram_fraction's scalar
