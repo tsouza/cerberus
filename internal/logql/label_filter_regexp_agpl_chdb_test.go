@@ -49,19 +49,7 @@ func TestLabelFilterRegexpMatchesReference(t *testing.T) {
 		add(nil, map[string]string{"k8s.zone": spelled}, "x=0")
 	}
 
-	at := seriesKeyStart
-	var rows []string
-	var streams []oracle.Stream
-	for _, r := range records {
-		rows = append(rows, logRow(at, nil, "info", r.line, r.stream, r.metadata))
-		metadata := map[string]string{DetectedLevelLabel: "info"}
-		maps.Copy(metadata, format.NormalizeLabelMap(r.metadata))
-		streams = append(streams, oracle.Stream{
-			Labels:  format.NormalizeLabelMap(r.stream),
-			Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: r.line, Metadata: metadata}},
-		})
-	}
-	db := logsTable(t, rows)
+	db, streams := filteredLogs(t, records)
 
 	for _, expr := range []string{
 		`eu|`, `eu|(us|)`, `(.*)|1`, `.+|`, `(?i)eu|`, `()`, // An alternative is left out.
@@ -86,25 +74,67 @@ func TestLabelFilterRegexpMatchesReference(t *testing.T) {
 				`{job="a"} | keep job, zone%s | zone=""`,
 			} {
 				q := fmt.Sprintf(query, op+"`"+expr+"`")
-				t.Run(q, func(t *testing.T) {
-					want, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: q, Start: at, End: at.Add(time.Minute)})
-					if err != nil {
-						t.Fatalf("reference engine: %v", err)
-					}
-					var wanted []string
-					for _, s := range want {
-						for _, e := range s.Entries {
-							wanted = append(wanted, e.Line)
-						}
-					}
-					slices.Sort(wanted)
-					if got := onlyLines(t, db, q); !slices.Equal(got, wanted) {
-						t.Errorf("lines differ from the reference\n got  %q\n want %q", got, wanted)
-					}
-				})
+				t.Run(q, func(t *testing.T) { requireReferenceLines(t, db, streams, q) })
 			}
 		}
 	}
+}
+
+// TestLabelFilterRegexpOverFixtureMatchesReference requires Loki's own lines of
+// the query and the seed of label_filter_regex_literal_set_absent_label.txtar,
+// whose seed the spec layer cannot show to Loki: it has structured metadata.
+func TestLabelFilterRegexpOverFixtureMatchesReference(t *testing.T) {
+	job := map[string]string{"job": "api"}
+	db, streams := filteredLogs(t, []filteredRecord{
+		{job, map[string]string{"region": "eu", "zone": "c", "host": "h.1"}, "eu-c-h.1"},
+		{job, map[string]string{"host": "h2"}, "none-h2"},
+		{job, map[string]string{"region": "us", "host": "h.1"}, "us-h.1"},
+		{job, map[string]string{"region": "eu", "zone": "a", "host": "h.1"}, "eu-a-h.1"},
+		{job, map[string]string{"region": "eu", "host": "hx1"}, "eu-hx1"},
+		{job, map[string]string{"host": "H2"}, "none-H2"},
+	})
+	want := requireReferenceLines(t, db, streams, `{job="api"} | region=~"eu|" | zone!~"a|b" | host=~"h\\.1|(?i)H2"`)
+	if !slices.Equal(want, []string{"eu-c-h.1"}) {
+		t.Errorf("the fixture's expected rows are not the reference's lines %q", want)
+	}
+}
+
+// filteredLogs is records as an otel_logs table and as the reference holds them.
+func filteredLogs(t *testing.T, records []filteredRecord) (*sql.DB, []oracle.Stream) {
+	t.Helper()
+	var rows []string
+	var streams []oracle.Stream
+	for _, r := range records {
+		rows = append(rows, logRow(seriesKeyStart, nil, "info", r.line, r.stream, r.metadata))
+		metadata := map[string]string{DetectedLevelLabel: "info"}
+		maps.Copy(metadata, format.NormalizeLabelMap(r.metadata))
+		streams = append(streams, oracle.Stream{
+			Labels:  format.NormalizeLabelMap(r.stream),
+			Entries: []oracle.Entry{{TNanos: seriesKeyStart.UnixNano(), Line: r.line, Metadata: metadata}},
+		})
+	}
+	return logsTable(t, rows), streams
+}
+
+// requireReferenceLines requires of ClickHouse the lines that the reference's
+// engine answers the log query q with over streams, and returns those.
+func requireReferenceLines(t *testing.T, db *sql.DB, streams []oracle.Stream, q string) []string {
+	t.Helper()
+	answer, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: q, Start: seriesKeyStart, End: seriesKeyStart.Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("reference engine: %v", err)
+	}
+	var want []string
+	for _, s := range answer {
+		for _, e := range s.Entries {
+			want = append(want, e.Line)
+		}
+	}
+	slices.Sort(want)
+	if got := onlyLines(t, db, q); !slices.Equal(got, want) {
+		t.Errorf("lines differ from the reference\n got  %q\n want %q", got, want)
+	}
+	return want
 }
 
 // onlyLines is each line that ClickHouse answers the log query q with, in order.
