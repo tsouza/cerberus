@@ -59,7 +59,8 @@ type VectorMatch struct {
 	Names MatchNames
 	// EmptyIsAbsent is set where an operand can have two series that differ in
 	// a label with an empty value alone. Both Prometheus and Loki match by
-	// label sets that have no such label.
+	// label sets that have no such label. The operands then answer one row for a
+	// series and an anchor.
 	EmptyIsAbsent bool
 }
 

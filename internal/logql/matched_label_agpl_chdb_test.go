@@ -309,9 +309,6 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 	if err != nil {
 		t.Fatalf("reference engine: %v", err)
 	}
-	for _, sample := range want {
-		withoutEmpty(sample.Labels)
-	}
 	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), want)
 }
 
@@ -550,6 +547,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		return nil, fmt.Errorf("query: %w\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
+	named := answersEmptyLabelsOf(t, q.Expr)
 	var out []oracle.Result
 	for rows.Next() {
 		var attrs string
@@ -560,7 +558,9 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
 			return nil, fmt.Errorf("labels %q: %w", attrs, err)
 		}
-		withoutEmpty(r.Labels)
+		if !named {
+			withoutEmpty(r.Labels)
+		}
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}

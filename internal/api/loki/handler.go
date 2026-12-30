@@ -978,7 +978,7 @@ func buildInstantData(expr syntax.Expr, samples []chclient.Sample, ts time.Time,
 		}
 		return &QueryData{
 			ResultType: "vector",
-			Result:     toVector(samples, ts),
+			Result:     toVector(samples, ts, logql.AnswersEmptyLabels(expr)),
 		}, nil
 	}
 	rows := applyLineTransform(chclient.DecodeLogRows(samples), postProcessExtract(expr), categorize)
@@ -1002,7 +1002,7 @@ func buildRangeData(expr syntax.Expr, samples []chclient.Sample, start, end time
 		}
 		return &QueryData{
 			ResultType: "matrix",
-			Result:     toMatrixStepGrid(samples, start, end, step),
+			Result:     toMatrixStepGrid(samples, start, end, step, logql.AnswersEmptyLabels(expr)),
 		}, nil
 	}
 	rows := applyLineTransform(chclient.DecodeLogRows(samples), postProcessExtract(expr), categorize)
@@ -1192,13 +1192,13 @@ func (o *seriesOrdinals) of(s *chclient.Sample) (ordinal int, first bool) {
 // each series of its result. A `label_replace` can give two series one label
 // set, and the reference answers both. It takes the labels out of samples, so
 // that a response of many series holds each label set once.
-func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
+func toVector(samples []chclient.Sample, ts time.Time, emptyLabels bool) []VectorSample {
 	out := make([]VectorSample, len(samples))
 	var stamp any = float64(ts.UnixMilli()) / msToSeconds
 	for i := range samples {
 		s := &samples[i]
 		out[i] = VectorSample{
-			Metric: format.NormalizeLabelMap(dropEmptyLabelValues(s.Labels)),
+			Metric: metricLabels(s.Labels, emptyLabels),
 			Value:  [2]any{stamp, strconv.FormatFloat(s.Value, 'f', -1, 64)},
 		}
 		s.Labels = nil
@@ -1206,20 +1206,23 @@ func toVector(samples []chclient.Sample, ts time.Time) []VectorSample {
 	return out
 }
 
+// metricLabels is the labels of a series of a metric query as the response names
+// them. emptyLabels is [logql.AnswersEmptyLabels] of the query: a label with an
+// empty value is one that a stage wrote, and the reference names it.
+func metricLabels(labels map[string]string, emptyLabels bool) map[string]string {
+	if !emptyLabels {
+		labels = dropEmptyLabelValues(labels)
+	}
+	return format.NormalizeLabelMap(labels)
+}
+
 // dropEmptyLabelValues returns `in`, or a copy of it with every empty-valued
 // entry removed — the metric/vector-result twin of [normalizeMetadata]'s
-// same rule for per-line structured metadata. A `by (<generic structured
-// metadata key>)` grouping resolves an ABSENT key to the empty string
-// (see structuredOrStreamLookup in internal/logql), which is the correct
-// internal group-key value (it collapses every "key not present" row
-// into one group), but reference Loki's LabelsBuilder never MATERIALISES
-// an empty-value label into a series' output label set — a group with no
-// value for that key comes back with the key entirely absent, not
-// present with value "". Without this the `metric` field for that group
-// diverges from reference Loki byte-for-byte even though the grouping
-// itself (series count / membership) already agrees — see issue #1498,
-// which found generic structured metadata had zero differential
-// coverage and surfaced this on arrival.
+// same rule for per-line structured metadata. A `by (<label>)` grouping
+// resolves an ABSENT label to the empty string, the group key of every row
+// without it, and a stream can store a label with an empty value; reference
+// Loki's answer has neither. It names an empty label only where a stage wrote
+// it, which [logql.AnswersEmptyLabels] tells.
 //
 // Scoped to the metric-result callers (toVector / toMatrixStepGrid):
 // stream (log-query) labels come from ResourceAttributes, which the
@@ -1272,7 +1275,7 @@ func dropEmptyLabelValues(in map[string]string) map[string]string {
 // authoritative.
 //
 // It takes the labels out of samples, as [toVector] does.
-func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Duration) []MatrixSample {
+func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Duration, emptyLabels bool) []MatrixSample {
 	var series seriesOrdinals
 	var rows [][]*chclient.Sample
 	for i := range samples {
@@ -1287,7 +1290,7 @@ func toMatrixStepGrid(samples []chclient.Sample, start, end time.Time, _ time.Du
 	out := make([]MatrixSample, 0, len(rows))
 	for _, points := range rows {
 		slices.SortStableFunc(points, func(a, b *chclient.Sample) int { return a.Timestamp.Compare(b.Timestamp) })
-		ms := MatrixSample{Metric: format.NormalizeLabelMap(dropEmptyLabelValues(points[0].Labels))}
+		ms := MatrixSample{Metric: metricLabels(points[0].Labels, emptyLabels)}
 		for _, p := range points {
 			p.Labels = nil
 			if p.Timestamp.Before(start) || p.Timestamp.After(end) {
