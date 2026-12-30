@@ -47,7 +47,7 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 		innerLc = lc.withOuterByLabels(e.Grouping.Groups)
 	}
 	if inner, ok := innerExpr.(*syntax.RangeAggregationExpr); ok && sumsAllSeries(e) {
-		innerExpr = withoutIdleUnpack(inner, s, lc)
+		innerExpr = withoutIdleUnpack(inner, lc)
 	}
 	input, err := lower(innerExpr, s, innerLc)
 	if err != nil {

@@ -313,7 +313,7 @@ func canonicalIdentityExpr(identity chplan.Expr) chplan.Expr {
 // inner node; the conversion-error keep-with-mark half doesn't affect
 // row presence, so the labels/marks outputs are deliberately unused.
 func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
-	e = withoutIdleUnpack(e, s, lc)
+	e = withoutIdleUnpack(e, lc)
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
