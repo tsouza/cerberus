@@ -12,9 +12,17 @@ import (
 // and its time range.
 func filtersAfterSelector(t *testing.T, query string) []string {
 	t.Helper()
-	return slices.DeleteFunc(emittedFilters(t, logPlan(t, query, LowerOpts{})), func(f string) bool {
+	filters := slices.DeleteFunc(emittedFilters(t, logPlan(t, query, LowerOpts{})), func(f string) bool {
 		return f == "(`ResourceAttributes`['job'] = 'j')" || strings.HasPrefix(f, "(`Timestamp` ")
 	})
+	for i, f := range filters {
+		// The wrapper that keeps a filter from the indexes ([opaqueToIndexes])
+		// says nothing of what the filter compares.
+		if inner, ok := strings.CutPrefix(f, "identity("); ok {
+			filters[i] = strings.TrimSuffix(inner, ")")
+		}
+	}
+	return filters
 }
 
 // streamLevelsSQL are the places the record's stream has detected_level in.

@@ -46,12 +46,21 @@ import (
 type rowLayers struct {
 	node   chplan.Node
 	layers []*chplan.Project
+	// maps names the map columns of the logs table.
+	maps []string
 	// passes are the nodes [rowLayers.hoist] wrapped the filtered rows in;
 	// seal walks through them, and gives a Project among them exactly the
 	// columns read above it.
 	passes []chplan.Node
 	// wide are the layers [rowLayers.defineWide] added.
 	wide []*chplan.Project
+	// returned, when set, are the layers of another stack over the same rows
+	// that [rowLayers.hoist] puts above the limit in place of this stack's
+	// own ([filteredApart]).
+	returned []*chplan.Project
+	// nestsAll makes [rowLayers.nestStages] nest the stages below every
+	// filter, whatever the size of its condition.
+	nestsAll bool
 	// atScan are the nodes [rowLayers.gatherAtScan] moved into the stream
 	// scan's scope; seal marks the Project that reads them.
 	atScan []chplan.Node
@@ -134,6 +143,9 @@ func (r *rowLayers) defineWide(alias string, expr chplan.Expr) chplan.Expr {
 // reads. Once the layers are sealed, the Project that reads the part
 // [rowLayers.gatherAtScan] moved into the stream scan's scope is marked.
 func (r *rowLayers) seal(consumer *chplan.Project, carry ...string) {
+	if r.hasFilter() {
+		r.nestStages(consumer, carry)
+	}
 	r.sealLayers(consumer, carry)
 	r.markAtScan(consumer)
 }
@@ -148,6 +160,10 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 	for _, p := range consumer.Projections {
 		addColumnsRead(needed, p.Expr)
 	}
+	var stages map[string]chplan.Expr
+	if r.hasFilter() {
+		stages = r.stageValues()
+	}
 	var carried []string
 	var parent chplan.Node = consumer
 	for {
@@ -158,6 +174,7 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 		switch n := child.(type) {
 		case *chplan.Filter:
 			addColumnsRead(needed, n.Predicate)
+			n.Predicate = opaqueToIndexes(n.Predicate, stages)
 		case *chplan.OrderBy:
 			for _, key := range n.Keys {
 				addColumnsRead(needed, key.Expr)
@@ -189,6 +206,24 @@ func (r *rowLayers) sealLayers(consumer *chplan.Project, carry []string) {
 	}
 }
 
+// opaqueToIndexes wraps in identity() each conjunct of pred that reads a
+// value of stages, the values the stack's layers define after the
+// detected_level. ClickHouse merges the layers into the scan's filter and, to
+// choose the granules to read, writes out the text of each operand it
+// compares with a constant, with every read of a value replaced by that
+// value's own text: for a parser's labels map alone that takes longer than
+// planning the rest of the statement. No index covers a value a stage
+// computes, and ClickHouse does not look inside identity() for one.
+func opaqueToIndexes(pred chplan.Expr, stages map[string]chplan.Expr) chplan.Expr {
+	parts := conjuncts(pred)
+	for i, conjunct := range parts {
+		if chplan.ReadsAnyColumn(conjunct, stages) {
+			parts[i] = fnCall(chplan.FnIdentity, conjunct)
+		}
+	}
+	return conjunction(parts)
+}
+
 // sortedNames appends the names in set to dst in sorted order.
 func sortedNames(dst []string, set map[string]bool) []string {
 	for name := range set {
@@ -217,6 +252,9 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // the filters see and once for the rows returned. Any other value that
 // stays and that the consumer reads is passed through the sort.
 //
+// With [rowLayers.returned] set, its layers are the ones above the limit, and
+// this stack's layers serve its filters alone.
+//
 // A filter conjunct that reads no layer is folded into the stream scan's
 // own filter when [foldScanConjuncts] finds it reads no column for more
 // rows there; any other keeps its place in the pipeline's order. A
@@ -228,13 +266,7 @@ func sortedNames(dst []string, set map[string]bool) []string {
 // same row runs does not change which rows survive, only which columns
 // ClickHouse reads for them.
 func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Limit) {
-	var items []chplan.Node
-	base := r.node
-	for r.stackNode(base) {
-		items = append(items, base)
-		base = inputOf(base)
-	}
-	slices.Reverse(items)
+	base, items := r.stack()
 	resolved := r.resolveFilterKeys(items, r.values(maps).defs)
 
 	needed := map[string]bool{}
@@ -274,7 +306,7 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 			} else {
 				n.Input = node
 				node = n
-				if limit != nil && slices.Contains(r.wide, n) {
+				if limit != nil && r.returned == nil && slices.Contains(r.wide, n) {
 					again := chplan.CloneNode(&chplan.Project{Projections: n.Projections}).(*chplan.Project)
 					r.layers = append(r.layers, again)
 					r.wide = append(r.wide, again)
@@ -282,6 +314,13 @@ func (r *rowLayers) hoist(maps []string, order *chplan.OrderBy, limit *chplan.Li
 				}
 			}
 		}
+	}
+
+	if r.returned != nil {
+		// A filter's own layers come last: their values are what its
+		// condition expands to.
+		r.layers = append(slices.Clone(r.returned), r.layers...)
+		above = r.returned
 	}
 
 	top := node
@@ -366,6 +405,15 @@ func (r *rowLayers) values(maps []string) layerValues {
 		defs[value.Alias] = value.Expr
 	}
 	return layerValues{defs: defs, maps: maps}
+}
+
+// stageValues returns the values r's layers define, by alias, without the
+// detected_level and its source, which are defined ahead of the first stage.
+func (r *rowLayers) stageValues() map[string]chplan.Expr {
+	defs := r.values(nil).defs
+	delete(defs, detectedLevelAlias)
+	delete(defs, levelSourceAlias)
+	return defs
 }
 
 // reads reports whether expr reads a layer's value.
@@ -454,10 +502,16 @@ func (v layerValues) addTableReads(set tableReads, expr chplan.Expr) {
 
 // conjuncts splits pred into the operands of its top-level ANDs, in order.
 func conjuncts(pred chplan.Expr) []chplan.Expr {
-	if b, ok := pred.(*chplan.Binary); ok && b.Op == chplan.OpAnd {
-		return append(conjuncts(b.Left), conjuncts(b.Right)...)
+	return operandsOf(pred, chplan.OpAnd)
+}
+
+// operandsOf splits e into the operands of its top-level ops, in order; op
+// is AND or OR.
+func operandsOf(e chplan.Expr, op chplan.BinaryOp) []chplan.Expr {
+	if b, ok := e.(*chplan.Binary); ok && b.Op == op {
+		return append(operandsOf(b.Left, op), operandsOf(b.Right, op)...)
 	}
-	return []chplan.Expr{pred}
+	return []chplan.Expr{e}
 }
 
 // stackNode reports whether n is a node seal rewrites: one of the
@@ -473,6 +527,28 @@ func (r *rowLayers) stackNode(n chplan.Node) bool {
 		return slices.Contains(r.passes, n)
 	}
 	return false
+}
+
+// hasFilter reports whether one of the stack's nodes is a filter.
+func (r *rowLayers) hasFilter() bool {
+	for n := r.node; r.stackNode(n); n = inputOf(n) {
+		if _, ok := n.(*chplan.Filter); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// stack returns the node the stack sits on, the stream scan or its filter,
+// and the stack's nodes from there up.
+func (r *rowLayers) stack() (base chplan.Node, items []chplan.Node) {
+	base = r.node
+	for r.stackNode(base) {
+		items = append(items, base)
+		base = inputOf(base)
+	}
+	slices.Reverse(items)
+	return base, items
 }
 
 // inputOf returns the input of a node seal walks through: a Project, a

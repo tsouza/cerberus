@@ -1,6 +1,7 @@
 package chsql
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -185,5 +186,38 @@ func TestEmitProject_RowChainFusionRefusals(t *testing.T) {
 				t.Fatalf("the chain must stay nested, one SELECT per node above the scan: %s", sql)
 			}
 		})
+	}
+}
+
+// TestEmitProject_RowChainPastTheStatementBoundRunsTableFiltersAtScan pins
+// the form a chain takes when, with every alias read replaced by its
+// expression, one SELECT would pass the statement bound: a SELECT per node,
+// with a filter that reads no alias moved into the one that reads the table.
+func TestEmitProject_RowChainPastTheStatementBoundRunsTableFiltersAtScan(t *testing.T) {
+	t.Parallel()
+	const layers, reads = 8, 12 // reads^layers copies of Body
+	plan := rowChainPlan(lowerBodyLayer())
+	filter := plan.Input.(*chplan.Filter)
+	last := "_lower"
+	for layer := range layers {
+		lower := filter.Input
+		args := make([]chplan.Expr, reads)
+		for i := range args {
+			args[i] = &chplan.ColumnRef{Name: last}
+		}
+		last = "_wide_" + strconv.Itoa(layer)
+		filter.Input = &chplan.Project{Input: lower, Projections: []chplan.Projection{
+			{Expr: &chplan.ColumnRef{Name: "Body"}},
+			{Expr: &chplan.ColumnRef{Name: "LogAttributes"}},
+			{Expr: &chplan.FuncCall{Fn: chplan.FnConcat, Args: args}, Alias: last},
+		}}
+	}
+	filter.Predicate.(*chplan.Binary).Left.(*chplan.Binary).Left = &chplan.ColumnRef{Name: last}
+	sql := emitNodeSQL(t, plan)
+	if got := strings.Count(sql, "FROM (SELECT"); got < layers {
+		t.Errorf("the chain renders %d nested SELECTs, want one per node: %s", got, sql)
+	}
+	if want := "FROM `otel_logs` PREWHERE (`Timestamp` >= ?) WHERE (`LogAttributes`[?] = ?)"; !strings.Contains(sql, want) {
+		t.Errorf("the SELECT that reads the table does not run the filter on its own column, want %s: %s", want, sql)
 	}
 }

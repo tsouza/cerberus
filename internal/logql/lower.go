@@ -141,6 +141,13 @@ type lowerCtx struct {
 	// one range on the same row stage.
 	variantArmsReadLine bool
 
+	// variantArm marks the lowering of an arm of a `variants(...)` query.
+	variantArm bool
+
+	// labelsRead are the labels anything reads of those the pipeline
+	// leaves ([labelsReadAfterPipeline]); nil when that can be any label.
+	labelsRead labelNames
+
 	// row is the row stage the pipeline's label filters are lowered
 	// onto; see [filterRow].
 	row filterRow
@@ -593,6 +600,10 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Ex
 	return mergeParsedFields(prev, s, fields), nil
 }
 
+// labelNamesType is the type of a list of label names, with plain String
+// elements whatever the key type of the map they come from.
+const labelNamesType = "Array(String)"
+
 // renameExtractedOnCollision wraps a Map(String,String) expression with
 // a `mapApply` that renames any key that already exists in the stream's
 // label set. The CH shape is
@@ -605,8 +616,15 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, s schema.Logs, line chplan.Ex
 // `| logfmt` and bare `| json`
 // forms, where the extracted-key set is unknown at SQL-emit time so the
 // rename has to happen per-key inside the lambda.
+//
+// The lambda looks the key up in a list of the stream's keys as plain Strings.
+// ClickHouse computes what of a lambda does not depend on its parameters once
+// per row, ahead of it, and copies the result once per element: copying the
+// stream's map, with its LowCardinality keys, takes longer than the extraction.
 func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Expr {
-	streamCol := &chplan.ColumnRef{Name: s.ResourceAttributesColumn}
+	streamKeys := fnCall(chplan.FnCast,
+		fnCall(chplan.FnMapKeys, &chplan.ColumnRef{Name: s.ResourceAttributesColumn}),
+		&chplan.LitString{V: labelNamesType})
 	return &chplan.FuncCall{
 		Fn: chplan.FnMapApply,
 		Args: []chplan.Expr{
@@ -618,13 +636,7 @@ func renameExtractedOnCollision(s schema.Logs, extracted chplan.Expr) chplan.Exp
 						&chplan.FuncCall{
 							Fn: chplan.FnIf,
 							Args: []chplan.Expr{
-								&chplan.FuncCall{
-									Fn: chplan.FnMapContainsKey,
-									Args: []chplan.Expr{
-										streamCol,
-										&chplan.BareIdent{Name: "k"},
-									},
-								},
+								fnCall(chplan.FnArrayHas, streamKeys, &chplan.BareIdent{Name: "k"}),
 								&chplan.FuncCall{
 									Fn: chplan.FnConcat,
 									Args: []chplan.Expr{
