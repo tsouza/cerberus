@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"slices"
 
 	"github.com/tsouza/cerberus/internal/chclient"
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -10,11 +11,14 @@ import (
 // shapeDefectFacts are the plan facts the shape-defect gates read, all taken
 // off granule-filter predicates (granuleFilterPredicate): the WHERE /
 // PREWHERE text ClickHouse's condition cache keys on and its projection index
-// analyses. Expressions outside one (a projection, an aggregate's argument)
-// are never a granule filter, so they carry neither.
+// analyses. ClickHouse writes a projection a filter reads into the filter
+// when it merges the two, so the parse counts there too. Any other expression
+// outside a filter (a projection it does not read, an aggregate's argument)
+// is never a granule filter, so it carries neither.
 type shapeDefectFacts struct {
-	// filterStringToFloat: a granule filter parses a String to a float
-	// (filterParsesStringToFloat).
+	// filterStringToFloat: a granule filter, or a projection below it whose
+	// value it reads, parses a String to a float (filterParsesStringToFloat,
+	// readBelow).
 	filterStringToFloat bool
 	// negatedMixedConjunction: a granule filter negates a conjunction
 	// reading a column other than the trace-id column
@@ -57,8 +61,8 @@ func inspectShapeDefectFacts(plan chplan.Node, traceIDColumn string) shapeDefect
 		if !ok {
 			return true
 		}
-		if !d.filterStringToFloat && filterParsesStringToFloat(pred) {
-			d.filterStringToFloat = true
+		if !d.filterStringToFloat {
+			d.filterStringToFloat = filterParsesStringToFloat(pred) || slices.ContainsFunc(readBelow(n, pred), filterParsesStringToFloat)
 		}
 		if traceIDColumn != "" && !d.negatedMixedConjunction && negatesMixedConjunction(pred, traceIDColumn) {
 			d.negatedMixedConjunction = true
@@ -66,6 +70,43 @@ func inspectShapeDefectFacts(plan chplan.Node, traceIDColumn string) shapeDefect
 		return true
 	})
 	return d
+}
+
+// readBelow returns the values the projections between filter and the first
+// node below it that is neither a Project nor a Filter define for pred: those
+// pred reads, directly or through another of them.
+func readBelow(filter chplan.Node, pred chplan.Expr) []chplan.Expr {
+	f, ok := filter.(*chplan.Filter)
+	if !ok {
+		return nil
+	}
+	read := map[string]bool{}
+	reads := func(e chplan.Expr) {
+		chplan.InspectExpr(e, func(sub chplan.Expr) bool {
+			if ref, ok := sub.(*chplan.ColumnRef); ok {
+				read[ref.Name] = true
+			}
+			return true
+		})
+	}
+	reads(pred)
+	var values []chplan.Expr
+	for n := f.Input; ; {
+		switch v := n.(type) {
+		case *chplan.Filter:
+			n = v.Input
+		case *chplan.Project:
+			for _, p := range v.Projections {
+				if p.Alias != "" && read[p.Alias] {
+					values = append(values, p.Expr)
+					reads(p.Expr)
+				}
+			}
+			n = v.Input
+		default:
+			return values
+		}
+	}
 }
 
 // innerJoinOverMergeRead reports whether n renders an INNER JOIN with a side
@@ -115,8 +156,8 @@ func (r SettingsRules) shapeDefectFactsOf(f planShapeFacts) shapeDefectFacts {
 
 // conditionCacheUnsafe reports whether the condition cache would share or
 // write a wrong granule verdict for the plan d was read from: the fleet
-// carries ClickHouse#119168 and a Filter of the plan parses a String to a
-// float, or the fleet carries the join runtime-filter defect and an INNER
+// carries ClickHouse#119168 and a granule filter of the plan parses a String
+// to a float, or the fleet carries the join runtime-filter defect and an INNER
 // JOIN of the plan reads through merge().
 func (r SettingsRules) conditionCacheUnsafe(d shapeDefectFacts) bool {
 	conversion := r.ConversionConditionCacheDefect && d.filterStringToFloat

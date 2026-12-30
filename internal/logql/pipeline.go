@@ -135,7 +135,11 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 	lc.row.rows = rows
 	row := newPipelineRow(s)
 	row.level = lc.row.levelState
-	for i, stage := range reorderLineFilters(e.MultiStages) {
+	stages := withoutUnreadFormats(reorderLineFilters(e.MultiStages), lc.labelsRead, s, lc)
+	// A label filter reads the row's maps as the stages of the query, computed
+	// or not, leave them.
+	row.reads.changed = len(stages) < len(e.MultiStages)
+	for i, stage := range stages {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
 		}

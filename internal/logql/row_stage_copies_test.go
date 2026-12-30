@@ -26,6 +26,9 @@ const (
 	// The lookup of a parsed label that falls back to structured
 	// metadata: one per pipeline stage that reads the label.
 	parsedLabelLookupSignature = "[?], `LogAttributes`[?])"
+	// The same lookup in a stage block, which binds the structured metadata
+	// to a lambda parameter.
+	boundLabelLookupSignature = "[?], _logql_map_1[?])"
 )
 
 // TestRowStageValuesAreDefinedOnce pins that a LogQL range aggregation
@@ -108,6 +111,7 @@ func TestRowStageValuesAreDefinedOnce(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Emit(%q): %v", tc.query, err)
 			}
+			sqlStr = strings.ReplaceAll(sqlStr, boundLabelLookupSignature, parsedLabelLookupSignature)
 			for _, sig := range []struct {
 				what      string
 				signature string
