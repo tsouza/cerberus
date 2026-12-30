@@ -49,7 +49,7 @@ func TestLogfmtConflictRename_BareForm(t *testing.T) {
 	// extractKeyValuePairs. The lambda body emits a tuple(<rename>, v).
 	wantFragments := []string{
 		"mapApply((k, v) -> tuple(",
-		"if(mapContains(`ResourceAttributes`, k), concat(k, ?), k), v)",
+		"if(has(CAST(mapKeys(`ResourceAttributes`), ?), k), concat(k, ?), k), v)",
 		"extractKeyValuePairs(`Body`",
 	}
 	for _, want := range wantFragments {

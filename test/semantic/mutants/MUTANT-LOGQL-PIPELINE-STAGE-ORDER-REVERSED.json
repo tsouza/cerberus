@@ -10,8 +10,8 @@
   "transformation": {
     "target_path": "internal/logql/pipeline.go",
     "patch_path": "test/semantic/mutants/patches/logql-pipeline-stage-order-reversed.patch",
-    "pre_image_fingerprint": "b04a1213f0033191446c1716fd9169477198c0872f7c9dff399c6d73bf5a0ac4",
-    "post_image_fingerprint": "762ca8ac0841df1a5c51c34e2dddd252c6cd39bd7b5fa17701e03317c68b9f45"
+    "pre_image_fingerprint": "72130569d5858f92877abda54a110909c816582021d392a305fcc71077f22b97",
+    "post_image_fingerprint": "29865c575c2b75caa9754f7115845a56814c106505873a74b2f3c1bb79ad7266"
   },
   "detectors": [
     {
