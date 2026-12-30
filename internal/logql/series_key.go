@@ -7,6 +7,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // The series of a range aggregation are the label sets the pipeline leaves, as
@@ -384,4 +385,183 @@ func stagesName(sel syntax.LogSelectorExpr, name string) bool {
 		}
 		return false
 	})
+}
+
+// groupSamples sets the labels that the samples of e, a range aggregation in lc,
+// are grouped by as they are made, and returns the labels that the enclosing
+// `by (...)` reads of the series of e.
+func (c *lowerCtx) groupSamples(e *syntax.RangeAggregationExpr, lc lowerCtx) (outerBy []string) {
+	outerBy = lc.OuterByLabels
+	switch {
+	case e.Grouping != nil && !e.Grouping.Without:
+		c.groupedBy = groupKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left))
+	case lc.mergesSeries() && lc.enclosing.Left == syntax.SampleExpr(e):
+		// The reference groups the samples themselves.
+		c.groupedBy = outerBy
+	case e.Left.Unwrap != nil:
+		// The label the value came from is not in the series.
+		outerBy = slices.DeleteFunc(slices.Clone(outerBy), func(name string) bool { return name == e.Left.Unwrap.Identifier })
+	}
+	return outerBy
+}
+
+// rangeSeries makes the identity of the series of the range aggregation e, the
+// label set the pipeline leaves, from the rows that its window reads.
+type rangeSeries struct {
+	e   *syntax.RangeAggregationExpr
+	s   schema.Logs
+	lc  lowerCtx
+	row pipelineRow
+	// merged is [lowerCtx.mergesSeries].
+	merged bool
+
+	// base is the labels map of the identity: the one the stages produced, or
+	// the raw ResourceAttributes column where raw is set.
+	base chplan.Expr
+	raw  bool
+	// errorBypass is the labels of a row that an unwrap marked, or nil.
+	errorBypass chplan.Expr
+	// matched and varies are those of [pipelineRow.seriesMatched].
+	matched []string
+	varies  bool
+
+	// level is the `detected_level` the pipeline leaves, or nil where the
+	// identity has none.
+	level chplan.Expr
+	// streamLevel is set where the stream's own `detected_level` wins over level
+	// in the identity: its labels map has that label of the stream or none.
+	streamLevel bool
+	// beside is the names and the values of [pipelineRow.besideStream].
+	beside []chplan.Expr
+}
+
+// readLabels sets the labels map of the identity.
+//
+// An aggregation that merges the series reads no label but those it groups by,
+// which [rangeSeries.identity] adds, so the identity stays the raw column: the
+// labels a stage added would only multiply the series the window keeps. It keeps
+// out what the stages deleted, so that two streams that differ in a deleted label
+// alone share a series.
+func (r *rangeSeries) readLabels(unwrapHasErrorMarks bool) {
+	pipeline, unwrap := r.e.Left.Left, r.e.Left.Unwrap
+	r.base = &chplan.ColumnRef{Name: r.s.ResourceAttributesColumn}
+	r.raw = unwrap == nil && (r.merged || len(r.lc.OuterByLabels) == 0 && !hasParserMergedLabels(r.row.labels, r.s))
+	if !r.merged {
+		r.matched, r.varies = r.row.seriesMatched(r.e, r.lc)
+	}
+	switch {
+	case !r.raw:
+		r.base = oneSpelling(r.row.labels, pipeline, slices.Concat(r.lc.OuterByLabels, r.row.stream.matchedNames()))
+	case !r.merged:
+		r.base = r.row.stream.withoutMatched(r.base)
+	}
+	if unwrap != nil {
+		r.base, r.errorBypass = unwrapSeriesIdentity(r.e, r.base, r.row.labels, unwrapHasErrorMarks)
+	}
+	if r.merged {
+		r.base = narrowIdentityByProjection(r.base, pipeline)
+	}
+}
+
+// readLevel sets the level of the identity, where derived is the level of the
+// record: each severity is a series, as the reference carries the level as
+// structured metadata of every record.
+func (r *rangeSeries) readLevel(derived chplan.Expr) {
+	pipeline, state := r.e.Left.Left, r.row.level
+	if !stagesName(pipeline, levelLabelAlias) {
+		r.row.derivedLevel = derived
+	}
+	byLevel := slices.Contains(r.lc.OuterByLabels, DetectedLevelLabel)
+	if r.merged && !byLevel {
+		if state.asDerived() {
+			r.level = state.value(derived, r.row.labels, r.s)
+		}
+		// A level the stages wrote would only multiply the series, too.
+		return
+	}
+	r.level = state.value(derived, r.row.labels, r.s)
+	if !state.asDerived() {
+		return
+	}
+	named := r.readBeside()
+	r.streamLevel = r.keepsStreamLevel(named)
+	// A `detected_level` read by name can be stored under a dotted key, which is
+	// not in the labels map then.
+	if !r.streamLevel || named && byLevel {
+		r.level = firstHeld(append(streamLevels(r.s), r.level))
+	}
+}
+
+// readBeside sets the labels the enclosing aggregation reads that the record can
+// hold beside its stream labels, and reports whether that is known of each.
+func (r *rangeSeries) readBeside() (named bool) {
+	if len(r.lc.OuterByLabels) > 0 && !r.merged && r.e.Left.Unwrap == nil && !hasParserMergedLabels(r.row.labels, r.s) {
+		r.beside, named = r.row.besideStream(r.lc.OuterByLabels, r.e.Left.Left.Matchers())
+	}
+	return named
+}
+
+// keepsStreamLevel reports whether the labels map of the identity holds the
+// stream's own `detected_level` and no other, where named is that of
+// [rangeSeries.readBeside].
+func (r *rangeSeries) keepsStreamLevel(named bool) bool {
+	if r.e.Grouping != nil || len(r.matched) > 0 {
+		return false
+	}
+	if named {
+		return true
+	}
+	whole := r.e.Left.Unwrap == nil && !r.row.parsed && len(r.lc.OuterByLabels) == 0 && !r.lc.readsOnlyGroups()
+	namesOther := slices.ContainsFunc(r.lc.OuterByLabels, func(name string) bool { return name != DetectedLevelLabel })
+	return (r.raw || whole) && !namesOther
+}
+
+// identity is the label set each row's sample belongs to, or the group where e
+// has a grouping. outerBy is the labels that the enclosing `by (...)` reads, and
+// level reads r.level.
+func (r *rangeSeries) identity(outerBy []string, level func() chplan.Expr) (chplan.Expr, error) {
+	added := r.row.groupedValues(slices.Concat(outerBy, r.matched), level)
+	// A grouping is of the whole label set, less the unwrap target: a
+	// `without (...)` keeps the labels a parser extracted, and what the enclosing
+	// `by` reads.
+	ungrouped := r.base
+	if len(added) > 0 {
+		ungrouped = fnCall(chplan.FnMapUpdate, r.base, fnCall(chplan.FnMap, added...))
+	}
+	group, err := rangeAggregationGroupBy(r.e, r.row, ungrouped, level)
+	if err != nil {
+		return nil, err
+	}
+	identity := group
+	if group == nil {
+		identity = r.ungroupedIdentity(outerBy, added, level)
+	}
+	if r.errorBypass != nil {
+		identity = errorBypassIdentityExpr(r.row, r.errorBypass, identity, level)
+	}
+	return identity, nil
+}
+
+// ungroupedIdentity is the identity where e has no grouping: with one, what the
+// query groups by is the identity, and the level is only in it when named. added
+// is the names and the values of the labels to add to those of r.base.
+func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, level func() chplan.Expr) chplan.Expr {
+	newLevel := r.row.grouped.value(DetectedLevelLabel, level())
+	switch {
+	case r.lc.readsOnlyGroups() && (r.varies || r.e.Left.Unwrap == nil && hasParserMergedLabels(r.row.labels, r.s)):
+		grouped := r.row.groupedValues(outerBy, level)
+		if newLevel != nil && slices.Contains(r.lc.OuterByLabels, DetectedLevelLabel) {
+			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
+		}
+		return hashedIdentity(labelSetOf(r.base, newLevel, added), grouped)
+	case r.streamLevel:
+		under := fnCall(chplan.FnMap, levelAndColumns(newLevel, r.beside)...)
+		if len(r.beside) > 0 {
+			under = withoutEmptyLabels(under)
+		}
+		return fnCall(chplan.FnMapUpdate, under, withoutEmptyLabels(r.base))
+	case r.raw:
+		return withDetectedLevelAndColumns(r.base, newLevel, added)
+	}
+	return labelSetOf(r.base, newLevel, added)
 }

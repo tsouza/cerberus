@@ -2,7 +2,6 @@ package logql
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -62,18 +61,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// `[start, anchor_ts]` slice. Mirrors reference Loki / Prom, which
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
-	merged := lc.mergesSeries()
-	outerBy := lc.OuterByLabels
-	switch {
-	case e.Grouping != nil && !e.Grouping.Without:
-		innerLc.groupedBy = groupKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left))
-	case merged && lc.enclosing.Left == syntax.SampleExpr(e):
-		// The reference groups the samples themselves.
-		innerLc.groupedBy = outerBy
-	case e.Left.Unwrap != nil:
-		// The label the value came from is not in the series.
-		outerBy = slices.DeleteFunc(slices.Clone(outerBy), func(name string) bool { return name == e.Left.Unwrap.Identifier })
-	}
+	outerBy := innerLc.groupSamples(e, lc)
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
 		return nil, err
@@ -89,126 +77,12 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
-	// The identity is the label set the pipeline leaves: the labels map its
-	// stages produced, or the raw ResourceAttributes column where none changed
-	// a label. An aggregation that merges the series reads none but those it
-	// groups by, which are added below, so its identity stays the raw column:
-	// the labels a stage added would only multiply the series the window keeps.
-	// It keeps out what the stages deleted, so that two streams that differ in
-	// a deleted label alone share a series.
-	//
-	// The synthesized `detected_level` label is added below, so each distinct
-	// severity becomes its own series: reference Loki carries it as structured
-	// metadata of every record.
-	identityBase := chplan.Expr(&chplan.ColumnRef{Name: s.ResourceAttributesColumn})
-	var errorBypassLabels chplan.Expr
-	// raw is set where the identity is the raw column with what is added below.
-	raw := e.Left.Unwrap == nil && (merged || len(lc.OuterByLabels) == 0 && !hasParserMergedLabels(prow.labels, s))
-	var matched []string
-	varies := false
-	if !merged {
-		matched, varies = prow.seriesMatched(e, lc)
-	}
-	switch {
-	case !raw:
-		identityBase = oneSpelling(prow.labels, e.Left.Left, slices.Concat(lc.OuterByLabels, prow.stream.matchedNames()))
-	case !merged:
-		identityBase = prow.stream.withoutMatched(identityBase)
-	}
-	if e.Left.Unwrap != nil {
-		identityBase, errorBypassLabels = unwrapSeriesIdentity(e, identityBase, prow.labels, unwrapHasErrorMarks)
-	}
-	if merged {
-		identityBase = narrowIdentityByProjection(identityBase, e.Left.Left)
-	}
-
-	// The level is a column of the row stage ([projectedLevelColumn]); several
-	// positions below read it at once (the two arms of the error bypass, one
-	// entry per `by (...)` label). A nil one means the pipeline removes the
-	// label on every row and the key is left out of the identity entirely.
-	newLevel := prow.level.value(level, prow.labels, s)
-	// The stream's own `detected_level` is the label where it has one. The
-	// identity alone reads it where streamLevel is set: its labels map then has
-	// that label of the stream or none.
-	readsLevel := !merged || slices.Contains(lc.OuterByLabels, DetectedLevelLabel)
-	whole := e.Left.Unwrap == nil && !prow.parsed && len(lc.OuterByLabels) == 0 && !lc.readsOnlyGroups()
-	var beside []chplan.Expr
-	named := false
-	if len(lc.OuterByLabels) > 0 && !merged && e.Left.Unwrap == nil && !hasParserMergedLabels(prow.labels, s) {
-		beside, named = prow.besideStream(lc.OuterByLabels, e.Left.Left.Matchers())
-	}
-	streamLevel := readsLevel && prow.level.asDerived() && e.Grouping == nil && len(matched) == 0 &&
-		(named || (raw || whole) && !slices.ContainsFunc(lc.OuterByLabels, func(name string) bool { return name != DetectedLevelLabel }))
-	// A `detected_level` read by name can be stored under a dotted key, which is
-	// not in identityBase then.
-	levelByName := named && slices.Contains(lc.OuterByLabels, DetectedLevelLabel)
-	if readsLevel && (!streamLevel || levelByName) && prow.level.asDerived() {
-		newLevel = firstHeld(append(streamLevels(s), newLevel))
-	}
-	if !stagesName(e.Left.Left, levelLabelAlias) {
-		prow.derivedLevel = level
-	}
-	if !readsLevel && !prow.level.asDerived() {
-		// A level the stages wrote would only multiply the series, too.
-		newLevel = nil
-	}
-	newLevelValue := projectedLevelColumn(rows, newLevel)
-
-	// The grouping key is computed AGAINST identityBase — the full
-	// series identity (parser-merged labels minus the unwrap target
-	// when applicable) — not against the raw ResourceAttributes column.
-	// `without (service_name)` on `avg_over_time({...} | logfmt |
-	// unwrap duration_seconds(duration) [5m])` must keep every
-	// logfmt-extracted label (level, status, ...) in the series
-	// identity; grouping on RA-minus-keys silently dropped the
-	// extracted labels and the enclosing `max by (level)` collapsed the
-	// matrix to a single empty-level series (loki-compat
-	// exhaustive/aggregations.yaml#Max avg duration by level without
-	// service_name). It holds what the enclosing `by` reads as well.
-	added := prow.groupedValues(slices.Concat(outerBy, matched), newLevelValue)
-	ungrouped := identityBase
-	if len(added) > 0 {
-		ungrouped = fnCall(chplan.FnMapUpdate, identityBase, fnCall(chplan.FnMap, added...))
-	}
-	groupBy, err := rangeAggregationGroupBy(e, prow, ungrouped, newLevelValue)
+	series := rangeSeries{e: e, s: s, lc: lc, row: prow, merged: lc.mergesSeries()}
+	series.readLabels(unwrapHasErrorMarks)
+	series.readLevel(level)
+	identityExpr, err := series.identity(outerBy, projectedLevelColumn(rows, series.level))
 	if err != nil {
 		return nil, err
-	}
-
-	newLevel = prow.grouped.value(DetectedLevelLabel, newLevelValue())
-	var identityExpr chplan.Expr
-	switch {
-	case lc.readsOnlyGroups() && (varies || e.Left.Unwrap == nil && hasParserMergedLabels(prow.labels, s)):
-		grouped := prow.groupedValues(outerBy, newLevelValue)
-		if newLevel != nil && slices.Contains(lc.OuterByLabels, DetectedLevelLabel) {
-			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
-		}
-		identityExpr = hashedIdentity(labelSetOf(identityBase, newLevel, added), grouped)
-	case streamLevel:
-		added := fnCall(chplan.FnMap, levelAndColumns(newLevel, beside)...)
-		if len(beside) > 0 {
-			added = withoutEmptyLabels(added)
-		}
-		identityExpr = fnCall(chplan.FnMapUpdate, added, withoutEmptyLabels(identityBase))
-	case raw:
-		identityExpr = withDetectedLevelAndColumns(identityBase, newLevel, added)
-	default:
-		identityExpr = labelSetOf(identityBase, newLevel, added)
-	}
-	if groupBy != nil {
-		// With `by (...)` / `without (...)` the inner Project replaces
-		// the per-stream identity with the group-key map so the
-		// RangeWindow GROUP BY (still keyed on the
-		// ResourceAttributesColumn) collapses per-group rather than
-		// per-stream. The user-supplied grouping is authoritative: we
-		// do NOT auto-inject detected_level on top of an explicit
-		// `by (...)` / `without (...)` clause — that would defeat the
-		// caller's intent. The alias matches the column name the outer
-		// RangeWindow expects.
-		identityExpr = groupBy
-	}
-	if errorBypassLabels != nil {
-		identityExpr = errorBypassIdentityExpr(prow, errorBypassLabels, identityExpr, newLevelValue)
 	}
 	projections := []chplan.Projection{
 		{Expr: canonicalIdentityExpr(identityExpr), Alias: s.ResourceAttributesColumn},
@@ -241,34 +115,33 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		ValueColumn:     rangeAggSynthValueColumn,
 		GroupBy:         []chplan.Expr{&chplan.ColumnRef{Name: s.ResourceAttributesColumn}},
 	}
-	// Range mode: fan the range function across the request's step grid
-	// so each anchor in [Start, End] (spaced by Step) emits one row per
-	// series with the per-anchor function value. Without this, the
-	// emitter anchors at `now64(9)` — a query whose [start, end] window
-	// lies outside the last 5 minutes of wall-clock (e.g. compatibility
-	// harnesses seeding day-old data) yields an empty matrix because the
-	// windowed-array filter
-	// `arrayFilter(p -> tupleElement(p,1) > now64(9) - <range>, ...)`
-	// drops every sample. Mirrors the PromQL side in lowerMatrixCall
-	// (internal/promql/lower.go::lowerMatrixCall) which sets the same
-	// fields when ctx.step > 0.
-	//
-	// This applies UNIFORMLY across both the bare-selector matrix
-	// shapes (`count_over_time({...}[5m])`, `rate({...}[5m])`) and the
-	// pipeline / unwrap matrix shapes (`sum_over_time({...} | logfmt |
-	// unwrap duration [5m])`, `avg_over_time({...} | json | unwrap
-	// duration_ms [5m])`, `min_over_time` / `max_over_time` / `rate` on
-	// unwrapped values, etc.). The single propagation block above runs
-	// after lowerLogRange returns — which collapses both the
-	// MatchersExpr-only path and the PipelineExpr-with-unwrap path into
-	// the same `inner` Node — so the matrix RangeWindow shape is
-	// guaranteed for every range-aggregation flavour the lowering
-	// supports. The unwrap-PostFilter wrap above mutates `inner` into a
-	// Filter(...) but does NOT touch `rw`, so the matrix-shape fields
-	// stay set regardless of how many post-filters the unwrap clause
-	// carries. See [TestLowerRangeAggregationMatrixShapeUnwrap] for the
-	// pin against a regression that re-introduces the day-old-data
-	// instant-anchor bug for the unwrap path.
+	evaluateRangeWindow(rw, lc)
+	if e.Operation == syntax.OpRangeTypeQuantile {
+		if e.Params == nil {
+			return nil, fmt.Errorf("logql: quantile_over_time requires a phi parameter")
+		}
+		rw.Scalars = []float64{*e.Params}
+	}
+	return rw, nil
+}
+
+// evaluateRangeWindow sets the points in time rw is evaluated at.
+//
+// Range mode: fan the range function across the request's step grid
+// so each anchor in [Start, End] (spaced by Step) emits one row per
+// series with the per-anchor function value. Without this, the
+// emitter anchors at `now64(9)` — a query whose [start, end] window
+// lies outside the last 5 minutes of wall-clock (e.g. compatibility
+// harnesses seeding day-old data) yields an empty matrix because the
+// windowed-array filter
+// `arrayFilter(p -> tupleElement(p,1) > now64(9) - <range>, ...)`
+// drops every sample. Mirrors the PromQL side in lowerMatrixCall
+// (internal/promql/lower.go::lowerMatrixCall) which sets the same
+// fields when ctx.step > 0.
+//
+// It is the same for every range aggregation, bare, over a pipeline or of an
+// unwrapped value ([TestLowerRangeAggregationMatrixShapeUnwrap]).
+func evaluateRangeWindow(rw *chplan.RangeWindow, lc lowerCtx) {
 	if lc.rangeMode() {
 		rw.Start = lc.Start.UTC()
 		rw.End = lc.End.UTC()
@@ -283,13 +156,6 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		// Mirrors the PromQL instant evalAnchor{End: ctx.end}.
 		rw.End = lc.End.UTC()
 	}
-	if e.Operation == syntax.OpRangeTypeQuantile {
-		if e.Params == nil {
-			return nil, fmt.Errorf("logql: quantile_over_time requires a phi parameter")
-		}
-		rw.Scalars = []float64{*e.Params}
-	}
-	return rw, nil
 }
 
 // canonicalIdentityExpr canonicalises the key order of the LogQL
