@@ -314,48 +314,74 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 }
 
 // TestSeriesOfMatchedColumnTellEmptyValues requires the reference engine's own
-// answer where the column a selector matched is empty, or the stream's own label
-// of that name is: neither is a label, and an empty one a stage wrote is.
+// answer where the column a selector matched is empty, or a label the stream
+// stores is: neither is a label, and an empty one a stage wrote is, which the
+// answer names. LABEL is the matched label, which a stream can store under a
+// dotted key.
 func TestSeriesOfMatchedColumnTellEmptyValues(t *testing.T) {
 	at := seriesKeyStart
 	records := []struct {
 		column, line string
-		stored       map[string]string
+		stored       string
+		env          bool // whether the stream stores an empty one
 	}{
-		{"t1", `{"n":"1","p":""}`, nil},
-		{"t1", `{"n":"1"}`, nil},
-		{"t1", `{"n":"1","p":""}`, map[string]string{"TraceId": ""}},
-		{"", `{"n":"1","p":"","TraceId":""}`, map[string]string{"TraceId": "t1"}},
-		{"", `{"n":"1"}`, map[string]string{"TraceId": "t1"}},
-		{"t2", `{"n":"1","TraceId":""}`, nil},
-		{"t2", `{"n":"1","p":"a"}`, map[string]string{"TraceId": "t2"}},
+		{column: "t1", line: `{"n":"1","p":""}`},
+		{column: "t1", line: `{"n":"1"}`, env: true},
+		{column: "t1", line: `{"n":"1","p":""}`, stored: "empty"},
+		{line: `{"n":"1","p":"","LABEL":""}`, stored: "t1"},
+		{line: `{"n":"1"}`, stored: "t1"},
+		{column: "t2", line: `{"n":"1","LABEL":""}`},
+		{column: "t2", line: `{"n":"1","p":"a"}`, stored: "t2", env: true},
 	}
-	var rows []string
-	var streams []oracle.Stream
-	for _, r := range records {
-		rows = append(rows, logRow(at, map[string]string{"TraceId": r.column}, "info", r.line, r.stored, nil))
-		lbls := map[string]string{DetectedLevelLabel: "info", "TraceId": cmp.Or(r.stored["TraceId"], r.column)}
-		streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: r.line}}})
-	}
-	db := logsTable(t, rows)
-	for _, selector := range []string{`{TraceId="t1"}`, `{TraceId=~"t.+"}`} {
+	for _, label := range []struct{ name, key, selector string }{
+		{"TraceId", "TraceId", `{TraceId="t1"}`},
+		{"TraceId", "TraceId", `{TraceId=~"t.+"}`},
+		{"service_name", "service.name", `{service_name=~"t.+"}`},
+	} {
+		var rows []string
+		var streams []oracle.Stream
+		for _, r := range records {
+			stored, value := map[string]string{}, r.column
+			switch r.stored {
+			case "":
+			case "empty":
+				stored[label.key] = ""
+			default:
+				stored[label.key], value = r.stored, r.stored
+			}
+			if r.env {
+				stored["env"] = ""
+			}
+			line := strings.ReplaceAll(r.line, "LABEL", label.name)
+			rows = append(rows, logRow(at, map[string]string{label.name: r.column}, "info", line, stored, nil))
+			lbls := map[string]string{DetectedLevelLabel: "info", label.name: value}
+			streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: line}}})
+		}
+		db := logsTable(t, rows)
+		ask := func(form, stages string) {
+			q := seriesKeyInstant
+			q.Expr = strings.ReplaceAll(strings.ReplaceAll(form, "SEL", label.selector+" "+stages), "LABEL", label.name)
+			t.Run(q.Expr, func(t *testing.T) { requireReferenceAnswer(t, db, streams, q) })
+		}
 		for _, stages := range []string{
-			``, `| json`, `| json n, p`, `| drop TraceId`, `| json | drop TraceId`,
-			`| label_format TraceId=p`, `| json | label_format q=TraceId`, `| json | keep p, TraceId`,
+			``, `| json`, `| json n, p`, `| json n, LABEL`, `| drop LABEL`, `| json | drop LABEL`,
+			`| json | label_format env=""`, `| label_format LABEL=p`, `| json | label_format q=LABEL`, `| json | keep p, LABEL`,
 		} {
 			for _, form := range []string{
 				`count_over_time(SEL [5m])`,
 				`count(count_over_time(SEL [5m]))`,
 				`count without (env) (count_over_time(SEL [5m]))`,
-				`count by (TraceId) (count_over_time(SEL [5m]))`,
-				`max without (TraceId) (count_over_time(SEL [5m]))`,
+				`count by (LABEL) (count_over_time(SEL [5m]))`,
+				`max without (LABEL) (count_over_time(SEL [5m]))`,
 				`sum(count_over_time(SEL [5m]))`,
 				`max_over_time(SEL | label_format v="2" | unwrap v [5m]) without (env)`,
 			} {
-				q := seriesKeyInstant
-				q.Expr = strings.ReplaceAll(form, "SEL", selector+" "+stages)
-				t.Run(q.Expr, func(t *testing.T) { requireReferenceAnswer(t, db, streams, q) })
+				ask(form, stages)
 			}
+		}
+		// The stage writes the label that a stream stores empty.
+		for _, form := range []string{`count_over_time(SEL [5m])`, `count(count_over_time(SEL [5m]))`, `max without (env) (count_over_time(SEL [5m]))`} {
+			ask(form, `| json | label_format LABEL=""`)
 		}
 	}
 }
