@@ -34,7 +34,7 @@ INSERT INTO otel_logs (Timestamp, Body) VALUES
 [
   ["both", {"TraceId": "0123456789abcdef0123456789abcdef", "detected_level": "unknown"}, "2026-05-20T12:02:00Z", {}],
   ["map-only", {"TraceId": "0123456789abcdef0123456789abcdef", "detected_level": "unknown"}, "2026-05-20T12:01:00Z", {}],
-  ["top-level-only", {"detected_level": "unknown"}, "2026-05-20T12:00:00Z", {}]
+  ["top-level-only", {"TraceId": "0123456789abcdef0123456789abcdef", "detected_level": "unknown"}, "2026-05-20T12:00:00Z", {}]
 ]
 -- args --
 [0] string = ""

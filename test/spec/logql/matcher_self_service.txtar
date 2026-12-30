@@ -43,9 +43,9 @@ INSERT INTO otel_logs (Timestamp, Body) VALUES
     (toDateTime64('2026-05-20 12:03:00.000000000', 9), 'other-row');
 -- expected_rows --
 [
-  ["seed-dotted", {"detected_level": "unknown", "service.name": "cerberus"}, "2026-05-20T12:02:00Z", {}],
+  ["seed-dotted", {"detected_level": "unknown", "service.name": "cerberus", "service_name": "cerberus"}, "2026-05-20T12:02:00Z", {}],
   ["seed-underscored", {"detected_level": "unknown", "service_name": "cerberus"}, "2026-05-20T12:01:00Z", {}],
-  ["self-row", {"detected_level": "unknown"}, "2026-05-20T12:00:00Z", {}]
+  ["self-row", {"detected_level": "unknown", "service_name": "cerberus"}, "2026-05-20T12:00:00Z", {}]
 ]
 -- args --
 [0] string = ""

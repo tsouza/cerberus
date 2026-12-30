@@ -52,7 +52,7 @@ INSERT INTO otel_logs (Timestamp, Body) VALUES
 [
   ["both", {"SeverityNumber": "9", "detected_level": "info"}, "2026-05-20T12:02:00Z", {}],
   ["map-only", {"SeverityNumber": "9", "detected_level": "unknown"}, "2026-05-20T12:01:00Z", {}],
-  ["top-level-only", {"detected_level": "info"}, "2026-05-20T12:00:00Z", {}]
+  ["top-level-only", {"SeverityNumber": "9", "detected_level": "info"}, "2026-05-20T12:00:00Z", {}]
 ]
 -- args --
 [0] string = ""
