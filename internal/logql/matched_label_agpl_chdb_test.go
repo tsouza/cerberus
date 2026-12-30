@@ -527,15 +527,16 @@ func seriesKeyReferenceStreams(label string, metadata bool) []oracle.Stream {
 // seriesKeyAnswer is what ClickHouse answers q with.
 func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 	t.Helper()
-	out, err := seriesKeyResult(t, db, q)
+	out, err := clickHouseAnswer(t, db, q)
 	if err != nil {
-		t.Fatalf("query: %v", err)
+		t.Fatal(err)
 	}
 	return out
 }
 
-// seriesKeyResult is [seriesKeyAnswer], or the error the database answers q with.
-func seriesKeyResult(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result, error) {
+// clickHouseAnswer is what ClickHouse answers q with, or the error it or the
+// lowering refuses it with.
+func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result, error) {
 	t.Helper()
 	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: q.Start, End: q.End, Step: q.Step}
 	plan, meta, err := l.Parse(context.Background(), q.Expr)
@@ -552,7 +553,7 @@ func seriesKeyResult(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result,
 	stmt = inlineOracleArgs(t, stmt, args)
 	rows, err := db.Query("SELECT toJSONString(`" + sampleAttributesCol + "`), toUnixTimestamp64Milli(toDateTime64(`" + sampleTimeUnixCol + "`, 9)), toFloat64(`" + sampleValueCol + "`) FROM (" + stmt + ")")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query: %w\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
 	named := answersEmptyLabelsOf(t, q.Expr)

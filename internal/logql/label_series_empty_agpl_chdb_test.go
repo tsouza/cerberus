@@ -112,6 +112,7 @@ var emptyLabelForms = []string{
 	`sum(count_over_time(SEL [5m]))`,
 	`sort(max_over_time(SEL | unwrap n [5m]))`,
 	`label_replace(max_over_time(SEL | unwrap n [5m]), "z", "$1", "p", "(.*)")`,
+	`label_replace(max_over_time(SEL | unwrap n [5m]), "z", "$1", "job", "(x+)")`,
 	`max_over_time(SEL | n="1" | unwrap n [5m]) / max_over_time(SEL | n="2" | unwrap n [5m])`,
 	`max_over_time(SEL | n="1" | unwrap n [5m]) / on (p, r) max_over_time(SEL | n="2" | unwrap n [5m])`,
 	`max_over_time(SEL | n="1" | unwrap n [5m]) / ignoring (q) max_over_time(SEL | n="2" | unwrap n [5m])`,
@@ -203,6 +204,7 @@ func TestMatchRefusesSeriesOfOneKey(t *testing.T) {
 		x + ` / ` + x,
 		x + ` / ignoring (q) ` + x,
 		x + ` / on (p) ` + x,
+		`sum without (n) (` + x + `) / sum without (n) (` + x + `)`,
 		`label_replace(` + x + `, "p", "b", "p", ".*") / label_replace(` + x + `, "p", "b", "p", ".*")`,
 	} {
 		for _, q := range []oracle.Query{seriesKeyInstant, seriesKeyGrid} {
@@ -211,7 +213,7 @@ func TestMatchRefusesSeriesOfOneKey(t *testing.T) {
 				if want, err := oracle.Evaluate(t, streams, q); err == nil {
 					t.Fatalf("the reference answers %v", want)
 				}
-				if got, err := seriesKeyResult(t, db, q); err == nil {
+				if got, err := clickHouseAnswer(t, db, q); err == nil {
 					t.Errorf("answered %v, want an error", got)
 				}
 			})
@@ -269,6 +271,7 @@ func TestStageWritesOverAnEmptyStreamLabel(t *testing.T) {
 		},
 		`{"n":"4","zone":""}`: {
 			`count_over_time({job="web"} | json [5m])`,
+			`absent_over_time({job="none", p=""} | json [5m])`,
 			`count_over_time({job="web"} | json n, zone [5m])`,
 			`count_over_time({job="web"} | json n, job="zone" [5m])`,
 			`count(max_over_time({job="web"} | json | unwrap n [5m]))`,
