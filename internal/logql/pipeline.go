@@ -153,7 +153,11 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 	row := newPipelineRow(s).selectedBy(e.Left)
 	row.level = lc.row.levelState
 	row.grouped = newGroupedLabels(lc.groupedBy)
-	for i, stage := range reorderLineFilters(e.MultiStages) {
+	stages := withoutUnreadFormats(reorderLineFilters(e.MultiStages), lc.labelsRead, s, lc)
+	// A label filter reads the row's maps as the stages of the query, computed
+	// or not, leave them.
+	row.reads.changed = len(stages) < len(e.MultiStages)
+	for i, stage := range stages {
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
 		}
@@ -274,8 +278,10 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		p, err := lowerLineFilter(st, row.line, lc)
 		return stageResult{pred: p}, err
 	case *syntax.LabelFilterExpr:
-		lc.row.levelState, lc.row.read = row.level, row.stagedRead
-		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, filterLabels(row, st.LabelFilterer), lc.row)
+		read := row
+		read.labels = filterLabels(row, st.LabelFilterer)
+		lc.row.levelState, lc.row.read = row.level, read.stagedRead
+		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, read.labels, lc.row)
 		if err != nil {
 			return stageResult{}, err
 		}

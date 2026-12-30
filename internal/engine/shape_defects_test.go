@@ -79,7 +79,7 @@ func shapeDefectRules() SettingsRules {
 // TestFilterParsesStringToFloat pins which Filter predicates count as a
 // String-to-float parse: the two parse functions anywhere in a Filter, and
 // nothing else — not the numeric toFloat64 cast, and not a parse that sits in
-// a projection rather than the WHERE.
+// a projection no filter reads.
 func TestFilterParsesStringToFloat(t *testing.T) {
 	tests := []struct {
 		name string
@@ -122,6 +122,34 @@ func TestFilterParsesStringToFloat(t *testing.T) {
 			&chplan.Filter{
 				Input:     &chplan.Scan{Table: "otel_metrics_sum"},
 				Predicate: gtTwo(parseFloat(chplan.FnToFloat64, &chplan.ColumnRef{Name: "Value"})),
+			},
+			false,
+		},
+		{
+			"parse in a projection a filter reads through another",
+			&chplan.Filter{
+				Input: &chplan.Project{
+					Input: &chplan.Filter{
+						Input: &chplan.Project{
+							Input:       &chplan.Scan{Table: "otel_logs"},
+							Projections: []chplan.Projection{{Expr: gtTwo(parseFloat(chplan.FnToFloat64OrZero, logAttr("v"))), Alias: "above"}},
+						},
+						Predicate: gtTwo(&chplan.ColumnRef{Name: "SeverityNumber"}),
+					},
+					Projections: []chplan.Projection{{Expr: &chplan.ColumnRef{Name: "above"}, Alias: "kept"}},
+				},
+				Predicate: &chplan.ColumnRef{Name: "kept"},
+			},
+			true,
+		},
+		{
+			"parse in a projection under a filter that does not read it",
+			&chplan.Filter{
+				Input: &chplan.Project{
+					Input:       &chplan.Scan{Table: "otel_logs"},
+					Projections: []chplan.Projection{{Expr: parseFloat(chplan.FnToFloat64OrZero, logAttr("v")), Alias: "Value"}},
+				},
+				Predicate: gtTwo(&chplan.ColumnRef{Name: "SeverityNumber"}),
 			},
 			false,
 		},

@@ -103,7 +103,9 @@ func (l streamLabels) holds(name string) bool {
 // has is the predicate that the stream has a label of the name key, the
 // parameter of a lambda.
 func (l streamLabels) has(key chplan.Expr) chplan.Expr {
-	held := fnCall(chplan.FnMapContainsKey, &chplan.ColumnRef{Name: l.column}, key)
+	held := fnCall(chplan.FnArrayHas, fnCall(chplan.FnCast,
+		fnCall(chplan.FnMapKeys, &chplan.ColumnRef{Name: l.column}),
+		&chplan.LitString{V: labelNamesType}), key)
 	if len(l.matched) == 0 {
 		return held
 	}

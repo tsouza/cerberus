@@ -102,7 +102,12 @@ func lowerScalarArg(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Expr,
 				return nil, fmt.Errorf("promql: scalar() expects 1 argument, got %d", len(v.Args))
 			}
 			if ctx.scalarsBindPerStep() {
-				inner, err := lowerScalarVectorArg(v.Args[0], s, ctx)
+				// scalar()'s own argument evaluates to Sample rows, so a
+				// scalar argument inside it reads its step off their
+				// timestamp column, wherever this one is embedded.
+				argCtx := ctx
+				argCtx.scalarAnchorColumn = ""
+				inner, err := lowerScalarVectorArg(v.Args[0], s, argCtx)
 				if err != nil {
 					return nil, err
 				}
@@ -127,15 +132,13 @@ func lowerScalarArg(e parser.Expr, s schema.Metrics, ctx lowerCtx) (chplan.Expr,
 			// etc.) never go through that path. The Sample contract
 			// guarantees TimeUnix == anchor_ts on every row in range
 			// mode (see chplan/range_lwr.go, promql/lower.go's
-			// wrapRangeLatestPerSeries), so reading the row's own
-			// TimeUnix column reproduces the same per-step binding
-			// without the rewrite pass. Instant mode (ctx.step == 0)
-			// is untouched, so every existing golden stays
-			// byte-identical.
+			// wrapRangeLatestPerSeries), so reading the column that names
+			// the row's step reproduces the same per-step binding
+			// without the rewrite pass.
 			var anchor chplan.Expr
 			switch {
 			case ctx.step > 0:
-				anchor = &chplan.ColumnRef{Name: s.TimestampColumn}
+				anchor = &chplan.ColumnRef{Name: ctx.stepColumn(s)}
 			case !ctx.end.IsZero():
 				anchor = anchorBaseExpr(anchorAt(ctx.end.UTC()))
 			default:
@@ -433,17 +436,13 @@ func scalarStepPlan(input chplan.Node, s schema.Metrics) chplan.Node {
 // the ctx: one ctx lowers arbitrarily many scalar arguments and each
 // needs its own node so the IR stays a tree.
 func scalarStepValue(plan chplan.Node, s schema.Metrics, ctx lowerCtx) chplan.Expr {
-	anchorColumn := ctx.scalarAnchorColumn
-	if anchorColumn == "" {
-		anchorColumn = s.TimestampColumn
-	}
 	lookup := &chplan.FuncCall{
 		Fn: chplan.FnArrayElement,
 		Args: []chplan.Expr{
 			&chplan.ScalarSubquery{Input: plan},
 			&chplan.FuncCall{
 				Fn:   chplan.FnToUnixNanos,
-				Args: []chplan.Expr{&chplan.ColumnRef{Name: anchorColumn}},
+				Args: []chplan.Expr{&chplan.ColumnRef{Name: ctx.stepColumn(s)}},
 			},
 		},
 	}

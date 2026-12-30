@@ -75,7 +75,13 @@ func (e *emitter) emitNaryVectorSetOp(s *chplan.NaryVectorSetOp) error {
 
 	sideArms := make([]Frag, len(s.Arms))
 	for i, arm := range s.Arms {
-		armFrag, err := e.subqueryFrag(arm)
+		source := arm
+		if s.Op == chplan.VectorSetAnd && i > 0 {
+			// Only the first arm's rows survive: the others' are read for
+			// their match key.
+			source = withoutUnreadValue(arm)
+		}
+		armFrag, err := e.subqueryFrag(source)
 		if err != nil {
 			return err
 		}

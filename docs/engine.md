@@ -605,6 +605,29 @@ The emitter is also CH-native rather than ANSI-ish:
   alias's own layer reads, or when the chain with every alias read
   replaced by its expression — what ClickHouse's analyzer does in one
   scope — is past the emitted-SQL byte bound.
+  A label filter whose condition, with every read of a layer's value
+  replaced by that value's own expression, passes 10,000 nodes reads its
+  values from one column per run of up to 32 layers between two filters
+  instead of from a layer each: the run's values are bound as lambda parameters
+  (`arrayMap(v -> …, [value])[1]`), and the condition and what else is
+  read above the run are handed on as a tuple. A map column of the table
+  that the run reads whole is bound the same way, cast to plain String keys.
+  ClickHouse plans a condition once per path from it to a value, so a layer that
+  reads the labels before it several times, as a `| label_format` rename
+  does, otherwise multiplies the planning time with each stage. A
+  condition on a stage's value is wrapped in `identity()`, which keeps
+  ClickHouse from looking for an index over it. The level a filter reads
+  by itself stays a column of its own. A run hands each filter one flag:
+  what the filter's `and` or `or` joins to the part that reads the stages
+  stays in the filter ahead of it, so ClickHouse computes the run only for
+  the rows that part leaves undecided, and a condition that reads stages
+  beside the level in several places is computed whole. A metric query leaves out a `| label_format`
+  behind a parser whose labels neither a later stage nor the grouping
+  reads, and a log query with a limit computes such a format for the rows
+  it returns, not for its filters, whose stages form runs whenever the
+  whole pipeline's would. `| logfmt`, `| json` and `| unpack`
+  look the names they share with the stream up in a list of the stream's
+  label names cast to plain Strings.
 - **`WITH RECURSIVE`** for label-set / trace-graph traversal.
 - **Streaming `clickhouse-go/v2` cursor** — bounded RSS, no row buffer
   on the hot path; the engine's `QueryCursor` opens a streaming

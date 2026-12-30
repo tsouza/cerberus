@@ -9,6 +9,7 @@ import (
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/qlcommon"
+	"github.com/tsouza/cerberus/internal/schema"
 )
 
 // evalAnchor describes the time-anchor that a VectorSelector's `@` and
@@ -462,6 +463,15 @@ func (c lowerCtx) withPinnedScalars() lowerCtx {
 func (c lowerCtx) withStepGridAnchor() lowerCtx {
 	c.scalarAnchorColumn = stepGridAnchorColumn
 	return c
+}
+
+// stepColumn names the column holding the current evaluation step where a
+// computed scalar argument lowered under c is embedded.
+func (c lowerCtx) stepColumn(s schema.Metrics) string {
+	if c.scalarAnchorColumn != "" {
+		return c.scalarAnchorColumn
+	}
+	return s.TimestampColumn
 }
 
 // scalarsBindPerStep reports whether a computed scalar argument lowered

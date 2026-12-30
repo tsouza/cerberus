@@ -62,6 +62,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
 	outerBy := innerLc.groupSamples(e, lc)
+	innerLc.labelsRead = labelsReadAfterPipeline(e, lc)
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
 		return nil, err
@@ -316,6 +317,7 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 		return nil, pipelineRow{}, nil, fmt.Errorf("logql: range-aggregation inner is %T (not MatchersExpr or PipelineExpr)", lr.Left)
 	}
 	rows = newRowLayers(lowerMatchers(stream, s, lc))
+	rows.maps = logMapColumns(s)
 	source, level := defineDetectedLevel(rows, s)
 	// No pipeline: the labels the stream has, and no line expression. A nil line
 	// is the stored body (see [rangeValueExpr]).

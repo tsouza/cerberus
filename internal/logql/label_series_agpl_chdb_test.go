@@ -184,6 +184,30 @@ func TestGroupingReadsLabelAsStagesLeftIt(t *testing.T) {
 	})
 }
 
+// TestGroupingReadsAMatchedLabelAsStagesLeftIt: a label that the selector
+// requires of every stream is grouped by as the stages left it, and not as the
+// stream stores it.
+func TestGroupingReadsAMatchedLabelAsStagesLeftIt(t *testing.T) {
+	group := func(stages string, want ...string) seriesCase {
+		return seriesCase{query: `sum by (env) (count_over_time({job="web", env="prod"} ` + stages + ` [5m]))`, want: want}
+	}
+	rows := []labelStateRow{
+		webRow(`n=1`, "info", map[string]string{"pod": "a"}),
+		webRow(`n=2`, "info", map[string]string{"pod": "b"}),
+	}
+	requireSeries(t, rows, []seriesCase{
+		group(`| label_format env="q"`, `{env="q"} "" 2`),
+		group(`| label_format env=pod`, `{env="a"} "" 1`, `{env="b"} "" 1`),
+		group(`| label_format was=env`, `{} "" 2`),
+		group(`| drop env`, `{} "" 2`),
+		group(`| keep pod`, `{} "" 2`),
+		group(`| label_format zone="q"`, `{env="prod"} "" 2`),
+		group(`| logfmt`, `{env="prod"} "" 2`),
+		// Nothing reads what the format writes, which leaves it out.
+		group(`| logfmt | label_format m=n, k="{{.env}}" | pod!="a"`, `{env="prod"} "" 1`),
+	})
+}
+
 // TestGroupingByLevelBesideDetectedLevel: `level` and `detected_level` are two
 // labels once a stage wrote or deleted either.
 func TestGroupingByLevelBesideDetectedLevel(t *testing.T) {

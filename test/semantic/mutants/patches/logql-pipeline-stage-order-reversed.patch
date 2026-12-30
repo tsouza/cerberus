@@ -1,13 +1,11 @@
 diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
-index e8c2e3c48..1791ad267 100644
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
-@@ -153,7 +153,9 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
- 	row := newPipelineRow(s).selectedBy(e.Left)
- 	row.level = lc.row.levelState
- 	row.grouped = newGroupedLabels(lc.groupedBy)
--	for i, stage := range reorderLineFilters(e.MultiStages) {
-+	stages := reorderLineFilters(e.MultiStages)
+@@ -157,7 +157,8 @@
+ 	// A label filter reads the row's maps as the stages of the query, computed
+ 	// or not, leave them.
+ 	row.reads.changed = len(stages) < len(e.MultiStages)
+-	for i, stage := range stages {
 +	for i := len(stages) - 1; i >= 0; i-- {
 +		stage := stages[i]
  		define := func(part string, expr chplan.Expr) chplan.Expr {
