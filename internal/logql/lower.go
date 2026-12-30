@@ -1574,7 +1574,7 @@ func regexpMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, 
 func labelFiltererLower(lf syntax.LabelFilterer, s schema.Logs, labelsExpr chplan.Expr, row filterRow) (chplan.Expr, []labelFilterMark, error) {
 	switch v := lf.(type) {
 	case *syntax.StringLabelFilter:
-		return row.stringFilter(v.Matcher, s, labelsExpr), nil, nil
+		return row.stringFilter(labelFilterMatcher(v.Matcher), s, labelsExpr), nil, nil
 	case *syntax.BinaryLabelFilter:
 		if levels, ok := detectedLevelEqualities(lf); ok && row.levelSource != nil && row.levelState.asDerived() {
 			return levelEqualsExpr(row.levelSource, levels...), nil, nil

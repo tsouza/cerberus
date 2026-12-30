@@ -39,16 +39,16 @@
 //
 // # What the reference can and cannot see
 //
-// [logql.NewMockQuerier] is the upstream in-process Querier. Its
-// processStream/processSeries helpers call the pipeline with
+// [Evaluate] runs a metric query over [logql.NewMockQuerier], the upstream
+// in-process Querier. Its processSeries helper calls the pipeline with
 // `labels.EmptyLabels()` for structured metadata, so entries'
-// StructuredMetadata is DISCARDED by the reference engine. That is a
-// hard boundary rather than an inconvenience: a fixture whose seed
-// populates LogAttributes (cerberus's structured-metadata carrier) would
-// have the two engines answering over different data, and the caller must refuse such a fixture loudly
-// rather than compare two different questions. [Stream] therefore models
-// only what the reference can actually observe — stream labels, timestamp,
-// line.
+// StructuredMetadata is DISCARDED by the reference engine. A metric fixture
+// whose seed populates LogAttributes (cerberus's structured-metadata carrier)
+// would have the two engines answering over different data, and the caller must
+// refuse such a fixture loudly rather than compare two different questions.
+//
+// [EvaluateLogs] runs a log query over [logQuerier], which gives the pipeline
+// each entry's structured metadata, as Loki's chunks do.
 //
 // # Where the float comparison lives, and why not here
 //
@@ -177,6 +177,10 @@ type Entry struct {
 
 	// Line is the log line itself.
 	Line string
+
+	// Metadata is the entry's structured metadata. Only [EvaluateLogs] shows
+	// it to the engine.
+	Metadata map[string]string
 }
 
 // Result is one output sample from the reference engine, flattened so
@@ -338,9 +342,9 @@ type LogQuery struct {
 // streams and returns the answer's streams: each output label set with
 // the entries the engine answered under it, in the engine's order.
 //
-// The output entries carry no structured metadata, because the
-// in-process querier discards it before the pipeline runs (see the
-// package doc); [Entry] has no field for it for that reason.
+// A line's structured metadata is among the labels of its output stream, as
+// Loki answers a request that does not ask for categorized labels. The output
+// entries carry none of their own.
 func EvaluateLogs(tb testing.TB, streams []Stream, q LogQuery) ([]Stream, error) {
 	tb.Helper()
 
@@ -349,7 +353,7 @@ func EvaluateLogs(tb testing.TB, streams []Stream, q LogQuery) ([]Stream, error)
 	}
 	engine := logql.NewEngine(
 		logql.EngineOpts{},
-		logql.NewMockQuerier(mockQuerierShards, toLokiStreams(streams)),
+		newLogQuerier(streams),
 		referenceLimits{},
 		log.NewNopLogger(),
 	)
@@ -399,7 +403,7 @@ func fromLokiStreams(answer logqlmodel.Streams) ([]Stream, error) {
 //
 // StructuredMetadata is deliberately never populated: MockQuerier
 // discards it (see the package doc), so writing it here would make the
-// input look richer than what the engine actually evaluates.
+// input look richer than what a metric query actually evaluates.
 func toLokiStreams(streams []Stream) []logproto.Stream {
 	out := make([]logproto.Stream, 0, len(streams))
 	for _, s := range streams {

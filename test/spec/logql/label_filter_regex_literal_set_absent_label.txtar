@@ -1,8 +1,8 @@
 # A label-filter matcher whose regex is a set of literals renders as IN
-# (NOT IN when negated) over the set, with an absent label reading as '':
-# `region=~"eu|"` selects the line with no region, and `zone!~"a|b"` keeps
-# it. An escaped dot is a literal, and a case-insensitive alternative keeps
-# match().
+# (NOT IN when negated) over the set. Loki leaves an empty alternative out:
+# `region=~"eu|"` drops the line with no region, and `zone!~"a|b"` keeps the
+# one with no zone. An escaped dot is a literal, and a case-insensitive
+# alternative keeps match().
 
 -- query.logql --
 {job="api"} | region=~"eu|" | zone!~"a|b" | host=~"h\\.1|(?i)H2"
@@ -24,9 +24,7 @@ INSERT INTO otel_logs (LogAttributes, Body) VALUES
     (map('host', 'H2'), 'none-H2');
 -- expected_rows --
 [
-  ["eu-c-h.1", {"detected_level": "unknown", "job": "api"}, "1970-01-01T00:00:00Z", {"host": "h.1", "region": "eu", "zone": "c"}],
-  ["none-H2", {"detected_level": "unknown", "job": "api"}, "1970-01-01T00:00:00Z", {"host": "H2"}],
-  ["none-h2", {"detected_level": "unknown", "job": "api"}, "1970-01-01T00:00:00Z", {"host": "h2"}]
+  ["eu-c-h.1", {"detected_level": "unknown", "job": "api"}, "1970-01-01T00:00:00Z", {"host": "h.1", "region": "eu", "zone": "c"}]
 ]
 -- sql --
 SELECT `Body` AS `Line`, mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `Body`, `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source` FROM (SELECT * FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (if(mapContains(`LogAttributes`, ?), `LogAttributes`[?], `ResourceAttributes`[?]) IN (?, ?)) AND (if(mapContains(`LogAttributes`, ?), `LogAttributes`[?], `ResourceAttributes`[?]) NOT IN (?, ?)) AND match(if(mapContains(`LogAttributes`, ?), `LogAttributes`[?], `ResourceAttributes`[?]), ?))))
