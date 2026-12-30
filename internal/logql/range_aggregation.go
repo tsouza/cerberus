@@ -80,7 +80,6 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	}
 
 	series := rangeSeries{e: e, s: s, lc: lc, row: prow, merged: lc.mergesSeries()}
-	series.row.emptyLabelsCount = innerLc.emptyLabelsCount
 	series.readLabels(unwrapHasErrorMarks)
 	series.readLevel(rows, level)
 	identityExpr, err := series.identity(outerBy, projectedLevelColumn(rows, series.level))

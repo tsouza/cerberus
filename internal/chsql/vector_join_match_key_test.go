@@ -68,7 +68,7 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 	t.Run("join_default_on_predicate", func(t *testing.T) {
 		t.Parallel()
 		sql := emitJoin(t, matchKeyJoin(chplan.VectorMatch{}))
-		wantOn := "ON mapSort(L.`Attributes`) = mapSort(R.`Attributes`)"
+		wantOn := "mapSort(L.`Attributes`) = mapSort(R.`Attributes`)"
 		if !strings.Contains(sql, wantOn) {
 			t.Errorf("default-matching join ON: missing %q; sql=%s", wantOn, sql)
 		}
@@ -170,7 +170,8 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 // TestMatchKeyFrags_EmptyIsAbsent pins that a match whose operands can tell a
 // label with an empty value from no label compares neither, in every key, and
 // that the sides then count the series a key holds: two that differ in such a
-// label alone are duplicates.
+// label alone are duplicates. A side of a match by every label answers the key as
+// its labels, which the match reads as they are.
 func TestMatchKeyFrags_EmptyIsAbsent(t *testing.T) {
 	t.Parallel()
 
@@ -183,13 +184,18 @@ func TestMatchKeyFrags_EmptyIsAbsent(t *testing.T) {
 	}{
 		"join": {
 			emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})),
-			"mapSort(mapFilter((k, v) -> v != ?, L.`Attributes`)) = mapSort(mapFilter((k, v) -> v != ?, R.`Attributes`))",
+			"mapSort(L.`Attributes`) = mapSort(R.`Attributes`)",
+		},
+		"join labels": {
+			emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})),
+			"mapSort(mapFilter((k, v) -> v != ?, `Attributes`)) AS `_join_Attributes`",
 		},
 		"join group": {
 			emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})),
 			"GROUP BY mapSort(mapFilter((k, v) -> v != ?, `Attributes`))",
 		},
-		"join guard": {emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})), guard},
+		"join guard":          {emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})), "count() AS `_join_n`"},
+		"join guard ignoring": {emitJoin(t, matchKeyJoin(chplan.VectorMatch{Labels: []string{"env"}, EmptyIsAbsent: true})), guard},
 		"join ignoring": {
 			emitJoin(t, matchKeyJoin(chplan.VectorMatch{Labels: []string{"env"}, EmptyIsAbsent: true})),
 			"mapSort(mapFilter((k, v) -> v != ?, mapFilter((k, v) -> NOT (k IN (?)), L.`Attributes`)))",

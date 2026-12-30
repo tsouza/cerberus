@@ -1005,10 +1005,11 @@ func printExpr(e chplan.Expr) string {
 	case *chplan.MapWithoutEmptyValues:
 		return fmt.Sprintf("mapWithoutEmpty(%s)", printExpr(v.Map))
 	case *chplan.LabelReplace:
-		return fmt.Sprintf("labelReplace(%s, dst=%q, replacement=%q, src=%q, regex=%q, emptyReplacement=%q%s%s)",
+		return fmt.Sprintf("labelReplace(%s, dst=%q, replacement=%q, src=%q, regex=%q, emptyReplacement=%q%s%s%s)",
 			printExpr(v.Map), v.Dst, v.Replacement, v.Src, v.Regex, v.EmptyReplacement,
 			printLabelReplaceProbedRegex(v.ProbedRegex),
-			printLabelReplaceSegments(v.Segments))
+			printLabelReplaceSegments(v.Segments),
+			printLabelReplaceKeepsUnmatched(v.KeepsUnmatched))
 	case *chplan.LabelJoin:
 		return fmt.Sprintf("labelJoin(%s, dst=%q, separator=%q, srcs=[%s])",
 			printExpr(v.Map), v.Dst, v.Separator, strings.Join(v.Srcs, ", "))
@@ -1481,6 +1482,14 @@ func printLabelReplaceProbedRegex(probed string) string {
 		return ""
 	}
 	return fmt.Sprintf(", probedRegex=%q", probed)
+}
+
+// printLabelReplaceKeepsUnmatched renders the flag where it is set.
+func printLabelReplaceKeepsUnmatched(keeps bool) string {
+	if !keeps {
+		return ""
+	}
+	return ", keepsUnmatched"
 }
 
 // printLabelReplaceSegments renders the replacement decomposition a

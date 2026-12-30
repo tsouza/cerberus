@@ -86,6 +86,28 @@ func TestMutation_ExprLabelReplace_TemplateForm(t *testing.T) {
 	)
 }
 
+// TestExprLabelReplace_KeepsUnmatched pins that a map the regex does not match
+// comes back as it is under KeepsUnmatched, and that the flag tells two
+// expressions apart.
+func TestExprLabelReplace_KeepsUnmatched(t *testing.T) {
+	t.Parallel()
+
+	keeps := &chplan.LabelReplace{Map: attrsMap(), Dst: "dst", Replacement: "v", Src: "src", Regex: "[a-z]+", KeepsUnmatched: true}
+	sql, args := renderExpr(t, keeps)
+	assertRender(
+		t, sql, args,
+		"if(match(`Attributes`[?], ?), mapFilter((k, v) -> v != '', "+
+			"mapUpdate(`Attributes`, map(?, if(empty(`Attributes`[?]), ?, "+
+			"replaceRegexpOne(`Attributes`[?], ?, ?))))), `Attributes`)",
+		[]any{"src", "(?s)^(?:[a-z]+)$", "dst", "src", "", "src", "(?s)^(?:[a-z]+)$", "v"},
+	)
+	drops := *keeps
+	drops.KeepsUnmatched = false
+	if keeps.Equal(&drops) {
+		t.Error("a label_replace that keeps empty labels equals one that does not")
+	}
+}
+
 // TestMutation_ExprLabelReplace_SegmentForm pins the `concat` over
 // `extractGroups` form, exercising all three segment kinds in one template:
 // a literal run, the whole-match group read off the source value, and a

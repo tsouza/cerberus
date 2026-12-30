@@ -131,6 +131,7 @@ var fnResolutions = map[chplan.Fn]fnResolution{
 	chplan.FnJSONExtract:                     {Name: "JSONExtract"},
 	chplan.FnJSONExtractKeysAndValuesRaw:     {Name: "JSONExtractKeysAndValuesRaw"},
 	chplan.FnJSONExtractString:               {Name: "JSONExtractString"},
+	chplan.FnJSONHas:                         {Name: "JSONHas"},
 	chplan.FnLeftPad:                         {Name: "leftPad"},
 	chplan.FnLength:                          {Name: "length"},
 	chplan.FnLower:                           {Name: "lower"},

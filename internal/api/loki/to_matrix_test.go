@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -84,7 +85,7 @@ func TestToMatrixStepGrid_StandardAlignment(t *testing.T) {
 		})
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(300), 30*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(300), 30*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -122,7 +123,7 @@ func TestToMatrixStepGrid_SingleSample(t *testing.T) {
 		{Labels: labels, Timestamp: f.at(0), Value: 42},
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(330), 30*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(330), 30*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -152,7 +153,7 @@ func TestToMatrixStepGrid_LeadingEmptyBuckets(t *testing.T) {
 		{Labels: labels, Timestamp: f.at(150), Value: 8},
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(180), 30*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(180), 30*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -188,7 +189,7 @@ func TestToMatrixStepGrid_AllEmpty(t *testing.T) {
 		{Labels: map[string]string{"job": "api"}, Timestamp: f.at(1000), Value: 1},
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(300), 30*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(300), 30*time.Second, false)
 	if len(got) != 0 {
 		t.Fatalf("expected empty matrix (series dropped), got %d series: %+v", len(got), got)
 	}
@@ -230,7 +231,7 @@ func TestToMatrixStepGrid_MultiStreamInterleaving(t *testing.T) {
 		samples[2], samples[6], samples[1], samples[3],
 	}
 
-	got := sortByMetric(toMatrixStepGrid(samples, f.at(0), f.at(120), 30*time.Second))
+	got := sortByMetric(toMatrixStepGrid(samples, f.at(0), f.at(120), 30*time.Second, false))
 	if len(got) != 3 {
 		t.Fatalf("expected 3 series, got %d: %+v", len(got), got)
 	}
@@ -287,7 +288,7 @@ func TestToMatrixStepGrid_BoundaryInclusion(t *testing.T) {
 	}
 
 	// step=60s, walk = 0, 60, 120 (3 anchors, start AND end included).
-	got := toMatrixStepGrid(samples, f.at(0), f.at(120), 60*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(120), 60*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -321,7 +322,7 @@ func TestToMatrixStepGrid_OutOfRangeClip(t *testing.T) {
 		{Labels: labels, Timestamp: f.at(150), Value: 5}, // past end
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(120), 30*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(120), 30*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -352,12 +353,12 @@ func TestToMatrixStepGrid_EmptyInput(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture()
-	got := toMatrixStepGrid(nil, f.at(0), f.at(300), 30*time.Second)
+	got := toMatrixStepGrid(nil, f.at(0), f.at(300), 30*time.Second, false)
 	if len(got) != 0 {
 		t.Errorf("expected empty result for nil input, got %d series", len(got))
 	}
 
-	got = toMatrixStepGrid([]chclient.Sample{}, f.at(0), f.at(300), 30*time.Second)
+	got = toMatrixStepGrid([]chclient.Sample{}, f.at(0), f.at(300), 30*time.Second, false)
 	if len(got) != 0 {
 		t.Errorf("expected empty result for empty input, got %d series", len(got))
 	}
@@ -383,8 +384,8 @@ func TestToMatrixStepGrid_OutOfOrderSamples(t *testing.T) {
 		ordered[2], ordered[1], ordered[0],
 	}
 
-	a := toMatrixStepGrid(ordered, f.at(0), f.at(60), 30*time.Second)
-	b := toMatrixStepGrid(reversed, f.at(0), f.at(60), 30*time.Second)
+	a := toMatrixStepGrid(ordered, f.at(0), f.at(60), 30*time.Second, false)
+	b := toMatrixStepGrid(reversed, f.at(0), f.at(60), 30*time.Second, false)
 	if len(a) != 1 || len(b) != 1 {
 		t.Fatalf("expected 1 series each, got %d and %d", len(a), len(b))
 	}
@@ -414,7 +415,7 @@ func TestToMatrixStepGrid_LabelSetIdentity(t *testing.T) {
 		{Labels: map[string]string{"env": "prod", "job": "api"}, Timestamp: f.at(30), Value: 2},
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(30), 30*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(30), 30*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected label-equivalent samples to collapse into 1 series, got %d", len(got))
 	}
@@ -448,7 +449,7 @@ func TestToMatrixStepGrid_NoCarryForwardOverEmptyAnchors(t *testing.T) {
 		{Labels: labels, Timestamp: f.at(600), Value: 2},
 	}
 
-	got := toMatrixStepGrid(samples, f.at(0), f.at(900), 60*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(900), 60*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -477,7 +478,7 @@ func TestToMatrixStepGrid_StepLargerThanWindow(t *testing.T) {
 	}
 
 	// step=120s, window=[0, 60s]. Only anchor 0 is `!After(end)`.
-	got := toMatrixStepGrid(samples, f.at(0), f.at(60), 120*time.Second)
+	got := toMatrixStepGrid(samples, f.at(0), f.at(60), 120*time.Second, false)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 series, got %d", len(got))
 	}
@@ -510,7 +511,7 @@ func TestToMatrixStepGrid_DropsEmptyValuedLabels(t *testing.T) {
 		{Labels: map[string]string{"job": "api", "request_id": ""}, Timestamp: f.at(0), Value: 2},
 	}
 
-	got := sortByMetric(toMatrixStepGrid(samples, f.at(0), f.at(0), 30*time.Second))
+	got := sortByMetric(toMatrixStepGrid(samples, f.at(0), f.at(0), 30*time.Second, false))
 	if len(got) != 2 {
 		t.Fatalf("expected 2 distinct series, got %d: %+v", len(got), got)
 	}
@@ -519,6 +520,35 @@ func TestToMatrixStepGrid_DropsEmptyValuedLabels(t *testing.T) {
 	}
 	if want := (map[string]string{"job": "api", "request_id": "req-abc123"}); !mapsEqual(got[1].Metric, want) {
 		t.Errorf("non-empty request_id: Metric=%v, want %v (key retained)", got[1].Metric, want)
+	}
+}
+
+// TestMetricResponseNamesWrittenEmptyLabels requires the response of a query
+// whose stages write a label with an empty value to name it, which tells its
+// series from the one without the label.
+func TestMetricResponseNamesWrittenEmptyLabels(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture()
+	want := []map[string]string{{"job": "api", "p": ""}, {"job": "api"}}
+	samples := func() []chclient.Sample {
+		return []chclient.Sample{
+			{Labels: maps.Clone(want[0]), Timestamp: f.at(0), Value: 1},
+			{Labels: maps.Clone(want[1]), Timestamp: f.at(0), Value: 2},
+		}
+	}
+	var vector, matrix []map[string]string
+	for _, s := range toVector(samples(), f.at(0), true) {
+		vector = append(vector, s.Metric)
+	}
+	for _, s := range toMatrixStepGrid(samples(), f.at(0), f.at(0), 30*time.Second, true) {
+		matrix = append(matrix, s.Metric)
+	}
+	for name, got := range map[string][]map[string]string{"vector": vector, "matrix": matrix} {
+		sort.Slice(got, func(i, j int) bool { return len(got[i]) > len(got[j]) })
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
 	}
 }
 
@@ -534,7 +564,7 @@ func TestToVector_DropsEmptyValuedLabels(t *testing.T) {
 		{Labels: map[string]string{"job": "api", "request_id": ""}, Timestamp: f.at(0), Value: 2},
 	}
 
-	got := toVector(samples, f.at(0))
+	got := toVector(samples, f.at(0), false)
 	sort.Slice(got, func(i, j int) bool {
 		return format.CanonicalKey(got[i].Metric) < format.CanonicalKey(got[j].Metric)
 	})
@@ -593,11 +623,11 @@ func TestMetricResponse_StreamsWhatWriteJSONWrites(t *testing.T) {
 		data *QueryData
 		want string
 	}{
-		{"vector", &QueryData{ResultType: "vector", Result: toVector(samples(2, 1)[1:3], at)}, vector},
+		{"vector", &QueryData{ResultType: "vector", Result: toVector(samples(2, 1)[1:3], at, false)}, vector},
 		// The cursor numbers the label sets, or none does.
-		{"matrix", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(2, 1), at, at.Add(time.Second), time.Second)}, matrix},
-		{"matrix without numbers", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(0, 0), at, at.Add(time.Second), time.Second)}, matrix},
-		{"no series", &QueryData{ResultType: "vector", Result: toVector(nil, at)}, empty},
+		{"matrix", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(2, 1), at, at.Add(time.Second), time.Second, false)}, matrix},
+		{"matrix without numbers", &QueryData{ResultType: "matrix", Result: toMatrixStepGrid(samples(0, 0), at, at.Add(time.Second), time.Second, false)}, matrix},
+		{"no series", &QueryData{ResultType: "vector", Result: toVector(nil, at, false)}, empty},
 	} {
 		whole, streamed := httptest.NewRecorder(), httptest.NewRecorder()
 		writeJSON(whole, http.StatusOK, Response{Status: "success", Data: c.data})
@@ -629,9 +659,9 @@ func TestToVector_HoldsEachLabelSetOnce(t *testing.T) {
 		return []chclient.Sample{{SeriesID: 1, Labels: lbls, Timestamp: at}, {SeriesID: 1, Labels: lbls, Timestamp: at.Add(time.Second)}}
 	}
 	matrix := rows()
-	toMatrixStepGrid(matrix, at, at.Add(time.Second), time.Second)
+	toMatrixStepGrid(matrix, at, at.Add(time.Second), time.Second, false)
 	vector := rows()[1:]
-	toVector(vector, at)
+	toVector(vector, at, false)
 	for _, s := range slices.Concat(matrix, vector) {
 		if s.Labels != nil {
 			t.Errorf("a sample still holds %v", s.Labels)
@@ -648,7 +678,7 @@ func TestToVector_AnswersSeriesOfOneLabelSet(t *testing.T) {
 	got := toVector([]chclient.Sample{
 		{SeriesID: 1, Labels: lbls, Timestamp: at, Value: 1},
 		{SeriesID: 1, Labels: lbls, Timestamp: at, Value: 2},
-	}, at)
+	}, at, false)
 	if len(got) != 2 || got[0].Value[1] != "1" || got[1].Value[1] != "2" || !maps.Equal(got[1].Metric, lbls) {
 		t.Errorf("the vector is %v, want both series", got)
 	}
