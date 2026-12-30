@@ -193,6 +193,13 @@ const (
 	// grouping keys. None of that has any counterpart the reference can
 	// be handed.
 	//
+	// Two kinds of grouping would disagree even with the metadata in front
+	// of the reference, because the name is cerberus's own: `level`, which
+	// cerberus deliberately reads as `detected_level` in a grouping, and a
+	// top-level column such as `SeverityText` or `TraceId`, which Loki
+	// stores as `severity_text` and `trace_id`. The detail of such a
+	// fixture says so.
+	//
 	// The class therefore has two faces, and both are this one reason: a
 	// seed the reference cannot be shown, which parity_loki_chdb.go's
 	// rejectStructuredMetadata refuses at read time; and an answer that depends on the

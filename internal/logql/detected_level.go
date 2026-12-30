@@ -14,15 +14,12 @@ import (
 // from the record's structured-metadata `detected_level` label or the
 // record's `severity_text` / OTel `SeverityText` field.
 //
-// `level` is Loki's documented short alias — `pkg/distributor/field_detection.go`
-// treats `level`, `LEVEL`, `Level`, `severity`, `SEVERITY`, `Severity`,
-// `lvl`, `LVL`, and `Lvl` as the source labels detection scans. Once
-// detection settles, downstream consumers see both `detected_level` and
-// `level` referring to the same normalised value. Cerberus mirrors the
-// alias surface here so a user query that uses `by (level)` /
-// `without (level)` resolves against the synthesized SeverityText-derived
-// expression rather than collapsing every record into an empty-value
-// group (since cerberus's ResourceAttributes map has no bare `level` key).
+// `level` is cerberus's own short alias of it in a grouping. Loki has none: it
+// scans `level`, among other names, to detect the level, and stores the result
+// as `detected_level` alone, so `by (level)` there reads a label of that name.
+// Cerberus resolves `by (level)` / `without (level)` against the synthesized
+// SeverityText-derived expression rather than collapsing every record into an
+// empty-value group (since its ResourceAttributes map has no bare `level` key).
 //
 // Upstream Loki's reference derivation
 // (`github.com/grafana/loki/pkg/distributor/field_detection.go::extractLogLevel`)

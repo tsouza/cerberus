@@ -109,7 +109,7 @@ Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("SeverityText"
               Scan(otel_logs)
 -- parity_exempt --
 reason: structured-metadata-unobservable
-detail: `sum by (SeverityText) (rate({job="api"}[5m]))` groups by the SeverityText column, which Loki's OTLP ingestion stores as structured metadata and the in-process querier therefore never carries, so the reference's groups lack it
+detail: `sum by (SeverityText) (rate({job="api"}[5m]))` groups by the SeverityText column, whose value Loki's OTLP ingestion stores in structured metadata as `severity_text`: the reference has no label `SeverityText`, and would have none with the metadata in front of it either
 -- args_optimized --
 [0] string = ""
 [1] string = ""

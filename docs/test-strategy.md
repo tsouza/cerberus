@@ -553,7 +553,9 @@ declines. On the LogQL side `structured-metadata-unobservable` covers a seed
 carrying structured metadata, and an answer that depends on the synthesised
 `detected_level` label — a metric answer carrying it or grouped by it, a log
 query that reads it — which upstream produces at ingestion, in a step its
-in-process querier never runs. A log answer that disagrees while its query does
+in-process querier never runs. It also covers a grouping by a name of cerberus's
+own that Loki has no label for: `level`, read as `detected_level`, or a top-level
+column. A log answer that disagrees while its query does
 not read the level is a defect, and `exemptionVerdict` refuses the exemption. A
 LogQL log query is compared stream by stream: cerberus's log rows grouped by
 label set against the reference's streams, and a fixture whose answers differ by
