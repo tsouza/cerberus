@@ -316,6 +316,53 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), want)
 }
 
+// TestSeriesOfMatchedColumnTellEmptyValues requires the reference engine's own
+// answer where the column a selector matched is empty, or the stream's own label
+// of that name is: neither is a label, and an empty one a stage wrote is.
+func TestSeriesOfMatchedColumnTellEmptyValues(t *testing.T) {
+	at := seriesKeyStart
+	records := []struct {
+		column, line string
+		stored       map[string]string
+	}{
+		{"t1", `{"n":"1","p":""}`, nil},
+		{"t1", `{"n":"1"}`, nil},
+		{"t1", `{"n":"1","p":""}`, map[string]string{"TraceId": ""}},
+		{"", `{"n":"1","p":"","TraceId":""}`, map[string]string{"TraceId": "t1"}},
+		{"", `{"n":"1"}`, map[string]string{"TraceId": "t1"}},
+		{"t2", `{"n":"1","TraceId":""}`, nil},
+		{"t2", `{"n":"1","p":"a"}`, map[string]string{"TraceId": "t2"}},
+	}
+	var rows []string
+	var streams []oracle.Stream
+	for _, r := range records {
+		rows = append(rows, logRow(at, map[string]string{"TraceId": r.column}, "info", r.line, r.stored, nil))
+		lbls := map[string]string{DetectedLevelLabel: "info", "TraceId": cmp.Or(r.stored["TraceId"], r.column)}
+		streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: r.line}}})
+	}
+	db := logsTable(t, rows)
+	for _, selector := range []string{`{TraceId="t1"}`, `{TraceId=~"t.+"}`} {
+		for _, stages := range []string{
+			``, `| json`, `| json n, p`, `| drop TraceId`, `| json | drop TraceId`,
+			`| label_format TraceId=p`, `| json | label_format q=TraceId`, `| json | keep p, TraceId`,
+		} {
+			for _, form := range []string{
+				`count_over_time(SEL [5m])`,
+				`count(count_over_time(SEL [5m]))`,
+				`count without (env) (count_over_time(SEL [5m]))`,
+				`count by (TraceId) (count_over_time(SEL [5m]))`,
+				`max without (TraceId) (count_over_time(SEL [5m]))`,
+				`sum(count_over_time(SEL [5m]))`,
+				`max_over_time(SEL | label_format v="2" | unwrap v [5m]) without (env)`,
+			} {
+				q := seriesKeyInstant
+				q.Expr = strings.ReplaceAll(form, "SEL", selector+" "+stages)
+				t.Run(q.Expr, func(t *testing.T) { requireReferenceAnswer(t, db, streams, q) })
+			}
+		}
+	}
+}
+
 // TestSeriesHoldMatchedColumnOnce: the label a selector matched in the ServiceName
 // column is one with what the stream stores under service.name.
 func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
