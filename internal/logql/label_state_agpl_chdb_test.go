@@ -45,7 +45,7 @@ func (r labelStateRow) stream() labels.Labels {
 	stream := map[string]string{}
 	for k, v := range r.resource {
 		if v != "" {
-			stream[strings.ReplaceAll(k, ".", "_")] = v
+			stream[strings.NewReplacer(".", "_", "/", "_").Replace(k)] = v
 		}
 	}
 	return labels.FromMap(stream)

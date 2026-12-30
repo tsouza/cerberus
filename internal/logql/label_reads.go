@@ -72,18 +72,24 @@ func (r pipelineRow) read(name string) (keyRead, bool) {
 	return r.reads.label(r.labels, name), true
 }
 
-// stagedRead is [pipelineRow.read] for a label filter and the source of an
-// unwrap. It reports false where no stage but a parser changed the label,
-// which [structuredOrStreamLookupOnMap] reads.
+// stagedRead is [pipelineRow.read] for a label filter, a grouping and the source
+// of an unwrap. It reports false where no stage but a parser changed the label
+// and a record can store it under its own name alone:
+// [structuredOrStreamLookupOnMap] reads that one, and does not find the stream's
+// label under another spelling.
 func (r pipelineRow) stagedRead(name string) (keyRead, bool) {
 	if col, ok := r.labels.(*chplan.ColumnRef); ok && col.Name == r.s.ResourceAttributesColumn {
 		return keyRead{}, false
 	}
-	if r.reads.parsed(name) && !r.reads.changed {
+	if r.reads.parsed(name) && !r.reads.changed && !hasOtherSpellings(name) {
 		return keyRead{}, false
 	}
 	return r.read(name)
 }
+
+// hasOtherSpellings reports whether a map of OTel attributes can hold label
+// name under a key that is not the name.
+func hasOtherSpellings(name string) bool { return len(labelSpellings(name)) > 1 }
 
 // orInMap is k, or what labelsMap holds under name on a row that k is absent
 // from.
@@ -102,7 +108,7 @@ func (k keyRead) orInMap(labelsMap chplan.Expr, name string) keyRead {
 		}
 		values = append(values, chain.Args[len(chain.Args)-1])
 	}
-	return keyRead{present: orExpr(k.present, inMap), value: firstHeld(append(values, value))}
+	return keyRead{present: orExpr(k.present, inMap), value: firstHeld(append(values, value)), inMap: chplan.CloneExpr(inMap)}
 }
 
 // spelledValues are the values m holds under each spelling of name.

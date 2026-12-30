@@ -255,8 +255,10 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 		p, err := lowerLineFilter(st, row.line, lc)
 		return stageResult{pred: p}, err
 	case *syntax.LabelFilterExpr:
-		lc.row.levelState, lc.row.read = row.level, row.stagedRead
-		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, filterLabels(row, st.LabelFilterer), lc.row)
+		read := row
+		read.labels = filterLabels(row, st.LabelFilterer)
+		lc.row.levelState, lc.row.read = row.level, read.stagedRead
+		pred, marks, err := labelFiltererLower(st.LabelFilterer, s, read.labels, lc.row)
 		if err != nil {
 			return stageResult{}, err
 		}
