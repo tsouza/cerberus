@@ -880,19 +880,22 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	// and #2405. phi == 0 and phi == 1 are IN domain and read the lowest /
 	// highest populated bucket instead of the walk's stop index (see
 	// hqNativeBindInterpolation), so they never take the exhausted branch.
+	// Under a NaN Sum the reference walks to phi == 1 too, for a rank of
+	// Count, and answers NaN where the buckets hold fewer observations.
 	//
 	//   if(phi < 0, -inf,
 	//     if(phi > 1, inf,
 	//       if(rankBase = 0, nan,
 	//         if(phi != 0 AND phi != 1 AND idx = 0, exhausted,   (allOf)
-	//           interpolated))))
+	//           if(phi = 1 AND idx = 0 AND isNaN(Sum), nan,      (allOf)
+	//             interpolated)))))
 	//
 	// ClickHouse parses the bare `inf` / `-inf` tokens as Float64.
 	walked := allOf(Neq(w.phi(), InlineLit(0)), Neq(w.phi(), InlineLit(1)), Eq(w.idx(), InlineLit(0)))
 	core := If(Lt(w.phi(), InlineLit(0)), negInf,
 		If(Gt(w.phi(), InlineLit(1)), posInf,
 			If(Eq(w.rankBase(), InlineLit(0)), nan,
-				If(walked, exhausted, interpolated))))
+				If(walked, exhausted, If(allOf(Eq(w.phi(), InlineLit(1)), Eq(w.idx(), InlineLit(0)), w.sumIsNaN()), nan, interpolated)))))
 
 	if h.PhiExpr == nil {
 		return core
