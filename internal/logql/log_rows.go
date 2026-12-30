@@ -52,7 +52,8 @@ import (
 // Every pipeline stage runs in the SQL ([lowerPipelineStages]): the line
 // column is the line the last stage leaves, the Attributes column the
 // labels map it leaves — the bare `ResourceAttributes` column when no
-// stage changes the labels — so each row carries the union of
+// stage changes the labels — with the labels the selector matched through a
+// column ([pipelineRow.matchedValues]), so each row carries the union of
 // stream-selector labels and every label a stage extracted or wrote, and
 // the metadata column the structured metadata it leaves. [toStreamsWithTransform] groups by the projected
 // label set, so unique (resource-label, extracted-key) tuples land in
@@ -81,11 +82,12 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 			return nil, err
 		}
 	}
-	attrs := row.labels
 	levelValue := row.level.derived(level, s)
-	if !lc.CategorizeLabels && levelValue != nil {
-		attrs = withDetectedLevel(attrs, levelValue)
+	streamLevel := levelValue
+	if lc.CategorizeLabels {
+		streamLevel = nil
 	}
+	attrs := withDetectedLevelAndColumns(row.labels, streamLevel, row.matchedValues())
 	projections := []chplan.Projection{
 		{Expr: row.line, Alias: LogLineColumn},
 		{Expr: attrs, Alias: sampleAttributesCol},
@@ -146,6 +148,21 @@ func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *synta
 	}
 	filters.nestsAll = rows.nestsFilters()
 	return filters, nil
+}
+
+// matchedValues is the names and what the stages left of the values of the
+// labels the selector matched through a column, empty on a row whose stages
+// deleted or replaced the label.
+func (r pipelineRow) matchedValues() []chplan.Expr {
+	var out []chplan.Expr
+	for _, m := range r.stream.matched {
+		value := foldConditions(r.reads.record(m.name).value)
+		if lit, ok := value.(*chplan.LitString); ok && lit.V == "" {
+			continue
+		}
+		out = append(out, &chplan.LitString{V: m.name}, value)
+	}
+	return out
 }
 
 // logRowMetadata is the structured metadata a log row returns: what the

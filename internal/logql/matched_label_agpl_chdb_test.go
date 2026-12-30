@@ -469,6 +469,124 @@ func TestLogQueryReadsMatchedLabel(t *testing.T) {
 	}
 }
 
+// TestLogQueryAnswersStreamsWithMatchedLabel requires the streams the reference
+// answers of a log query whose selector matches a label that a record holds in its
+// column, in its stored labels, or in both.
+func TestLogQueryAnswersStreamsWithMatchedLabel(t *testing.T) {
+	at := seriesKeyStart
+	const parsed = `TraceId=p service_name=q n=1`
+	records := []struct {
+		traceID, service, line string
+		stored                 map[string]string
+	}{
+		{"t1", "api", parsed, map[string]string{"job": "web"}},
+		{"t1", "api", "b", map[string]string{"job": "web", "TraceId": "t1", "service.name": "api"}},
+		{"", "", "c", map[string]string{"job": "web", "TraceId": "t1", "service_name": "api"}},
+		{"t1", "api", `{"TraceId":"p","n":"1"}`, map[string]string{"job": "web"}},
+		{"t2", "other", "e", map[string]string{"job": "batch"}},
+		{"", "", "f", map[string]string{"job": "web"}},
+	}
+	var rows []string
+	for _, r := range records {
+		rows = append(rows, logRow(at, map[string]string{"TraceId": r.traceID, "service_name": r.service}, "info", r.line, r.stored, nil))
+	}
+	db := logsTable(t, rows)
+
+	for _, sel := range []struct {
+		selector string
+		labels   []string // that it matches through a column
+	}{
+		{`{TraceId="t1"}`, []string{"TraceId"}},
+		{`{TraceId=~"t.+"}`, []string{"TraceId"}},
+		{`{job="web", TraceId!=""}`, []string{"TraceId"}},
+		{`{service_name="api"}`, []string{"service_name"}},
+		{`{service_name=~"api|other"}`, []string{"service_name"}},
+		{`{TraceId=~"t.+", service_name="api"}`, []string{"TraceId", "service_name"}},
+	} {
+		var streams []oracle.Stream
+		for _, r := range records {
+			lbls := format.NormalizeLabelMap(r.stored)
+			lbls[DetectedLevelLabel] = "info"
+			for _, name := range sel.labels {
+				if value := map[string]string{"TraceId": r.traceID, "service_name": r.service}[name]; value != "" {
+					lbls[name] = value
+				}
+			}
+			streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: r.line}}})
+		}
+		for _, stages := range []string{
+			``,
+			` | TraceId="t1"`,
+			` | drop TraceId`,
+			` | drop TraceId="t1"`,
+			` | drop service_name, job`,
+			` | keep job`,
+			` | keep TraceId=~".*2", job`,
+			` | keep service_name`,
+			` | label_format TraceId="x"`,
+			` | label_format was=TraceId`,
+			` | label_format TraceId=job, service_name="{{.TraceId}}"`,
+			` | drop TraceId | label_format TraceId="x"`,
+			` | logfmt`,
+			` |= "{" | json`,
+			` |= "{" | json TraceId="n"`,
+			` |= "n=1" | logfmt TraceId, service_name`,
+			` | regexp "TraceId=(?P<TraceId>.)" | drop TraceId`,
+			` | drop detected_level`,
+			` | drop detected_level, TraceId | logfmt`,
+		} {
+			q := sel.selector + stages
+			t.Run(q, func(t *testing.T) {
+				want, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: q, Start: at, End: at.Add(time.Minute)})
+				if err != nil {
+					t.Fatalf("reference engine: %v", err)
+				}
+				if len(want) == 0 {
+					t.Fatal("the reference answers no line")
+				}
+				var wanted []string
+				for _, s := range want {
+					for _, e := range s.Entries {
+						wanted = append(wanted, fmt.Sprint(s.Labels, e.Line))
+					}
+				}
+				slices.Sort(wanted)
+				if got := answeredLines(t, db, q); !slices.Equal(got, wanted) {
+					t.Errorf("answers\n got  %q\n want %q", got, wanted)
+				}
+			})
+		}
+	}
+}
+
+// answeredLines is each line that ClickHouse answers the log query q with, behind
+// the labels of its stream as the HTTP response names them, in order.
+func answeredLines(t *testing.T, db *sql.DB, q string) []string {
+	t.Helper()
+	rows, err := db.Query("SELECT `" + LogLineColumn + "`, toJSONString(`" + sampleAttributesCol + "`) FROM (" + labelStateStatement(t, q) + ")")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var line, attrs string
+		if err := rows.Scan(&line, &attrs); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		var lbls map[string]string
+		if err := json.Unmarshal([]byte(attrs), &lbls); err != nil {
+			t.Fatalf("labels %q: %v", attrs, err)
+		}
+		out = append(out, fmt.Sprint(format.NormalizeLabelMap(lbls), line))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // TestSeriesHashTellsLabelsApart pins that label sets hash alike only when they
 // are the same, also where a name or value holds what [hashedIdentity] writes
 // between them.
