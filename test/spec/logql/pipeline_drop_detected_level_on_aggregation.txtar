@@ -17,30 +17,33 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
   [{"job": "api"}, 3]
 ]
 -- args --
-[0] string = "detected_level"
-[1] string = "detected.level"
-[2] string = "detected/level"
-[3] int64 = 1
-[4] string = "job"
-[5] string = "api"
+[0] string = ""
+[1] int64 = 1
+[2] string = "detected_level"
+[3] string = "detected.level"
+[4] string = "detected/level"
+[5] string = "job"
+[6] string = "api"
 -- chplan --
 RangeWindow func=count_over_time range=5m0s step=0s ts=Timestamp value=Value groupBy=[ResourceAttributes]
-  Project [FnMapSort(FnMapFilter((k, v) -> FnNot((((k = "detected_level") OR (k = "detected.level")) OR (k = "detected/level"))), ResourceAttributes)) AS ResourceAttributes, Timestamp, 1 AS Value]
-    Filter predicate=(ResourceAttributes["job"] = "api")
-      Scan(otel_logs)
+  Project [FnMapSort(FnMapFilter((k, v) -> (v != ""), _logql_labels_0)) AS ResourceAttributes, Timestamp, 1 AS Value] oneScopeRows
+    Project [Timestamp, FnMapFilter((k, v) -> FnNot((((k = "detected_level") OR (k = "detected.level")) OR (k = "detected/level"))), ResourceAttributes) AS _logql_labels_0]
+      Filter predicate=(ResourceAttributes["job"] = "api")
+        Scan(otel_logs)
 -- sql --
-SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> not((((k = ?) OR (k = ?)) OR (k = ?))), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT * FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`
+SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> (v != ?), `_logql_labels_0`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `Timestamp`, mapFilter((k, v) -> not((((k = ?) OR (k = ?)) OR (k = ?))), `ResourceAttributes`) AS `_logql_labels_0` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`
 -- parity --
 oracle: loki
 endpoint: /api/v1/query
 scope: full
 -- args_optimized --
-[0] string = "detected_level"
-[1] string = "detected.level"
-[2] string = "detected/level"
-[3] int64 = 1
-[4] string = "job"
-[5] string = "api"
+[0] string = ""
+[1] int64 = 1
+[2] string = "detected_level"
+[3] string = "detected.level"
+[4] string = "detected/level"
+[5] string = "job"
+[6] string = "api"
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -49,4 +52,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> not((((k = ?) OR (k = ?)) OR (k = ?))), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`
+SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> (v != ?), `_logql_labels_0`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `Timestamp`, mapFilter((k, v) -> not((((k = ?) OR (k = ?)) OR (k = ?))), `ResourceAttributes`) AS `_logql_labels_0` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`

@@ -19,14 +19,9 @@ const (
 // stages, and the stream labels a `| label_format` renames away or
 // overwrites, to a SERIES-IDENTITY map expression, in pipeline order.
 //
-// The pipeline lowering applies the stages to the labels map in order
-// ([lowerDropLabels] / [lowerKeepLabels]); a METRIC query's series
-// identity is the raw stream-label column, not that map, so the same
-// projection is applied to it here — the identity map is also the
-// RangeWindow's grouping key, so a `| drop` that erases the only label
-// distinguishing two streams has to erase it BEFORE the group-by, or
-// ClickHouse aggregates the streams separately and the caller gets two
-// series where Loki returns one (issue #1491). The rules, as a ClickHouse
+// A range aggregation whose series are merged keeps them under the stream labels
+// as they are stored ([lowerRangeAggregation]), and what reads a label from
+// there must not find one a stage deleted or replaced. The rules, as a ClickHouse
 // `mapFilter` predicate, over every spelling a key can store the label under
 // ([keyIsLabel]):
 //
@@ -36,8 +31,7 @@ const (
 //     only if it matches an entry, with the `__error__` family always
 //     retained.
 //
-// A selector with no projection stage returns identity unchanged, so
-// every existing plan is byte-identical.
+// A selector with no such stage returns identity unchanged.
 func narrowIdentityByProjection(identity chplan.Expr, sel syntax.LogSelectorExpr) chplan.Expr {
 	pipe, ok := sel.(*syntax.PipelineExpr)
 	if !ok {
