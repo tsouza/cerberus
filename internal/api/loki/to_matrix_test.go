@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -519,6 +520,35 @@ func TestToMatrixStepGrid_DropsEmptyValuedLabels(t *testing.T) {
 	}
 	if want := (map[string]string{"job": "api", "request_id": "req-abc123"}); !mapsEqual(got[1].Metric, want) {
 		t.Errorf("non-empty request_id: Metric=%v, want %v (key retained)", got[1].Metric, want)
+	}
+}
+
+// TestMetricResponseNamesWrittenEmptyLabels requires the response of a query
+// whose stages write a label with an empty value to name it, which tells its
+// series from the one without the label.
+func TestMetricResponseNamesWrittenEmptyLabels(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture()
+	want := []map[string]string{{"job": "api", "p": ""}, {"job": "api"}}
+	samples := func() []chclient.Sample {
+		return []chclient.Sample{
+			{Labels: maps.Clone(want[0]), Timestamp: f.at(0), Value: 1},
+			{Labels: maps.Clone(want[1]), Timestamp: f.at(0), Value: 2},
+		}
+	}
+	var vector, matrix []map[string]string
+	for _, s := range toVector(samples(), f.at(0), true) {
+		vector = append(vector, s.Metric)
+	}
+	for _, s := range toMatrixStepGrid(samples(), f.at(0), f.at(0), 30*time.Second, true) {
+		matrix = append(matrix, s.Metric)
+	}
+	for name, got := range map[string][]map[string]string{"vector": vector, "matrix": matrix} {
+		sort.Slice(got, func(i, j int) bool { return len(got[i]) > len(got[j]) })
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
 	}
 }
 

@@ -369,9 +369,14 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		// argMax picks the representative label set of a match group by
 		// its latest sample (oneAttrsFrag). The result of a match without
 		// empty labels has the match key for labels, so the group holds no
-		// second map.
+		// second map. Its operands answer one row for a series and an anchor
+		// (VectorMatch.EmptyIsAbsent), so the rows count the series.
+		keyIsLabels := collision == nil && matchesWithoutEmpty(j.Match)
+		if keyIsLabels {
+			seriesCount = As(Call("count"), joinSeriesCountAlias)
+		}
 		groupAttrs := func(pick Frag) Frag {
-			if collision == nil && matchesWithoutEmpty(j.Match) {
+			if keyIsLabels {
 				pick = matchKeyGroupExprFrag(j.Match, j.AttributesColumn)
 			}
 			return As(oneAttrsFrag(j.AttributesColumn, collision, pick), joinAlias(j.AttributesColumn))

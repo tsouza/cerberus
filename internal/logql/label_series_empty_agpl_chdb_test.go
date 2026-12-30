@@ -185,6 +185,40 @@ func TestSeriesHoldEmptyLabelsLikeReference(t *testing.T) {
 	}
 }
 
+// TestMatchRefusesSeriesOfOneKey requires a binary operation to refuse an operand
+// with two series that only an empty label, or nothing, tells apart, as the
+// reference does.
+func TestMatchRefusesSeriesOfOneKey(t *testing.T) {
+	at := seriesKeyStart
+	var rows []string
+	var entries []oracle.Entry
+	for _, line := range []string{`{"n":"4","p":""}`, `{"n":"5"}`, `{"n":"6","p":"a"}`} {
+		rows = append(rows, logRow(at, nil, "info", line, map[string]string{"job": "web"}, nil))
+		entries = append(entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line})
+	}
+	db := logsTable(t, rows)
+	streams := []oracle.Stream{{Labels: map[string]string{"job": "web", DetectedLevelLabel: "info"}, Entries: entries}}
+	const x = `max_over_time({job="web"} | json | unwrap n [5m])`
+	for _, form := range []string{
+		x + ` / ` + x,
+		x + ` / ignoring (q) ` + x,
+		x + ` / on (p) ` + x,
+		`label_replace(` + x + `, "p", "b", "p", ".*") / label_replace(` + x + `, "p", "b", "p", ".*")`,
+	} {
+		for _, q := range []oracle.Query{seriesKeyInstant, seriesKeyGrid} {
+			q.Expr = form
+			t.Run(fmt.Sprintf("%s step %v", q.Expr, q.Step), func(t *testing.T) {
+				if want, err := oracle.Evaluate(t, streams, q); err == nil {
+					t.Fatalf("the reference answers %v", want)
+				}
+				if got, err := seriesKeyResult(t, db, q); err == nil {
+					t.Errorf("answered %v, want an error", got)
+				}
+			})
+		}
+	}
+}
+
 // TestSeriesOfUnchangedLabelsLeaveOutEmptyOnes requires the reference's answer
 // where no stage changed a label: an empty label the stream stores tells no two
 // series apart, whatever column the selector reads.

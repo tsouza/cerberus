@@ -1218,18 +1218,11 @@ func metricLabels(labels map[string]string, emptyLabels bool) map[string]string 
 
 // dropEmptyLabelValues returns `in`, or a copy of it with every empty-valued
 // entry removed — the metric/vector-result twin of [normalizeMetadata]'s
-// same rule for per-line structured metadata. A `by (<generic structured
-// metadata key>)` grouping resolves an ABSENT key to the empty string
-// (see structuredOrStreamLookup in internal/logql), which is the correct
-// internal group-key value (it collapses every "key not present" row
-// into one group), but reference Loki's LabelsBuilder never MATERIALISES
-// an empty-value label into a series' output label set — a group with no
-// value for that key comes back with the key entirely absent, not
-// present with value "". Without this the `metric` field for that group
-// diverges from reference Loki byte-for-byte even though the grouping
-// itself (series count / membership) already agrees — see issue #1498,
-// which found generic structured metadata had zero differential
-// coverage and surfaced this on arrival.
+// same rule for per-line structured metadata. A `by (<label>)` grouping
+// resolves an ABSENT label to the empty string, the group key of every row
+// without it, and a stream can store a label with an empty value; reference
+// Loki's answer has neither. It names an empty label only where a stage wrote
+// it, which [logql.AnswersEmptyLabels] tells.
 //
 // Scoped to the metric-result callers (toVector / toMatrixStepGrid):
 // stream (log-query) labels come from ResourceAttributes, which the

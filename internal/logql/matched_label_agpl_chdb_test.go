@@ -527,6 +527,16 @@ func seriesKeyReferenceStreams(label string, metadata bool) []oracle.Stream {
 // seriesKeyAnswer is what ClickHouse answers q with.
 func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 	t.Helper()
+	out, err := seriesKeyResult(t, db, q)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	return out
+}
+
+// seriesKeyResult is [seriesKeyAnswer], or the error the database answers q with.
+func seriesKeyResult(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result, error) {
+	t.Helper()
 	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: q.Start, End: q.End, Step: q.Step}
 	plan, meta, err := l.Parse(context.Background(), q.Expr)
 	if err != nil {
@@ -542,7 +552,7 @@ func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 	stmt = inlineOracleArgs(t, stmt, args)
 	rows, err := db.Query("SELECT toJSONString(`" + sampleAttributesCol + "`), toUnixTimestamp64Milli(toDateTime64(`" + sampleTimeUnixCol + "`, 9)), toFloat64(`" + sampleValueCol + "`) FROM (" + stmt + ")")
 	if err != nil {
-		t.Fatalf("query: %v\nsql: %s", err, stmt)
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	named := answersEmptyLabelsOf(t, q.Expr)
@@ -562,10 +572,7 @@ func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("rows: %v", err)
-	}
-	return out
+	return out, rows.Err()
 }
 
 // compareSamples orders samples by their labels, which fmt prints in key order,
