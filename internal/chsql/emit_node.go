@@ -671,7 +671,17 @@ func (e *emitter) emitProject(p *chplan.Project) error {
 		}
 	}
 	if !fused {
-		if sub, err = e.subqueryFrag(p.Input); err != nil {
+		input := p.Input
+		if len(p.Projections) > 0 {
+			reads := make([]chplan.Expr, len(p.Projections))
+			for i, pr := range p.Projections {
+				reads[i] = pr.Expr
+			}
+			if !readsValue(reads) {
+				input = withoutUnreadValue(input)
+			}
+		}
+		if sub, err = e.subqueryFrag(input); err != nil {
 			return err
 		}
 	}
@@ -722,7 +732,11 @@ func (e *emitter) emitAggregate(a *chplan.Aggregate) error {
 		return e.emitAggregateRangeLWRFused(a, lwr, kind)
 	}
 
-	sub, err := e.subqueryFrag(a.Input)
+	input := a.Input
+	if !readsValue(aggregateReads(a, func(chplan.AggFunc) bool { return true })) {
+		input = withoutUnreadValue(input)
+	}
+	sub, err := e.subqueryFrag(input)
 	if err != nil {
 		return err
 	}
