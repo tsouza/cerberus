@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
 
@@ -41,9 +42,9 @@ func TestHistogramKindsNamed_ReadsEveryMatcher(t *testing.T) {
 	t.Parallel()
 
 	job := labels.MustNewMatcher(labels.MatchEqual, "job", "api")
-	unbounded := labels.MustNewMatcher(labels.MatchRegexp, labels.MetricName, "a.*")
-	bucket := labels.MustNewMatcher(labels.MatchRegexp, labels.MetricName, "a_bucket|b_bucket")
-	bare := labels.MustNewMatcher(labels.MatchRegexp, labels.MetricName, "a|b")
+	unbounded := labels.MustNewMatcher(labels.MatchRegexp, model.MetricNameLabel, "a.*")
+	bucket := labels.MustNewMatcher(labels.MatchRegexp, model.MetricNameLabel, "a_bucket|b_bucket")
+	bare := labels.MustNewMatcher(labels.MatchRegexp, model.MetricNameLabel, "a|b")
 	for name, tc := range map[string]struct {
 		matchers        []*labels.Matcher
 		classic, native bool
