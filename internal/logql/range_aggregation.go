@@ -79,7 +79,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 
 	series := rangeSeries{e: e, s: s, lc: lc, row: prow, merged: lc.mergesSeries()}
 	series.readLabels(unwrapHasErrorMarks)
-	series.readLevel(level)
+	series.readLevel(rows, level)
 	identityExpr, err := series.identity(outerBy, projectedLevelColumn(rows, series.level))
 	if err != nil {
 		return nil, err
@@ -520,14 +520,17 @@ func errorBypassIdentityExpr(row pipelineRow, fullLabels, identity chplan.Expr, 
 	return &chplan.FuncCall{
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
-			&chplan.FuncCall{
-				Fn:   chplan.FnMapContainsKey,
-				Args: []chplan.Expr{fullLabels, &chplan.LitString{V: syntax.ErrorLabel}},
-			},
+			markedError(fullLabels),
 			labelSetOf(row.stream.withoutMatched(fullLabels), levelValue(), row.groupedValues(row.stream.matchedNames(), levelValue)),
 			identity,
 		},
 	}
+}
+
+// markedError is the predicate that a stage or an unwrap marked the row of
+// labelsMap with an error.
+func markedError(labelsMap chplan.Expr) chplan.Expr {
+	return fnCall(chplan.FnMapContainsKey, labelsMap, &chplan.LitString{V: syntax.ErrorLabel})
 }
 
 // applyUnwrapPostFilters filters the unwrap clause's post-filters onto
@@ -835,12 +838,13 @@ func hasParserMergedLabels(labelsExpr chplan.Expr, s schema.Logs) bool {
 //	`by (k1, k2)`      → map('k1', RA['k1'], 'k2', RA['k2'])
 //	`by ()`            → map()       (single all-collapsed group)
 //	`without (k1, k2)` → mapFilter((k,v) -> NOT (k IN ('k1','k2')),
-//	                               withDetectedLevel(identityBase))
+//	                               labelSetOf(identityBase, level, added))
 //
 // `without` is exclusion semantics: it strips keys from the FULL series
 // identity the pipeline produced — `identityBase` (the parser-merged
 // labelset minus the unwrap target when the aggregation carries
-// `| unwrap`), augmented with the synthesized `detected_level` key the
+// `| unwrap`), augmented with added, the names and values of the labels an
+// enclosing `by` reads, and the synthesized `detected_level` key the
 // no-grouping path also injects (so an enclosing `by (level)` /
 // `by (detected_level)` vector aggregation still resolves the severity
 // dimension; the injection happens BEFORE the strip so
@@ -861,13 +865,13 @@ func hasParserMergedLabels(labelsExpr chplan.Expr, s schema.Logs) bool {
 // label from its LabelsBuilder. The value is a column reference
 // ([projectedLevelColumn]), so every entry that names the family reads
 // the same column.
-func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, row pipelineRow, identityBase chplan.Expr, newLevelValue func() chplan.Expr) (chplan.Expr, error) {
+func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, row pipelineRow, identityBase chplan.Expr, added []chplan.Expr, newLevelValue func() chplan.Expr) (chplan.Expr, error) {
 	if e.Grouping == nil {
 		return nil, nil
 	}
 	if e.Grouping.Without {
 		return &chplan.MapWithoutKeys{
-			Map:  labelSetOf(identityBase, newLevelValue(), nil),
+			Map:  labelSetOf(identityBase, newLevelValue(), added),
 			Keys: excludedKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left)),
 		}, nil
 	}

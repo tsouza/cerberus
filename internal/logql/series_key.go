@@ -174,10 +174,16 @@ func (g *groupedLabels) value(name string, value chplan.Expr) chplan.Expr {
 // ([labelSpellings]), which is the same label under another spelling.
 func oneSpelling(labelsMap chplan.Expr, sel syntax.LogSelectorExpr, grouped []string) chplan.Expr {
 	var second chplan.Expr
+	var keys []string
 	for _, name := range grouped {
-		if dotted := labelSpellings(name)[1:]; len(dotted) > 0 {
-			second = orExpr(second, keyIn(dotted))
+		for _, dotted := range labelSpellings(name)[1:] {
+			if !slices.Contains(keys, dotted) {
+				keys = append(keys, dotted)
+			}
 		}
+	}
+	if len(keys) > 0 {
+		second = keyIn(keys)
 	}
 	if pipe, ok := sel.(*syntax.PipelineExpr); ok {
 		for _, stage := range pipe.MultiStages {
@@ -450,6 +456,13 @@ func (r *rangeSeries) readLabels(unwrapHasErrorMarks bool) {
 		r.matched, r.varies = r.row.seriesMatched(r.e, r.lc)
 	}
 	switch {
+	case unwrapHasErrorMarks && r.marksAnySeries():
+		// The labels of a marked row and of any other differ in the unwrap target
+		// alone, and the identity adds the same to both.
+		r.base = oneSpelling(r.row.labels, pipeline, nil)
+		stripped, marked := unwrapSeriesIdentity(r.e, r.base, r.row.labels, true)
+		r.base = r.row.stream.withoutMatched(fnCall(chplan.FnIf, markedError(marked), marked, stripped))
+		return
 	case !r.raw:
 		r.base = oneSpelling(r.row.labels, pipeline, slices.Concat(r.lc.OuterByLabels, r.row.stream.matchedNames()))
 	case !r.merged:
@@ -463,10 +476,18 @@ func (r *rangeSeries) readLabels(unwrapHasErrorMarks bool) {
 	}
 }
 
+// marksAnySeries reports whether the identity of a row that an unwrap marked has
+// the labels added that the one of any other row has: it is of the whole label
+// set, and no enclosing aggregation reads a label by name.
+func (r *rangeSeries) marksAnySeries() bool {
+	return !r.merged && r.e.Grouping == nil && len(r.lc.OuterByLabels) == 0 &&
+		slices.Equal(r.matched, r.row.stream.matchedNames())
+}
+
 // readLevel sets the level of the identity, where derived is the level of the
-// record: each severity is a series, as the reference carries the level as
-// structured metadata of every record.
-func (r *rangeSeries) readLevel(derived chplan.Expr) {
+// record, a column of rows: each severity is a series, as the reference carries
+// the level as structured metadata of every record.
+func (r *rangeSeries) readLevel(rows *rowLayers, derived chplan.Expr) {
 	pipeline, state := r.e.Left.Left, r.row.level
 	if !stagesName(pipeline, levelLabelAlias) {
 		r.row.derivedLevel = derived
@@ -488,8 +509,23 @@ func (r *rangeSeries) readLevel(derived chplan.Expr) {
 	// A `detected_level` read by name can be stored under a dotted key, which is
 	// not in the labels map then.
 	if !r.streamLevel || named && byLevel {
-		r.level = firstHeld(append(streamLevels(r.s), r.level))
+		held := func(level chplan.Expr) chplan.Expr { return firstHeld(append(streamLevels(r.s), level)) }
+		if r.readsRecordLevel() {
+			r.level = held(r.level)
+			return
+		}
+		r.level = rows.redefine(r.level, held)
 	}
+}
+
+// readsRecordLevel reports whether a grouping holds groups under `level`, which
+// reads the level of the record itself ([pipelineRow.derivedLevel]).
+func (r *rangeSeries) readsRecordLevel() bool {
+	keys := r.lc.OuterByLabels
+	if r.e.Grouping != nil {
+		keys = slices.Concat(keys, groupKeys(r.e.Grouping.Groups, stagesTouchLevel(r.e.Left.Left)))
+	}
+	return slices.Contains(keys, levelLabelAlias)
 }
 
 // readBeside sets the labels the enclosing aggregation reads that the record can
@@ -520,15 +556,11 @@ func (r *rangeSeries) keepsStreamLevel(named bool) bool {
 // has a grouping. outerBy is the labels that the enclosing `by (...)` reads, and
 // level reads r.level.
 func (r *rangeSeries) identity(outerBy []string, level func() chplan.Expr) (chplan.Expr, error) {
-	added := r.row.groupedValues(slices.Concat(outerBy, r.matched), level)
-	// A grouping is of the whole label set, less the unwrap target: a
-	// `without (...)` keeps the labels a parser extracted, and what the enclosing
-	// `by` reads.
-	ungrouped := r.base
-	if len(added) > 0 {
-		ungrouped = fnCall(chplan.FnMapUpdate, r.base, fnCall(chplan.FnMap, added...))
+	if r.merged && r.raw && r.row.labelsAsStored() {
+		outerBy = slices.DeleteFunc(slices.Clone(outerBy), r.inStreamMap)
 	}
-	group, err := rangeAggregationGroupBy(r.e, r.row, ungrouped, level)
+	added := r.row.groupedValues(slices.Concat(outerBy, r.matched), level)
+	group, err := rangeAggregationGroupBy(r.e, r.row, r.base, added, level)
 	if err != nil {
 		return nil, err
 	}
@@ -560,8 +592,24 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 			under = withoutEmptyLabels(under)
 		}
 		return fnCall(chplan.FnMapUpdate, under, withoutEmptyLabels(r.base))
+	case r.raw && newLevel != nil && r.noneEmpty(outerBy):
+		return fnCall(chplan.FnMapUpdate, r.base, fnCall(chplan.FnMap, levelAndColumns(newLevel, added)...))
 	case r.raw:
 		return withDetectedLevelAndColumns(r.base, newLevel, added)
 	}
 	return labelSetOf(r.base, newLevel, added)
+}
+
+// inStreamMap reports whether every record the selector selects has a value for
+// the label name in its ResourceAttributes map, under that key.
+func (r *rangeSeries) inStreamMap(name string) bool {
+	return len(labelSpellings(name)) == 1 && storesLabel(r.e.Left.Left.Matchers(), name, r.s)
+}
+
+// noneEmpty reports whether each label the identity adds has a value on every
+// row: the level, which a record always has until a stage changes it, and the
+// matched labels, whose matchers reject the empty value.
+func (r *rangeSeries) noneEmpty(outerBy []string) bool {
+	return r.row.level.asDerived() && r.row.labelsAsStored() &&
+		!slices.ContainsFunc(outerBy, func(name string) bool { return name != DetectedLevelLabel && !r.row.stream.holds(name) })
 }

@@ -753,7 +753,7 @@ func TestRangeAggregationGroupByEmitsLabelKeyAndValuePairs(t *testing.T) {
 		t.Fatalf("fixture invalid: Grouping=%v Groups=%v", ra.Grouping, ra.Grouping)
 	}
 
-	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, nil,
 		func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
@@ -845,7 +845,7 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		Map:  &chplan.ColumnRef{Name: unwrapLabelsAlias},
 		Keys: []string{"latency"},
 	}
-	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), identityBase,
+	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), identityBase, nil,
 		func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
