@@ -349,3 +349,28 @@ func TestAggregationReadsLabelsOfAGroupedRange(t *testing.T) {
 		{query: `max by (n) (` + rng + `)`, want: []string{`{} "" 4`}},
 	})
 }
+
+// TestFilterBehindAnUncomputedStageReadsTheMetadata: where the structured
+// metadata and the line hold one name, a filter reads the metadata's value, also
+// behind a `| label_format` that the query does not compute.
+func TestFilterBehindAnUncomputedStageReadsTheMetadata(t *testing.T) {
+	row := func(line, status string) labelStateRow {
+		r := webRow(line, "info", nil)
+		if status != "" {
+			r.metadata = map[string]string{"status": status}
+		}
+		return r
+	}
+	const counted = `sum(count_over_time({job="web"} | logfmt | label_format zz=path | status="200" [5m]))`
+	requireSeries(t, []labelStateRow{
+		// More records match in the metadata alone than in the line alone, so
+		// that a filter that reads the line counts fewer.
+		row("path=/a status=500", "200"),
+		row("path=/a status=404", "200"),
+		row("path=/b status=200", "500"),
+		row("path=/c status=200", ""),
+		row("path=/d status=200", "200"),
+		row("path=/e", "200"),
+		row("path=/f status=500", ""),
+	}, []seriesCase{{query: counted, want: []string{`{} "" 5`}}})
+}
