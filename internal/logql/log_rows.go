@@ -155,14 +155,19 @@ func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *synta
 // the selector matched through a column, less those the stages deleted.
 func (r pipelineRow) answeredLabels(levelValue chplan.Expr) chplan.Expr {
 	var matched []chplan.Expr
+	asStored, canBeEmpty := r.labelsAsStored(), false
 	for _, m := range r.stream.matched {
 		value := foldConditions(r.reads.record(m.name).value)
+		if asStored && m.column != nil {
+			// The labels map holds the value where the column is empty.
+			value, canBeEmpty = chplan.CloneExpr(m.column), true
+		}
 		if lit, ok := value.(*chplan.LitString); ok && lit.V == "" {
 			continue
 		}
 		matched = append(matched, &chplan.LitString{V: m.name}, value)
 	}
-	if len(matched) > 0 && r.labelsAsStored() {
+	if len(matched) > 0 && asStored && !canBeEmpty {
 		// The selector rejects an empty value, and no record has an empty level.
 		return fnCall(chplan.FnMapUpdate, r.labels, fnCall(chplan.FnMap, levelAndColumns(levelValue, matched)...))
 	}

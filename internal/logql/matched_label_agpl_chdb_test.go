@@ -485,6 +485,10 @@ func TestLogQueryAnswersStreamsWithMatchedLabel(t *testing.T) {
 		{"t1", "api", `{"TraceId":"p","n":"1"}`, map[string]string{"job": "web"}},
 		{"t2", "other", "e", map[string]string{"job": "batch"}},
 		{"", "", "f", map[string]string{"job": "web"}},
+		{"", "", "g", map[string]string{"job": "web", "TraceId": "t1", "service.name": "api"}},
+		{"", "", "h", map[string]string{"job": "web", "TraceId": "t3", "service/name": "other"}},
+		{"t1", "api", "i", map[string]string{"job": "web", "TraceId": "inner", "service.name": "inner"}},
+		{"t1", "api", "j", map[string]string{"job": "web", "service_name": "inner", "service.name": "other"}},
 	}
 	var rows []string
 	for _, r := range records {
