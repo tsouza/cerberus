@@ -1,0 +1,54 @@
+-- query.logql --
+count_over_time({job="api"} | keep job | detected_level!="error" [5m])
+-- seed --
+CREATE TABLE otel_logs (
+    Timestamp DateTime64(9),
+    Body String,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0,
+    ResourceAttributes Map(String, String),
+    LogAttributes Map(String, String)
+) ENGINE = Memory;
+INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
+    (toDateTime64('2025-12-31 23:58:00', 9), 'a', 'INFO', map('job', 'api')),
+    (toDateTime64('2025-12-31 23:59:00', 9), 'b', 'ERROR', map('job', 'api')),
+    (toDateTime64('2026-01-01 00:00:00', 9), 'c', 'ERROR', map('job', 'api'));
+-- expected_rows --
+[
+  [{"job": "api"}, 3]
+]
+-- parity_exempt --
+reason: structured-metadata-unobservable
+detail: seed populates SeverityText, which upstream's in-process querier discards before the pipeline runs, so the detected_level filter would be answered over different data on the two sides
+-- args --
+[0] string = "__error__"
+[1] string = "__error_details__"
+[2] string = "__preserve_error__"
+[3] string = "job"
+[4] int64 = 1
+[5] string = "job"
+[6] string = "api"
+-- args_optimized --
+[0] string = "__error__"
+[1] string = "__error_details__"
+[2] string = "__preserve_error__"
+[3] string = "job"
+[4] int64 = 1
+[5] string = "job"
+[6] string = "api"
+-- chplan --
+RangeWindow func=count_over_time range=5m0s step=0s ts=Timestamp value=Value groupBy=[ResourceAttributes]
+  Project [FnMapSort(FnMapFilter((k, v) -> ((k IN ("__error__", "__error_details__", "__preserve_error__")) OR (k = "job")), ResourceAttributes)) AS ResourceAttributes, Timestamp, 1 AS Value]
+    Filter predicate=(ResourceAttributes["job"] = "api")
+      Scan(otel_logs)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:rw;rw
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> ((k IN (?, ?, ?)) OR (k = ?)), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT * FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`
+-- sql_optimized --
+SELECT `ResourceAttributes`, toFloat64(count()) AS `Value` FROM (SELECT mapSort(mapFilter((k, v) -> ((k IN (?, ?, ?)) OR (k = ?)), `ResourceAttributes`)) AS `ResourceAttributes`, `Timestamp`, ? AS `Value` FROM (SELECT `ResourceAttributes`, `Timestamp` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`

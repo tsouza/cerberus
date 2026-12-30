@@ -37,7 +37,7 @@ import (
 // Reference Loki surfaces `detected_level` on every log query that
 // returns rows whose severity can be detected from stream /
 // structured-metadata labels, parser-stage extraction, or content scan
-// (see [detectedLevelIdentityExpr]'s doc comment for the upstream
+// (see [levelState.derived]'s doc comment for the upstream
 // detection sources cerberus mirrors, and for how a `| drop` / `| keep`
 // stage projects the label away again). It stores the level as each
 // entry's structured metadata. A response without `categorize-labels`
@@ -72,17 +72,17 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	}
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
 	rows.maps = logMapColumns(s)
-	_, level := defineDetectedLevel(rows, s)
+	source, level := defineDetectedLevel(rows, s)
 	row := newPipelineRow(s)
 	if pipeline != nil {
-		lc.row.level = level
+		lc.row.level, lc.row.levelState.source = level, source
 		var err error
 		if row, err = lowerPipelineStages(pipeline, s, lc, rows); err != nil {
 			return nil, err
 		}
 	}
 	attrs := row.labels
-	levelValue := detectedLevelIdentityExpr(sel, level)
+	levelValue := row.level.derived(level, s)
 	if !lc.CategorizeLabels && levelValue != nil {
 		attrs = withDetectedLevel(s, attrs, levelValue)
 	}
@@ -135,7 +135,8 @@ func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *synta
 	}
 	filters := newRowLayers(lowerMatchers(stream, s, lc))
 	filters.maps = rows.maps
-	defineDetectedLevel(filters, s)
+	source, level := defineDetectedLevel(filters, s)
+	lc.row.level, lc.row.levelState.source = level, source
 	lc.labelsRead = labelNames{}
 	if _, err := lowerPipelineStages(pipeline, s, lc, filters); err != nil {
 		return nil, err

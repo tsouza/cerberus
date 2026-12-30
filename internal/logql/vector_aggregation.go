@@ -208,7 +208,7 @@ func levelAwareGroupKey(label string, s schema.Logs) chplan.Expr {
 //
 // `newLevelValue` supplies that expression with the pipeline's
 // `| drop` / `| keep` projection already applied
-// ([detectedLevelIdentityExpr]). A nil value means the projection
+// ([levelState.derived]). A nil value means the projection
 // removed the label on every row, and grouping on a label the record
 // no longer carries is grouping on the empty string — the same collapse
 // reference Loki produces from its LabelsBuilder. The outer companion

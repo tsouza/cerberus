@@ -252,7 +252,7 @@ func TestLineFormatFailureKeepsTheLineAndMarksTheRow(t *testing.T) {
 	t.Parallel()
 	plan := logPlan(t, `{job="j"} | line_format "{{ if .a }}{{ .a.b }}{{ end }}"`, LowerOpts{})
 	for alias, want := range map[string]string{
-		"_logql_line_0":   "if((`_logql_labels_0_tplerr` = ''), if((if(mapContains(`LogAttributes`, 'a'), `LogAttributes`['a'], `ResourceAttributes`['a']) != ''), '', ''), `Body`)",
+		"_logql_line_0":   "if((`_logql_labels_0_tplerr` = ''), if((" + firstHeldSQL("`ResourceAttributes`['a']", "`LogAttributes`['a']") + " != ''), '', ''), `Body`)",
 		"_logql_labels_0": "mapUpdate(`ResourceAttributes`, if((`_logql_labels_0_tplerr` = ''), map(), map('__error__', 'TemplateFormatErr', '__error_details__', `_logql_labels_0_tplerr`)))",
 	} {
 		if got := strings.ReplaceAll(emittedColumn(t, plan, alias), "has(`LogAttributes`.`keys`, 'a')", "mapContains(`LogAttributes`, 'a')"); got != want {
@@ -269,12 +269,12 @@ func TestLineFormatFailureKeepsTheLineAndMarksTheRow(t *testing.T) {
 // is not empty, rather than from the stored labels alone.
 func TestTemplateReadsTheRowsDetectedLevel(t *testing.T) {
 	t.Parallel()
-	const level = "`_logql_detected_level`"
+	level := storedLevel
 	if got := emittedColumn(t, logPlan(t, `{job="j"} | line_format "[{{ .detected_level }}]"`, LowerOpts{}), "_logql_line_0"); got != "concat('[', "+level+", ']')" {
 		t.Errorf("the line is %s, want the row's level between brackets", got)
 	}
 	renamed := emittedColumn(t, logPlan(t, `{job="j"} | label_format dst=detected_level`, LowerOpts{}), "_logql_labels_0")
-	for _, want := range []string{"map('dst', " + level + ")", " OR (" + level + " != ''))"} {
+	for _, want := range []string{"map('dst', " + level + ")", " OR (`_logql_detected_level` != ''))"} {
 		if !strings.Contains(renamed, want) {
 			t.Errorf("the renamed labels %s do not contain %s", renamed, want)
 		}

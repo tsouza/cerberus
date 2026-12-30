@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -70,7 +71,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// [pipelineRow]. Every label lookup below goes through it.
 	sv := prow.s
 
-	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, sv, rows, prow.labels, level)
+	labelsExpr, unwrapValue, unwrapHasErrorMarks, err := applyUnwrapRowSemantics(e, rows, prow, level)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +127,14 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// of the identity entirely. The value is a column of the row stage
 	// ([detectedLevelColumn]); several positions below read it at once
 	// (the two arms of the error bypass, one entry per `by (...)` label).
-	newLevelValue := projectedLevelColumn(rows, level, e.Left.Left)
+	//
+	// `level` names the derived level alone: a stage that wrote
+	// `detected_level` gave the row no label `level`.
+	newLevel := prow.level.grouped(level, prow.labels, s)
+	if e.Grouping != nil && slices.Contains(e.Grouping.Groups, levelLabelAlias) || slices.Contains(lc.OuterByLabels, levelLabelAlias) {
+		newLevel = prow.level.derived(level, s)
+	}
+	newLevelValue := projectedLevelColumn(rows, newLevel)
 
 	// The grouping key is computed AGAINST identityBase — the full
 	// series identity (parser-merged labels minus the unwrap target
@@ -144,7 +152,7 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 		return nil, err
 	}
 
-	identityExpr := withDetectedLevelAndColumns(sv, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels)
+	identityExpr := withDetectedLevelAndColumns(sv, identityBase, newLevelValue(), lc.OuterByLabels, parsedLabels, prow.stagedRead)
 	if groupBy != nil {
 		// With `by (...)` / `without (...)` the inner Project replaces
 		// the per-stream identity with the group-key map so the
@@ -310,7 +318,7 @@ func lowerAbsentOverTime(e *syntax.RangeAggregationExpr, s schema.Logs, lc lower
 	if err != nil {
 		return nil, err
 	}
-	if _, _, _, err = applyUnwrapRowSemantics(e, prow.s, rows, prow.labels, level); err != nil {
+	if _, _, _, err = applyUnwrapRowSemantics(e, rows, prow, level); err != nil {
 		return nil, err
 	}
 
@@ -406,7 +414,7 @@ func lowerLogRange(lr *syntax.LogRangeExpr, s schema.Logs, lc lowerCtx) (rows *r
 	// a nil line is the stored body (see [rangeValueExpr]).
 	row = pipelineRow{labels: &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, s: s}
 	if pipeline != nil {
-		lc.row.level = level
+		lc.row.level, lc.row.levelState.source = level, source
 		// A detected_level filter reads the source where WHERE order holds,
 		// and ahead of a later line filter, so that it can run in the
 		// SELECT that reads the table ahead of that line filter. Without
@@ -514,10 +522,12 @@ func filtersDetectedLevel(lf syntax.LabelFilterer) bool {
 //
 // No-op (and mark-free) for range aggregations without an unwrap
 // clause.
-func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows *rowLayers, labelsExpr, level chplan.Expr) (labels, value chplan.Expr, hasErrorMarks bool, err error) {
+func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, rows *rowLayers, prow pipelineRow, level chplan.Expr) (labels, value chplan.Expr, hasErrorMarks bool, err error) {
+	s, labelsExpr := prow.s, prow.labels
 	if e.Left.Unwrap == nil {
 		return labelsExpr, nil, false, nil
 	}
+	row := filterRow{level: level, levelState: prow.level, read: prow.stagedRead, rows: rows}
 	if e.Left.Unwrap.Identifier == "" {
 		return nil, nil, false, fmt.Errorf("logql: `| unwrap` has empty identifier")
 	}
@@ -542,7 +552,11 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows
 	// that column. It is read before the mark is stamped, as reference
 	// Loki reads it: the extractor takes the label value first and
 	// stamps `__error__` only when converting it fails.
-	source := rows.define(unwrapSourceAlias, structuredOrStreamLookupOnMap(s, labelsExpr, e.Left.Unwrap.Identifier))
+	stored := structuredOrStreamLookupOnMap(s, labelsExpr, e.Left.Unwrap.Identifier)
+	if got, ok := row.read(e.Left.Unwrap.Identifier); ok {
+		stored = foldConditions(got.value)
+	}
+	source := rows.define(unwrapSourceAlias, stored)
 	rows.filter(&chplan.Binary{
 		Op:    chplan.OpNe,
 		Left:  source,
@@ -562,7 +576,7 @@ func applyUnwrapRowSemantics(e *syntax.RangeAggregationExpr, s schema.Logs, rows
 	}}))
 	hasErrorMarks = true
 
-	labelsExpr, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, s, labelsExpr, level)
+	labelsExpr, postMarks, err := applyUnwrapPostFilters(rows, e.Left.Unwrap.PostFilters, s, labelsExpr, row)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -621,10 +635,10 @@ func errorBypassIdentityExpr(s schema.Logs, fullLabels, identity, levelValue chp
 // postFilter stage runs against the extractor's LabelsBuilder, so its
 // error stamps surface on the sample's labels exactly like pipeline-
 // stage filters). hasMarks reports whether any mark was folded in.
-func applyUnwrapPostFilters(rows *rowLayers, filters []syntax.LabelFilterer, s schema.Logs, labelsExpr, level chplan.Expr) (chplan.Expr, bool, error) {
+func applyUnwrapPostFilters(rows *rowLayers, filters []syntax.LabelFilterer, s schema.Logs, labelsExpr chplan.Expr, row filterRow) (chplan.Expr, bool, error) {
 	var marks []labelFilterMark
 	for _, lf := range filters {
-		extra, lfMarks, err := labelFiltererLower(lf, s, labelsExpr, filterRow{level: level, rows: rows})
+		extra, lfMarks, err := labelFiltererLower(lf, s, labelsExpr, row)
 		if err != nil {
 			return nil, false, err
 		}
@@ -934,7 +948,7 @@ func hasParserMergedLabels(labelsExpr chplan.Expr, s schema.Logs) bool {
 // the vector-aggregation alias surface so the two grouping layers
 // behave consistently. `newLevelValue` yields that normalisation with
 // the pipeline's `| drop` / `| keep` projection already applied
-// ([detectedLevelIdentityExpr]); a nil value means the pipeline removed
+// ([levelState.derived]); a nil value means the pipeline removed
 // the label, so `without` has nothing to inject and a `by` clause
 // naming the level family groups on the empty string — the same
 // collapse reference Loki produces once the projection has deleted the
