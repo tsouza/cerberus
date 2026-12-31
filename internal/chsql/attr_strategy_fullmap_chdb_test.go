@@ -370,3 +370,39 @@ func TestJSONFullMapReconstruction_MapValues(t *testing.T) {
 		}
 	}
 }
+
+// TestJSONFullMapReconstruction_MapWithoutKeys pins a [chplan.MapWithoutKeys] over
+// a bare attribute column: it answers on the JSON column what it answers on the
+// Map one.
+func TestJSONFullMapReconstruction_MapWithoutKeys(t *testing.T) {
+	db := chsqltest.OpenIsolatedChDB(t)
+	if _, err := db.Exec(fullMapSeedDDL); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	for name, node := range map[string]struct {
+		expr chplan.Expr
+		// row1 is the value for the row of service.name="foo",
+		// http.status_code="200".
+		row1 string
+	}{
+		"one key": {
+			&chplan.MapWithoutKeys{Map: resourceAttrsCol(), Keys: []string{"service.name"}},
+			`{'http.status_code':'200'}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mapSQL, mapArgs := renderFullMapProject(t, "fullmap_map", nil, canonicalMapString(node.expr))
+			jsonSQL, jsonArgs := renderFullMapProject(t, "fullmap_json", fullMapStrategies, canonicalMapString(node.expr))
+			mapGot := queryToStringRows(t, db, mapSQL, mapArgs)
+			jsonGot := queryToStringRows(t, db, jsonSQL, jsonArgs)
+			if jsonGot[0] != node.row1 {
+				t.Errorf("row 1 = %s, want %s", jsonGot[0], node.row1)
+			}
+			for i := range 4 {
+				if mapGot[i] != jsonGot[i] {
+					t.Errorf("row %d: Map = %s, JSON = %s, want equal", i+1, mapGot[i], jsonGot[i])
+				}
+			}
+		})
+	}
+}

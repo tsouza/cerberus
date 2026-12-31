@@ -380,6 +380,31 @@ func TestPreflightRequirementsFromConfig_ThreadsSchemaAndDatabase(t *testing.T) 
 	}
 }
 
+// TestPreflightRequirementsFromConfig_NamesTheServer pins that the
+// requirements carry the address a refusal names: every configured address
+// when there are several, else the single one.
+func TestPreflightRequirementsFromConfig_NamesTheServer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		addrs []string
+		want  string
+	}{
+		{"one address", nil, "ch:9000"},
+		{"several addresses", []string{"ch-a:9000", "ch-b:9000"}, "ch-a:9000,ch-b:9000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Config{}
+			cfg.ClickHouse.Addr = "ch:9000"
+			cfg.ClickHouse.Addrs = tc.addrs
+			if got := preflightRequirementsFromConfig(cfg).Addr; got != tc.want {
+				t.Errorf("Addr = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestPreflightRequirementsFromConfig_NestedColumnTTL pins that the boot
 // version gate for the traces Events/Links column TTL is armed only when the
 // schema auto-create would actually install it.

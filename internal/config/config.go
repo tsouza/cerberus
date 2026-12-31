@@ -272,8 +272,8 @@ type Config struct {
 	// RequirementsCheck, when true (the default), runs the boot-time
 	// requirements check after the schema-create step: it inspects the
 	// connected ClickHouse server version against the config-derived
-	// minimum (CH 24.8 base, raised to max(base, native-rate floor) when
-	// CERBERUS_EXPERIMENTAL_TS_GRID_RANGE is enabled) AND validates the
+	// minimum (chopt.MinSupportedVersion, or a higher floor an enabled
+	// feature sets) AND validates the
 	// deployed schema shape (the configured tables' essential columns and
 	// the attribute-map column types) via system.columns. A FATAL finding —
 	// a too-old/unreadable server or a table that EXISTS but is wrong-shape —

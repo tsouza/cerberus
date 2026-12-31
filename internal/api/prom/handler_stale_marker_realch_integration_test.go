@@ -81,7 +81,13 @@ func TestStaleMarkerFlags_RealCH(t *testing.T) {
 			}
 			insertStaleMarkerRow(t, client, m.GaugeTable, "stale_requests", markerAt, 0, true, otelNoRecordedValue)
 			afterMarker := markerAt.Add(time.Minute)
-			req := preflight.Requirements{Database: "otel", Metrics: m, Signals: preflight.Signals{Metrics: true}}
+			version, err := client.ProbeVersion(ctx)
+			if err != nil {
+				t.Fatalf("read the server's version: %v", err)
+			}
+			// MinVersion: the native time-series floor is below the minimum
+			// supported version.
+			req := preflight.Requirements{MinVersion: version, Database: "otel", Metrics: m, Signals: preflight.Signals{Metrics: true}}
 
 			t.Run("every table carries flags", func(t *testing.T) {
 				res := preflight.Run(ctx, client, req)

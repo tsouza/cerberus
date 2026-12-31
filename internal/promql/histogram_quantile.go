@@ -237,14 +237,16 @@ func lowerHistogramKernelScalars(c *parser.Call, s schema.Metrics, ctx lowerCtx)
 //     domain, reducing each rung with the aggregation's fold — see
 //     classicBucketMergeRunsExpr and classicBucketLadderFold.
 //
-// The native (exp-histogram) path requires a bare VectorSelector; the
-// `rate(...)`-wrapped idiom is not modelled on the native side.
+// The native (exp-histogram) path answers the bare selector here, and the
+// range-wrapped and aggregated shapes through lowerHistogramKernelAggShape.
 //
 // Routing decision: the metric-name suffix configured on
 // schema.Metrics.ExpHistogramSuffix (default `"_exp_hist"`) selects
 // the native path; everything else falls through to the classic
 // path. PromQL itself has no naming convention for exp histograms;
-// this is a cerberus-side heuristic, configurable per deployment.
+// this is a cerberus-side heuristic, configurable per deployment. A
+// histogram_fraction over a bare selector does not use it
+// (lowerHistogramKernelBare).
 //
 // Lowering produces either a chplan.HistogramQuantile (classic) or
 // chplan.HistogramQuantileNative (exp). The chsql emitter renders the
@@ -324,7 +326,7 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 	// exp-histogram half deliberately stays out: reference Prometheus DROPS
 	// native-histogram samples under every aggregation but sum / avg, so
 	// the empty fallback below is its answer there, not a gap.
-	if matched && !s.IsExpHistogramMetric(shape.selector.Name) {
+	if matched && !shape.native {
 		return lowerHistogramQuantileClassicFloat(arg, phi, s, ctx)
 	}
 
@@ -396,7 +398,7 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 // fraction to lowerNativeHistogramValueFn; a classic one folds its `le`
 // rungs into the shared classic kernel.
 func lowerHistogramKernelAggShape(c *parser.Call, arg parser.Expr, shape histogramAggShape, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if s.IsExpHistogramMetric(shape.selector.Name) {
+	if shape.native {
 		if phi.fraction != nil {
 			return lowerNativeHistogramValueFn(c, s, ctx)
 		}
@@ -442,17 +444,21 @@ func lowerHistogramKernelAggShape(c *parser.Call, arg parser.Expr, shape histogr
 // lowerHistogramKernelBare is lowerHistogramQuantile's bare-selector path
 // over vs, with phi the kernel's lowered scalars: the exponential-histogram
 // quantile (or, for a fraction, lowerNativeHistogramValueFn) over a native
-// histogram, the classic kernel over the selector's bucket arrays otherwise,
-// and a fraction over a selector of no one name reads both.
+// histogram, the classic kernel over the selector's bucket arrays otherwise.
+//
+// A fraction reads the kinds [histogramFractionKinds] names.
 func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if phi.fraction != nil && hasUnpinnedMetricNameMatcher(vs.LabelMatchers) &&
-		expHistogramLoweringAvailable(s, ctx) && !ctx.unreadTable(s.ExpHistogramTable) {
-		return lowerHistogramFractionUnpinned(c, vs, phi, s, ctx)
-	}
-	if s.IsExpHistogramMetric(vs.Name) {
-		if phi.fraction != nil {
+	if phi.fraction != nil {
+		classic, native := histogramFractionKinds(vs, s, ctx)
+		switch {
+		case classic && native:
+			return lowerHistogramFractionBothKinds(c, vs, phi, s, ctx)
+		case native:
 			return lowerNativeHistogramValueFn(c, s, ctx)
 		}
+		return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+	}
+	if namesExpHistogram(vs, s) {
 		// Range mode (ctx.step > 0): build a per-step plan that fans the
 		// exponential-histogram quantile interpolation across the
 		// request's step grid. Each anchor independently runs the LWR
@@ -478,38 +484,47 @@ func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phi
 	return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
 }
 
-// lowerHistogramFractionUnpinned is histogram_fraction over a selector whose
-// `__name__` matchers pin no one name: the fraction of every classic
-// histogram and of every native one it selects, which the two tables hold
-// apart. Both drop their name, so a classic and a native histogram of one
-// label set are two series Prometheus refuses to answer in one vector.
+// histogramFractionKinds reports which histograms a histogram_fraction over
+// the bare selector vs reads: classic ones, native ones or both.
 //
-// A subquery's inner selection answers a row per stored sample here, not per
-// step, and the subquery picks each step's; there the union carries no such
-// check.
-//
-// A selector whose names are all known reads one kind alone where none of
-// them can name the other ([histogramKindsNamed]).
-func lowerHistogramFractionUnpinned(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	namesClassic, namesNative := histogramKindsNamed(vs.LabelMatchers)
-	if !namesNative {
-		return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+// One pinned name is a native histogram's unless it is a classic histogram's
+// `_bucket` series: no classic row answers any other name
+// ([histogramQuantileMatcherPredicate]), and a native histogram carries its
+// name whether or not it ends in the exponential-histogram suffix. A selector
+// of no one name reads both, less the kind its known names rule out
+// ([histogramKindsNamed]) and one whose table is not read. Where the native
+// histograms cannot be read, the suffix alone decides.
+func histogramFractionKinds(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (classic, native bool) {
+	if !expHistogramLoweringAvailable(s, ctx) || ctx.unreadTable(s.ExpHistogramTable) {
+		native = namesExpHistogram(vs, s)
+		return !native, native
 	}
+	if !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		classic = strings.HasSuffix(metricNameFromMatchers(vs.LabelMatchers), bucketSuffix)
+		return classic, !classic
+	}
+	classic, native = histogramKindsNamed(vs.LabelMatchers)
+	if native && ctx.unreadTable(s.HistogramTable) {
+		classic = false
+	}
+	return classic, native
+}
+
+// lowerHistogramFractionBothKinds is histogram_fraction over a selector of
+// classic and native histograms: the fraction of every one of either kind it
+// selects, which the two tables hold apart. Both drop their name, so a classic
+// and a native histogram of one label set are two series Prometheus refuses to
+// answer in one vector.
+func lowerHistogramFractionBothKinds(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	native, err := lowerNativeHistogramValueFn(c, s, ctx)
 	if err != nil {
 		return nil, err
-	}
-	if !namesClassic || ctx.unreadTable(s.HistogramTable) {
-		return native, nil
 	}
 	classic, err := lowerHistogramKernelBareClassic(vs, phi, s, ctx)
 	if err != nil {
 		return nil, err
 	}
 	union := &chplan.UnionAll{Inputs: []chplan.Node{classic, native}}
-	if ctx.inRangeVector {
-		return union, nil
-	}
 	attributes, timestamp := &chplan.ColumnRef{Name: s.AttributesColumn}, &chplan.ColumnRef{Name: s.TimestampColumn}
 	guarded := &chplan.Aggregate{
 		Roles:          metricRoles(s),
@@ -1027,6 +1042,10 @@ func openMetricsFloatExpr(newPhi func() (chplan.Expr, error)) (chplan.Expr, erro
 // aggregation is present; nil means "no aggregation wrap, just rate(...)".
 type histogramAggShape struct {
 	selector *parser.VectorSelector
+	// native is whether selector names an exponential histogram
+	// ([namesExpHistogram]). Only a shape of matchHistogramAggIdiom, which
+	// takes either kind, carries it.
+	native bool
 	// windowRange is the window the shape reduces over, and every shape
 	// matchHistogramAggIdiom yields carries a STRICTLY POSITIVE one: the
 	// `[range]` of the wrapping range-vector function, which the
@@ -1395,7 +1414,7 @@ func expHistogramAggOpIsMergeable(op parser.ItemType) bool {
 // are ordinary float series that every aggregation reduces, while native
 // histogram samples are dropped by everything except `sum` / `avg`.
 func histogramAggShapeLowerable(shape histogramAggShape, s schema.Metrics) bool {
-	if s.IsExpHistogramMetric(shape.selector.Name) {
+	if shape.native {
 		return shape.agg == nil || expHistogramAggOpIsMergeable(shape.agg.Op)
 	}
 	if shape.agg != nil && !shape.agg.Without && !slices.Contains(shape.agg.Grouping, bucketBoundLabel) {
@@ -1405,6 +1424,14 @@ func histogramAggShapeLowerable(shape histogramAggShape, s schema.Metrics) bool 
 		return false
 	}
 	return shape.classicFold != nil
+}
+
+// namesExpHistogram reports whether vs pins its metric to a name that carries
+// the exponential-histogram suffix, written before the braces or as a
+// `__name__` matcher. The parser leaves vs.Name empty for the second spelling,
+// so the name is read from the matchers, which hold both.
+func namesExpHistogram(vs *parser.VectorSelector, s schema.Metrics) bool {
+	return s.IsExpHistogramMetric(metricNameFromMatchers(vs.LabelMatchers))
 }
 
 func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics, lookback time.Duration) (histogramAggShape, bool) {
@@ -1441,14 +1468,16 @@ func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics, lookback time.Durat
 	// `sum(up)` through the array-domain histogram machinery instead of
 	// the fallback, which answers from whatever `le` labels the float
 	// samples carry (none, for `sum(up)`, which it folds to empty).
-	// An UNPINNED name (regex / negated matcher, vs.Name == "") is left
-	// to the same downstream wire-name handling the rate/increase/
-	// sum_over_time arm already relies on without a name check here.
+	// An UNPINNED name (regex / negated matcher) is left to the same
+	// downstream wire-name handling the rate/increase/sum_over_time arm
+	// already relies on without a name check here.
 	if agg != nil {
 		if vs, ok := e.(*parser.VectorSelector); ok {
-			if vs.Name == "" || strings.HasSuffix(vs.Name, bucketSuffix) || s.IsExpHistogramMetric(vs.Name) {
+			name, native := metricNameFromMatchers(vs.LabelMatchers), namesExpHistogram(vs, s)
+			if name == "" || strings.HasSuffix(name, bucketSuffix) || native {
 				return histogramAggShape{
 					selector:    vs,
+					native:      native,
 					windowRange: lookback,
 					windowFn:    "",
 					agg:         agg,
@@ -1500,11 +1529,13 @@ func matchHistogramAggIdiom(e parser.Expr, s schema.Metrics, lookback time.Durat
 	if !ok {
 		return histogramAggShape{}, false
 	}
-	if classicOnly && s.IsExpHistogramMetric(metricNameFromMatchers(vs.LabelMatchers)) {
+	native := namesExpHistogram(vs, s)
+	if classicOnly && native {
 		return histogramAggShape{}, false
 	}
 	return histogramAggShape{
 		selector:    vs,
+		native:      native,
 		windowRange: ms.Range,
 		matrix:      ms,
 		windowFn:    call.Func.Name,

@@ -39,6 +39,7 @@ func TestBootstrapPoolNamesAreDistinct(t *testing.T) {
 	for name, pool := range map[string]string{
 		"version probe":             versionProbePool,
 		"schema apply":              schemaApplyPool,
+		"version probe (apply)":     schemaApplyProbePool,
 		"replica probe (apply)":     replicaProbeApplyPool,
 		"replica probe (preflight)": replicaProbePreflightPool,
 		"serving (chclient)":        chclient.DefaultPoolName,

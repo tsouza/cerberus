@@ -25,8 +25,8 @@ import (
 //     clusterAllReplicas(<cluster>, ...) when the section names a cluster.
 //
 // Record selection. Every column below is read from the server's own schema
-// (system.columns on 24.8.14.39 and 26.8.10.6, the pinned floor and the
-// union-capable build test/querylog exercises), not assumed:
+// (system.columns on 24.8.14.39 and 26.8.10.6, the builds
+// test/querylog exercises), not assumed:
 //
 //   - type = 'QueryFinish': the one event carrying a finished query's totals.
 //   - is_initial_query = 1: a Distributed read logs one row per remote child

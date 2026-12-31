@@ -2,8 +2,9 @@ package chopt
 
 // MinSupportedMajor and MinSupportedMinor name the minimum supported
 // ClickHouse release line: the oldest LTS line upstream ClickHouse still
-// supports. A server below it is unsupported: cerberus still starts against
-// it, and reports it as unsupported.
+// supports. A server below it is unsupported: the boot requirements check
+// refuses to start against it, and a running cerberus reports it. versions.yaml
+// min_clickhouse mirrors it (.github/scripts/clickhouse-version-sync.mjs).
 const (
 	MinSupportedMajor = 26
 	MinSupportedMinor = 3

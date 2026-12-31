@@ -42,7 +42,7 @@ var gateSettings = []GateSetting{
 	{
 		Name:    SettingUseQueryConditionCache,
 		Since:   Version{Major: 25, Minor: 3},
-		Defects: []string{"ClickHouse#105686", "ClickHouse#107145", "ClickHouse#119168", "the 26.1-26.6 join runtime-filter verdict"},
+		Defects: []string{"ClickHouse#105686", "ClickHouse#107145", "ClickHouse#119168", "the 26.1-26.6 join runtime-filter verdict", "the 26.5-26.11 merge() set-subquery verdict"},
 	},
 	{
 		Name:    SettingOptimizeUseProjectionFiltering,
@@ -100,6 +100,23 @@ const (
 	// fix.
 	ShapeDefectJoinRuntimeFilterConditionCache = "join_runtime_filter_condition_cache"
 
+	// ShapeDefectSetSubqueryConditionCache is the 26.5 through 26.11 lines
+	// writing a wrong verdict for the subquery of an IN: when the server
+	// builds the set before it plans the outer read — for that read's index
+	// analysis or its PREWHERE — and the subquery reads through merge(), the
+	// subquery's WHERE reaches the merged tables too late for the condition
+	// cache to know of it. Granules a skip index or the primary key drops for
+	// the WHERE are then recorded as holding no row of the subquery's
+	// PREWHERE, and every later read with that PREWHERE, from any user, skips
+	// them: after `up unless up{job="node"}`, a plain `up` lost the series of
+	// other jobs. The shape is an IN or NOT IN, GLOBAL or not, whose subquery
+	// reads through merge(): PromQL `unless`. A subquery over a plain table
+	// comes back clean. use_index_for_in_with_subqueries=0 is no gate: a set
+	// the PREWHERE needs is still built early. 26.12.1.2964, the first 26.12
+	// release, no longer reproduces it, and no 26.5 through 26.11 release
+	// received the fix.
+	ShapeDefectSetSubqueryConditionCache = "set_subquery_condition_cache"
+
 	// ShapeDefectNegatedConjunctionProjection is ClickHouse#120286: the
 	// projection index's filter analysis weakened a conjunct it cannot compute
 	// from the projection to true even under a negation, so `NOT (a AND b)`
@@ -140,6 +157,14 @@ var shapeDefects = []ShapeDefect{
 		Builds: []BuildRange{{
 			From: Version{Major: 26, Minor: 1}, Until: Version{Major: 26, Minor: 7},
 			Defect: "join runtime-filter verdicts cached under the predicate of a merge() read",
+		}},
+	},
+	{
+		ID:      ShapeDefectSetSubqueryConditionCache,
+		Setting: SettingUseQueryConditionCache,
+		Builds: []BuildRange{{
+			From: Version{Major: 26, Minor: 5}, Until: Version{Major: 26, Minor: 12},
+			Defect: "index verdicts of an IN subquery over merge() cached under its PREWHERE",
 		}},
 	},
 	{

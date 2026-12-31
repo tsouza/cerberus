@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,13 +68,18 @@ func TestRunRequirementsCheck_DisabledRendersConfiguredPrecision(t *testing.T) {
 }
 
 // columnsQuerier answers the boot probe from a fixed system.columns map,
-// keyed by the table the introspection SQL binds as its second argument.
+// keyed by the table the introspection SQL binds as its second argument, on a
+// server that reports version, or the minimum supported one when it is empty.
 type columnsQuerier struct {
+	version string
 	columns map[string][]chclient.NameTypePair
 }
 
-func (columnsQuerier) QueryStrings(context.Context, string, ...any) ([]string, error) {
-	return []string{"25.8.2.1"}, nil
+func (q columnsQuerier) QueryStrings(context.Context, string, ...any) ([]string, error) {
+	if q.version != "" {
+		return []string{q.version}, nil
+	}
+	return []string{chopt.MinSupportedVersion().String() + ".2.1"}, nil
 }
 
 func (q columnsQuerier) QueryNameTypePairs(_ context.Context, _ string, args ...any) ([]chclient.NameTypePair, error) {
@@ -152,6 +158,54 @@ func TestReprobeSchema_StoresEveryResolvedStrategy(t *testing.T) {
 	if p := got.Metrics.MetricsTimestamp; p != schema.MetricsTimestampSeconds {
 		t.Errorf("metrics timestamp precision at ready = %v, want seconds", p)
 	}
+}
+
+// TestReprobeSchema_UnsupportedServerStaysUnready pins a boot that started
+// ahead of ClickHouse and then finds a server below the minimum supported
+// version: the process keeps running, never reports ready, and /readyz names
+// the version found, the address and the minimum.
+func TestReprobeSchema_UnsupportedServerStaysUnready(t *testing.T) {
+	t.Parallel()
+	const version, addr = "25.8.2.1", "ch-old:9000"
+	req := preflight.Requirements{
+		Addr: addr, Database: "otel",
+		Metrics: schema.DefaultOTelMetrics(), Logs: schema.DefaultOTelLogs(), Traces: schema.DefaultOTelTraces(),
+	}
+	// Bounded, so a re-probe that gives no reason fails the test.
+	const verdictTimeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), verdictTimeout)
+	defer cancel()
+	signal := &cancelOnReason{schemaPresentSignal: newSchemaPresentSignal("clickhouse not reachable"), cancel: cancel}
+	const reprobeInterval = time.Millisecond
+	reprobeSchema(ctx, quietLogger(), columnsQuerier{version: version, columns: lateSchemaColumns()}, req, signal,
+		chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{}), reprobeInterval)
+
+	present, reason := signal.Func()()
+	if present {
+		t.Fatal("the re-probe reported ready on a server below the minimum supported version")
+	}
+	for _, want := range []string{version, addr, chopt.MinSupportedVersion().String()} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("/readyz reason %q does not name %q", reason, want)
+		}
+	}
+}
+
+// cancelOnReason is a schemaPresentSignal that ends the re-probe loop once it
+// has reported either verdict.
+type cancelOnReason struct {
+	*schemaPresentSignal
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnReason) setReason(reason string) {
+	c.schemaPresentSignal.setReason(reason)
+	c.cancel()
+}
+
+func (c *cancelOnReason) markPresent() {
+	c.schemaPresentSignal.markPresent()
+	c.cancel()
 }
 
 // cellAtReady is a schemaPresentSignal that records what cell holds at the

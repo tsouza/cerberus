@@ -308,7 +308,7 @@ type Config struct {
 	// MaterializedResourceAttributeColumns (below) also carry at least one
 	// entry — see those fields' own doc for why a plain bool gate is
 	// enough here, with no ClickHouse version floor to probe (ADD COLUMN /
-	// MATERIALIZE COLUMN predate this repo's CH 24.8 floor) and no
+	// MATERIALIZE COLUMN predate the minimum supported version) and no
 	// separate "backfill verified" declaration needed (see
 	// schema.Traces.MaterializedSpanAttributeColumns' doc for the
 	// real-ClickHouse evidence establishing that reading pre-backfill is
@@ -2827,7 +2827,7 @@ func renderTracesCreateTsView(cfg Config) string {
 // Float32 arithmetic decode-compat risk in ALP's 26.8 release. Resolved in
 // #2822: that premise did not hold up — no floor bump was needed (chopt
 // already ships per-feature floors — e.g. full_text_index at 26.2 — well
-// above the 24.8 global min_clickhouse), and the cited Float32
+// above the global min_clickhouse), and the cited Float32
 // decode-compat risk never applied in the first place, since every
 // targeted column (Value, Sum) is Float64, not Float32. On the actual
 // question — does ALP beat ZSTD(1) on this data — #2822 measured it
@@ -2866,8 +2866,8 @@ func renderTracesCreateTsView(cfg Config) string {
 //
 // All codecs used above — Delta, GCD, Gorilla, FPC (the last two named here
 // only because the reasoning above needs to identify exactly what was
-// rejected) — are supported at ClickHouse >= 22.9, well under this repo's
-// 24.8 version floor (docs/toolchain.md), so — like ADD PROJECTION / ADD
+// rejected) — are supported at ClickHouse >= 22.9, well under the
+// minimum supported version (docs/toolchain.md), so — like ADD PROJECTION / ADD
 // INDEX above, and unlike ADD STATISTICS's chopt-gated column_statistics
 // feature below — this registry renders UNCONDITIONALLY: no Config flag, no
 // chopt feature gate.

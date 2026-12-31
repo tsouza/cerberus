@@ -7,7 +7,7 @@
 // replace match the root go.mod's (test/regression's TestForkVersionSkew).
 module github.com/tsouza/cerberus/test/xcerb
 
-go 1.26.7
+go 1.26.12
 
 replace github.com/prometheus/prometheus => github.com/tsouza/prometheus v0.316.0-cerberus-parser.2
 

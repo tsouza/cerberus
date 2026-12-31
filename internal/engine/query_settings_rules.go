@@ -17,7 +17,7 @@ import (
 // aggregator consume rows in sort order and emit each group as soon as its
 // key block is exhausted, instead of building a full hash table. It is
 // RESULT-EQUIVALENT: it changes only the execution strategy, never the rows.
-// It has existed since well before cerberus's CH 24.8 floor, so stamping it
+// It has existed since well before cerberus's minimum supported version, so stamping it
 // is version-safe.
 //
 // perf-sentinel: neutral — an execution-strategy choice. Consuming rows in sort
@@ -136,6 +136,19 @@ const settingMinTableRowsToUseProjectionIndex = chopt.SettingMinTableRowsToUsePr
 // build more state per row read.
 const settingOptimizeUseProjectionFiltering = chclient.SettingOptimizeUseProjectionFiltering
 
+// settingUseIndexForInWithSubqueries is the ClickHouse setting that lets a read
+// prune by the set of an IN subquery, which builds that set while the
+// statement is planned. On the builds of
+// chopt.ShapeDefectSetSubqueryConditionCache a set built then reads merge()
+// without the primary key or a skip index for the subquery's WHERE, so
+// applyShapeDefects stamps it 0 where no set of the plan can prune. It keeps
+// the condition cache out of reach of that defect on some plans only: a set a
+// PREWHERE needs is built while planning whatever the setting says.
+//
+// perf-sentinel: neutral — it moves the build of a set from planning to
+// execution. The set holds the same rows either way.
+const settingUseIndexForInWithSubqueries = "use_index_for_in_with_subqueries"
+
 // traceIDBitmapFilterMinTableRows is the value cerberus stamps for
 // settingMinTableRowsToUseProjectionIndex. ClickHouse's own default (1,000,000)
 // is cleared trivially by any real production otel_traces/otel_logs table, but
@@ -161,7 +174,7 @@ const traceIDBitmapFilterMinTableRows = 0
 // Every rule is RESULT-EQUIVALENT — it changes how ClickHouse executes the
 // statement, never which rows it returns — and each is stamped only where its
 // feature's version floor (or capability probe) has resolved in, so the set is
-// safe on every server from cerberus's 24.8 floor upward.
+// safe on every server from cerberus's minimum supported version upward.
 type SettingsRules struct {
 	// OptimizeAggregationInOrder, when true, stamps
 	// optimize_aggregation_in_order=1 on queries whose post-optimize plan
@@ -215,7 +228,7 @@ type SettingsRules struct {
 	// to its two-level hash table at once instead of handing the array stages
 	// above it one block holding every group's whole groupArray state. Driven
 	// by the exp_histogram_two_level registry feature, which carries NO
-	// version floor: the setting predates cerberus's 24.8 floor by years, so
+	// version floor: the setting predates cerberus's minimum supported version by years, so
 	// unlike JoinSpill this flag is an operator off-switch rather than a
 	// compatibility gate, and it is true on every server under `auto`.
 	// Applied via applyExpHistogramTwoLevelBound rather than inside apply
@@ -393,8 +406,8 @@ type SettingsRules struct {
 	NativeHistogramAnalyzerFaster bool
 
 	// ConversionConditionCacheDefect, JoinRuntimeFilterConditionCacheDefect,
-	// NegatedConjunctionProjectionDefect and TraceIDProjectionReadDefect
-	// carry the resolved set's shape defects
+	// SetSubqueryConditionCacheDefect, NegatedConjunctionProjectionDefect and
+	// TraceIDProjectionReadDefect carry the resolved set's shape defects
 	// (chopt.EnabledSet.HasShapeDefect): a reachable node runs a build on
 	// which the named defect returns wrong rows for one recognisable query
 	// shape. applyShapeDefects switches the defective mechanism off on THAT
@@ -413,6 +426,14 @@ type SettingsRules struct {
 	//     JOIN over a merge() read, so the join neither reads nor writes a
 	//     cached verdict; a later read of the same predicate, join or not,
 	//     then finds no verdict a runtime filter wrote.
+	//   - SetSubqueryConditionCacheDefect
+	//     (chopt.ShapeDefectSetSubqueryConditionCache, the 26.5 through 26.11
+	//     lines): use_query_condition_cache=0 on a plan with an IN whose
+	//     subquery reads through merge(), so the subquery's read writes no
+	//     verdict a later read of the same metric would find. Where the plan's
+	//     only sets are those of `unless`, whose NOT IN prunes nothing, also
+	//     use_index_for_in_with_subqueries=0, which gives the subquery's read
+	//     back the indexes the same defect takes from it.
 	//   - NegatedConjunctionProjectionDefect (chopt.ShapeDefectNegatedConjunctionProjection,
 	//     ClickHouse#120286): optimize_use_projection_filtering=0 on a
 	//     TraceId-keyed plan whose Filter negates a conjunction reading another
@@ -426,6 +447,7 @@ type SettingsRules struct {
 	// min_table_rows_to_use_projection_index's default.
 	ConversionConditionCacheDefect        bool
 	JoinRuntimeFilterConditionCacheDefect bool
+	SetSubqueryConditionCacheDefect       bool
 	NegatedConjunctionProjectionDefect    bool
 	TraceIDProjectionReadDefect           bool
 
@@ -495,6 +517,9 @@ func (r SettingsRules) enabledOpts() []string {
 	}
 	if r.JoinRuntimeFilterConditionCacheDefect {
 		opts = append(opts, "shape_defect.join_runtime_filter_condition_cache")
+	}
+	if r.SetSubqueryConditionCacheDefect {
+		opts = append(opts, "shape_defect.set_subquery_condition_cache")
 	}
 	if r.NegatedConjunctionProjectionDefect {
 		opts = append(opts, "shape_defect.negated_conjunction_projection")
@@ -759,10 +784,10 @@ func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, e
 // histogram_native_sum.go).
 //
 // It exists because ClickHouse's newer query analyzer (the GA default since
-// well before cerberus's 24.8 floor) has a cost on that specific shape —
+// well before cerberus's minimum supported version) has a cost on that specific shape —
 // deeply nested lambda/arrayMap/arrayFold expressions — that is wildly
 // superlinear relative to the OLDER analyzer, and almost entirely
-// PRE-EXECUTION: `send_logs_level=trace` against a floor-pinned CH 24.8 shows
+// PRE-EXECUTION: `send_logs_level=trace` against CH 24.8 shows
 // the gap sits between `executeQuery` and the first `Planner` trace line, not
 // in row processing. Measured on CH 24.8.14 with
 // `histogram_quantile(0.9, sum(rate(demo_shifting_latency_exp_hist[1m])))`
@@ -857,7 +882,7 @@ func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, e
 //     one of the four fields exclusive to the exponential encoding, and
 //     FindHistogramField resolves it structurally (Role + HistogramField),
 //     not by column name, so a deployment's own schema.Metrics naming
-//     cannot defeat the match. Measured on the same floor-pinned CH 24.8
+//     cannot defeat the match. Measured on the same CH 24.8
 //     compat stack (2-vCPU-capped, matching the
 //     compatibility/prometheus-floor CI runner), five repeated runs of the
 //     range-mode histogram_stddev(<exp-hist>) fan-out batch: ~0.33s average
@@ -951,7 +976,7 @@ const expHistogramTwoLevelThresholdBytes = 1
 //   - expHistogramTwoLevelEnabled — the boot-resolved
 //     chopt.FeatureExpHistogramTwoLevel verdict (SettingsRules.ExpHistogramTwoLevel).
 //     The feature carries no version floor (the setting predates cerberus's
-//     24.8 floor by years), so this is an operator off-switch rather than a
+//     minimum supported version by years), so this is an operator off-switch rather than a
 //     compatibility gate; it exists because the stamp is a real execution-shape
 //     change, not because an older server would reject the setting.
 //   - f.expHistogramWindowGrouping — the plan shape, BOTH an
@@ -1477,9 +1502,11 @@ func (r SettingsRules) sortingKeyPrefixFor(table string, strategies chsql.Schema
 // is not knowable from the plan and is not attempted here. ClickHouse answers
 // it itself, vetoing any statement carrying a function its cache classifies as
 // non-deterministic (arrayJoin, which every non-native range lowering emits to
-// fan samples across the step grid, is one), and
+// fan samples across the step grid, is one) or reading a system table (the
+// `system.one` of an ungrouped TraceQL metrics query), and
 // chclient.WithResultCacheSetting co-stamps
-// query_cache_nondeterministic_function_handling=ignore so that veto costs a
+// query_cache_nondeterministic_function_handling=ignore and
+// query_cache_system_table_handling=ignore so that veto costs a
 // cache miss rather than the query. Reading ClickHouse's own handling as
 // redundant defense-in-depth behind this gate — rather than as the second,
 // load-bearing half of the decision — is what made cerberus issue #2895:

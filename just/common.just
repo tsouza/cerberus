@@ -8,8 +8,9 @@
 # retryable: testcontainers reuses an image already in the daemon.
 #
 # CH_TEST_IMAGE_PRIOR is the older server the replicated-DDL test pins to prove
-# the DDL still applies on the oldest line the boot check starts against
-# (versions.yaml boot_floor_clickhouse), below the minimum supported version. TestIntegrationImagePinsMatchTheJustfile holds both against the literals in
+# the DDL still applies on the oldest line cerberus emits SQL for
+# (versions.yaml probe_fallback_clickhouse), below the minimum supported version.
+# TestIntegrationImagePinsMatchTheJustfile holds both against the literals in
 # the test sources.
 CH_TEST_IMAGE := "clickhouse/clickhouse-server:25.9-alpine"
 CH_SCHEMA_TEXT_INDEX_IMAGE := "clickhouse/clickhouse-server:26.8-alpine"
@@ -37,7 +38,7 @@ CH_MIN_SUPPORTED_IMAGE := "clickhouse/clickhouse-server:26.3.17.56-alpine"
 # and back, and prove the one rollback the text-index
 # format contract refuses on CH_TEXT_INDEX_V0_READER_IMAGE, the newest line
 # that reads only v0_initial text indexes. CH_PRE_KEYED_IMAGES are the older
-# lines (24.8, the boot floor, and 25.3 LTS) the collector's
+# lines (24.8 and 25.3 LTS) the collector's
 # asynchronous-metrics queries also run on, and 25.3 is the older line the
 # chart's format pin is proved to stop. Exact builds, because each stands for
 # a measured fact about that build rather than a floating minor line.
@@ -156,7 +157,7 @@ CH_PERF_SMOKE_MERGE_FILTERS_IMAGE := "clickhouse/clickhouse-server:24.8.14.39-al
 
 # CH_SERVER_SAFETY_IMAGES are the exact builds test/chserver's real-server
 # probes pin, beyond CH_HISTOGRAM_REPORT_IMAGE (26.6.1.1193, which they share):
-# 24.8, the boot floor, whose spilled GROUP BY over the canonical series key
+# 24.8, whose spilled GROUP BY over the canonical series key
 # the spill probe runs; the condition cache's floor (25.3) and the
 # last-affected / first-fixed releases of every backported line; the
 # projection-filtering boundaries (the 25.11 projection-index read's first
@@ -166,11 +167,13 @@ CH_PERF_SMOKE_MERGE_FILTERS_IMAGE := "clickhouse/clickhouse-server:24.8.14.39-al
 # and the first 26.9 release, the first build carrying the external DISTINCT
 # the distinct-spill probe pins (26.8.10.6 is the build below it); and the
 # latest release of each line the join runtime-filter condition-cache defect
-# reaches (26.1 through 26.6) and 26.7.1.1315, the first clean release.
+# reaches (26.1 through 26.6) and 26.7.1.1315, the first clean release; and
+# the 26.11 release and the first 26.12 one that bound the set-subquery
+# condition-cache defect.
 # Exact tags
 # rather than floating ones, because each probe asserts what that specific
 # build does.
-CH_SERVER_SAFETY_IMAGES := "clickhouse/clickhouse-server:24.8.14.39-alpine clickhouse/clickhouse-server:25.3.14.14-alpine clickhouse/clickhouse-server:25.10.7.6-alpine clickhouse/clickhouse-server:25.11.1.558-alpine clickhouse/clickhouse-server:25.12.11.4-alpine clickhouse/clickhouse-server:26.1.12.23-alpine clickhouse/clickhouse-server:26.2.19.43-alpine clickhouse/clickhouse-server:26.3.12.3-alpine clickhouse/clickhouse-server:26.3.13.31-alpine clickhouse/clickhouse-server:26.3.17.4-alpine clickhouse/clickhouse-server:26.3.17.56-alpine clickhouse/clickhouse-server:26.3.77.6-alpine clickhouse/clickhouse-server:26.4.3.37-alpine clickhouse/clickhouse-server:26.4.4.38-alpine clickhouse/clickhouse-server:26.4.5.143-alpine clickhouse/clickhouse-server:26.5.1.882-alpine clickhouse/clickhouse-server:26.5.2.39-alpine clickhouse/clickhouse-server:26.5.5.8-alpine clickhouse/clickhouse-server:26.5.6.64-alpine clickhouse/clickhouse-server:26.5.7.64-alpine clickhouse/clickhouse-server:26.6.8.7-alpine clickhouse/clickhouse-server:26.7.1.1315-alpine clickhouse/clickhouse-server:26.7.13.12-alpine clickhouse/clickhouse-server:26.8.10.6-alpine clickhouse/clickhouse-server:26.8.36.3-alpine clickhouse/clickhouse-server:26.9.1.1629-alpine clickhouse/clickhouse-server:26.9.25.15-alpine clickhouse/clickhouse-server:26.10.2.103-alpine"
+CH_SERVER_SAFETY_IMAGES := "clickhouse/clickhouse-server:24.8.14.39-alpine clickhouse/clickhouse-server:25.3.14.14-alpine clickhouse/clickhouse-server:25.10.7.6-alpine clickhouse/clickhouse-server:25.11.1.558-alpine clickhouse/clickhouse-server:25.12.11.4-alpine clickhouse/clickhouse-server:26.1.12.23-alpine clickhouse/clickhouse-server:26.2.19.43-alpine clickhouse/clickhouse-server:26.3.12.3-alpine clickhouse/clickhouse-server:26.3.13.31-alpine clickhouse/clickhouse-server:26.3.17.4-alpine clickhouse/clickhouse-server:26.3.17.56-alpine clickhouse/clickhouse-server:26.3.77.6-alpine clickhouse/clickhouse-server:26.4.3.37-alpine clickhouse/clickhouse-server:26.4.4.38-alpine clickhouse/clickhouse-server:26.4.5.143-alpine clickhouse/clickhouse-server:26.5.1.882-alpine clickhouse/clickhouse-server:26.5.2.39-alpine clickhouse/clickhouse-server:26.5.5.8-alpine clickhouse/clickhouse-server:26.5.6.64-alpine clickhouse/clickhouse-server:26.5.7.64-alpine clickhouse/clickhouse-server:26.6.8.7-alpine clickhouse/clickhouse-server:26.7.1.1315-alpine clickhouse/clickhouse-server:26.7.13.12-alpine clickhouse/clickhouse-server:26.8.10.6-alpine clickhouse/clickhouse-server:26.8.36.3-alpine clickhouse/clickhouse-server:26.9.1.1629-alpine clickhouse/clickhouse-server:26.9.25.15-alpine clickhouse/clickhouse-server:26.10.2.103-alpine clickhouse/clickhouse-server:26.11.36.6-alpine clickhouse/clickhouse-server:26.12.1.2964-alpine"
 
 # Exact production-report replay image. Kept separate from CH_STRICT_SCAN_IMAGE
 # because the captured incident records the full patch version it ran against.

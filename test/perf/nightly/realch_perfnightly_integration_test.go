@@ -745,11 +745,13 @@ func nightlyMux(ctx context.Context, t *testing.T, client *chclient.Client, data
 	handler.Engine.SetSettings(rules)
 
 	res := preflight.Run(ctx, client, preflight.Requirements{
-		Database: database,
-		Metrics:  metrics,
-		Logs:     schema.DefaultOTelLogs(),
-		Traces:   schema.DefaultOTelTraces(),
-		Signals:  preflight.Signals{Metrics: true},
+		// The matrix holds servers below the minimum supported version.
+		MinVersion: serverVersion(ctx, t, client.Conn()),
+		Database:   database,
+		Metrics:    metrics,
+		Logs:       schema.DefaultOTelLogs(),
+		Traces:     schema.DefaultOTelTraces(),
+		Signals:    preflight.Signals{Metrics: true},
 	})
 	if res.Fatal != nil {
 		t.Fatalf("requirements check on %s: %v", database, res.Fatal)
