@@ -194,3 +194,23 @@ func TestUnwrappedSeriesWithoutAnEmptyLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestUnwrappedSeriesOfAMatchedColumnDifferInAnEmptyLabel is the same where the
+// selector matches a column, so that an aggregation keeps the hash of the labels.
+func TestUnwrappedSeriesOfAMatchedColumnDifferInAnEmptyLabel(t *testing.T) {
+	var rows []string
+	var streams []oracle.Stream
+	for _, trace := range []string{"t1", "t2"} {
+		s := oracle.Stream{Labels: map[string]string{"job": "web", "TraceId": trace, DetectedLevelLabel: "info"}}
+		for i, line := range []string{`{"n":"1","p":""}`, `{"n":"2"}`, `{"n":"4","p":"a"}`} {
+			at := seriesKeyStart.Add(time.Duration(i) * time.Second)
+			rows = append(rows, logRow(at, map[string]string{"TraceId": trace}, "info", line, map[string]string{"job": "web"}, nil))
+			s.Entries = append(s.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line})
+		}
+		streams = append(streams, s)
+	}
+	requireEmptyLabelAnswers(t, logsTable(t, rows), streams, `{TraceId=~"t.+"} | json`, []string{
+		`count(max_over_time(SEL | unwrap n [5m]))`,
+		`max by (job) (sum_over_time(SEL | unwrap n [5m]))`,
+	})
+}
