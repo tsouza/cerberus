@@ -922,17 +922,17 @@ func mapContainsFrag(col, key string) chsql.Frag {
 	return func(b *chsql.Builder) { b.MapContains(col, key) }
 }
 
-// mapAtFrag adapts Builder.MapAt into a Frag — emits "`<col>`[?]" with
+// mapAtFrag adapts Builder.MapAtString into a Frag — emits "`<col>`[?]" with
 // the key bound as a positional argument, or (cerberus issue #3065 point
 // 2) the JSON dynamic-subcolumn coalesce shape when col resolves to
 // AttrStrategyJSON on the enclosing QueryBuilder's threaded
-// .WithSchemaStrategies. Delegating to Builder.MapAt rather than
+// .WithSchemaStrategies. Delegating to Builder.MapAtString rather than
 // chsql.Subscript directly is what makes that threading take effect here
 // — see Builder.MapAt's own doc (internal/chsql/builder.go) for the full
-// rationale, mirroring internal/api/loki/label_values.go's identical
-// mapAtFrag.
+// rationale. It reads what a TraceQL comparison of the attribute does
+// (chplan.FieldAccess): a listed value is one a filter on it matches.
 func mapAtFrag(col, key string) chsql.Frag {
-	return func(b *chsql.Builder) { b.MapAt(col, key) }
+	return func(b *chsql.Builder) { b.MapAtString(col, key) }
 }
 
 // nonEmptyFrag emits "`<col>` != ?" binding the empty string as a

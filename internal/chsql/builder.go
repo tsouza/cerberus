@@ -341,9 +341,9 @@ func writeInlineNonFinite(b *Builder, v float64) bool {
 // wiring exprMapAccess's JSON branch alone left them reading a
 // JSON-strategy column with plain bracket-subscript syntax — the exact
 // "bypasses chplan entirely" class of gap #3063 names. When col resolves
-// to AttrStrategyJSON, this renders the same
-// `coalesce(<col>.<key>.:String, the empty string)` shape exprMapAccess's doc explains
-// in full (dot-nesting, and the missing-vs-empty normalisation) — with
+// to AttrStrategyJSON, this renders the read jsonAttrText documents, the
+// text a Map holds of the value whatever type it is stored in (dot-nesting
+// and the missing-vs-empty normalisation are exprMapAccess's) — with
 // key inlined as a backtick-quoted identifier (b.Ident, not b.Arg)
 // because ClickHouse's JSON dynamic-subcolumn path is a compile-time
 // syntax token, not a bound parameter; safe here because key is always a
@@ -354,17 +354,24 @@ func writeInlineNonFinite(b *Builder, v float64) bool {
 // branch is a no-op there.
 func (b *Builder) MapAt(col, key string) {
 	if b.strategies.Attrs.Lookup(col) == AttrStrategyJSON {
-		b.sb.WriteString("coalesce(")
-		b.Ident(col)
-		b.sb.WriteByte('.')
-		b.Ident(key)
-		b.sb.WriteString(".:String, '')")
+		jsonAttrText(jsonAttrPath(&chplan.ColumnRef{Name: col}, key))(b)
 		return
 	}
 	b.Ident(col)
 	b.sb.WriteByte('[')
 	b.Arg(key)
 	b.sb.WriteByte(']')
+}
+
+// MapAtString is MapAt, less a value a JSON column stores as anything but a
+// string, which reads as the empty string: the read exprFieldAccess renders,
+// for a statement that has to agree with one built of chplan.FieldAccess.
+func (b *Builder) MapAtString(col, key string) {
+	if b.strategies.Attrs.Lookup(col) == AttrStrategyJSON {
+		jsonAttrString(jsonAttrPath(&chplan.ColumnRef{Name: col}, key))(b)
+		return
+	}
+	b.MapAt(col, key)
 }
 
 // MapContains appends "mapContains(<col>, ?)" with key bound as a
@@ -1101,6 +1108,8 @@ func (b *Builder) exprBinary(bx *chplan.Binary) error {
 		return nil
 	case chplan.OpMod:
 		return b.emitGoModulo(bx.Left, bx.Right)
+	case chplan.OpEq, chplan.OpNe:
+		return b.exprEquality(bx)
 	}
 	b.sb.WriteByte('(')
 	if err := b.Expr(bx.Left); err != nil {
@@ -1414,9 +1423,9 @@ func (b *Builder) exprWindow(w *chplan.WindowExpr) error {
 // exactly as it did before this issue's work; no plan in this codebase
 // currently builds a non-literal MapAccess against a bare attribute-map
 // column, see attribute_lookup.go) — the rendering instead reads the
-// dynamic subcolumn:
-//
-//	coalesce(<col>.<key, backtick-quoted>.:String, the empty string)
+// dynamic subcolumn as the text a Map holds of its value ([jsonAttrText]),
+// or, as an operand of an equality no other value satisfies, its strings
+// alone ([Builder.exprEqualityOperand]).
 //
 // Two decisions this bakes in, both empirically verified against real
 // ClickHouse (26.5, JSON GA since 25.3) rather than assumed:
@@ -1458,7 +1467,8 @@ func (b *Builder) exprWindow(w *chplan.WindowExpr) error {
 //     (attr_strategy_json_chdb_test.go).
 func (b *Builder) exprMapAccess(m *chplan.MapAccess) error {
 	if col, key, ok := jsonAttrKeyAccess(b, m); ok {
-		return b.jsonAttrCoalesce(col, key)
+		jsonAttrText(jsonAttrPath(col, key))(b)
+		return b.err
 	}
 	if err := b.Expr(m.Map); err != nil {
 		return err
@@ -1471,25 +1481,134 @@ func (b *Builder) exprMapAccess(m *chplan.MapAccess) error {
 	return nil
 }
 
-// jsonAttrCoalesce renders the shared JSON dynamic-subcolumn read shape
+// jsonAttrPath renders `<col>.<path>`, the dynamic subcolumn of a JSON
+// column at one path. The path is a syntax token, rendered via Builder.Ident:
+// every caller holds it as a compile-time Go string (a literal map key via
+// jsonAttrKeyAccess, a FieldAccess.Path, a label name).
+func jsonAttrPath(col *chplan.ColumnRef, path string) Frag {
+	return func(b *Builder) {
+		b.exprColumnRef(col)
+		b.sb.WriteByte('.')
+		b.Ident(path)
+	}
+}
+
+// jsonAttrString reads the value at a JSON path as a string, and one that is
+// missing or stored as anything but a string as the empty string:
 //
-//	coalesce(<col>.<path>.:String, '')
+//	coalesce(<path>.:String, '')
+func jsonAttrString(path Frag) Frag {
+	return func(b *Builder) {
+		b.sb.WriteString("coalesce(")
+		path(b)
+		b.sb.WriteString(".:String, '')")
+	}
+}
+
+// jsonAttrText reads the value at a JSON path as the text a Map(String,
+// String) holds of it: a string as it is, a number, a boolean or an array as
+// its JSON text, and a missing one as the empty string:
 //
-// that exprMapAccess's and exprFieldAccess's JSON branches both reproduce to
-// preserve the Map contract's "absent key reads as the empty string"
-// behavior (see exprMapAccess's doc for why). path is always a compile-time
-// Go string in both callers (a literal map key via jsonAttrKeyAccess, or a
-// FieldAccess.Path), never a chplan.Expr, so it is rendered via b.Ident
-// rather than b.Expr/b.Arg.
-func (b *Builder) jsonAttrCoalesce(col *chplan.ColumnRef, path string) error {
-	b.sb.WriteString("coalesce(")
-	if err := b.Expr(col); err != nil {
+//	if(isNull(S), ifNull(JSONExtractString(toJSONString(<path>)), ''), assumeNotNull(S))
+//
+// where S, `dynamicElement(CAST(<path>, 'Dynamic'), 'String')`, is the value
+// if it is a string. S reads the subcolumn toJSONString does, where
+// `<path>.:String` is a second one to read; the CAST is for a path the column
+// declares a type for, which is no Dynamic. JSONExtractString takes the
+// quotes off a value whose type JSON writes as a string, such as a date.
+func jsonAttrText(path Frag) Frag {
+	str := Call("dynamicElement", Cast(path, "Dynamic"), InlineLit("String"))
+	return If(
+		Call("isNull", str),
+		Call("ifNull", Call("JSONExtractString", Call("toJSONString", path)), InlineLit("")),
+		Call("assumeNotNull", str),
+	)
+}
+
+// jsonStringAlone reports whether a JSON value that reads as the text v
+// ([jsonAttrText]) is a string: v is neither empty, as a missing value reads,
+// nor the text of a number, a boolean, an array or an object, nor of a date,
+// which starts with a digit.
+func jsonStringAlone(v string) bool {
+	return v != "" && v != "true" && v != "false" && !strings.ContainsRune("-0123456789[{", rune(v[0]))
+}
+
+// exprEquality renders `(<left> <op> <right>)` for op = or !=. Against a text
+// only a JSON string reads as ([jsonStringAlone]), the other operand reads
+// the strings of a JSON path alone: any other value differs from the text
+// read either way, and the strings are a smaller subcolumn.
+func (b *Builder) exprEquality(bx *chplan.Binary) error {
+	operand := func(x, other chplan.Expr) error {
+		if lit, ok := other.(*chplan.LitString); ok && jsonStringAlone(lit.V) {
+			return b.exprEqualityOperand(x)
+		}
+		return b.Expr(x)
+	}
+	b.sb.WriteByte('(')
+	if err := operand(bx.Left, bx.Right); err != nil {
 		return err
 	}
-	b.sb.WriteByte('.')
-	b.Ident(path)
-	b.sb.WriteString(".:String, '')")
+	b.sb.WriteByte(' ')
+	b.sb.WriteString(string(bx.Op))
+	b.sb.WriteByte(' ')
+	if err := operand(bx.Right, bx.Left); err != nil {
+		return err
+	}
+	b.sb.WriteByte(')')
 	return nil
+}
+
+// exprEqualityOperand renders x as Expr does, but for the JSON paths x may
+// answer the value of, which it reads as [jsonAttrString]. A path x tests, or
+// passes to any other function, decides what x answers and reads in full.
+func (b *Builder) exprEqualityOperand(x chplan.Expr) error {
+	switch v := x.(type) {
+	case *chplan.MapAccess:
+		if col, key, ok := jsonAttrKeyAccess(b, v); ok {
+			jsonAttrString(jsonAttrPath(col, key))(b)
+			return nil
+		}
+	case *chplan.FuncCall:
+		if !answersAnArm(v) {
+			break
+		}
+		name, _, err := resolveFn(v.Fn)
+		if err != nil {
+			return err
+		}
+		args := make([]Frag, len(v.Args))
+		for i, a := range v.Args {
+			args[i] = exprFrag(a)
+			if isArm(v, i) {
+				args[i] = func(b *Builder) {
+					if err := b.exprEqualityOperand(a); err != nil && b.err == nil {
+						b.err = err
+					}
+				}
+			}
+		}
+		Call(name, args...)(b)
+		return b.err
+	}
+	return b.Expr(x)
+}
+
+// answersAnArm reports whether f answers one of its arguments, its arms
+// ([isArm]), unchanged.
+func answersAnArm(f *chplan.FuncCall) bool {
+	switch f.Fn {
+	case chplan.FnIf, chplan.FnMultiIf, chplan.FnCoalesce:
+		return true
+	}
+	return false
+}
+
+// isArm reports whether argument i of f, which [answersAnArm], is one f may
+// answer without testing it: the branches of if and multiIf, and the last
+// argument of coalesce, which tests every other for NULL.
+func isArm(f *chplan.FuncCall, i int) bool {
+	last := i == len(f.Args)-1
+	return last || f.Fn != chplan.FnCoalesce && i%2 == 1
 }
 
 // jsonAttrColumn reports whether e is a bare *chplan.ColumnRef whose
@@ -2272,7 +2391,8 @@ func (b *Builder) exprLineContent(l *chplan.LineContent) error {
 //
 //	coalesce(<col>.<path, backtick-quoted>.:String, '')
 //
-// shape exprMapAccess's JSON branch does, and for the same reason: every
+// shape ([jsonAttrString]) exprMapAccess's JSON branch does for an equality
+// with a text, a missing key normalised for the same reason: every
 // TraceQL comparison lowering (coerceFieldAccess's toFloat64OrNull wrap,
 // equality, regex) is written against the Map contract of "absent key
 // reads as the empty string", so normalising the JSON path's NULL-on-
@@ -2288,7 +2408,8 @@ func (b *Builder) exprFieldAccess(f *chplan.FieldAccess) error {
 		return nil
 	}
 	if col, ok := jsonAttrColumn(b, f.Source); ok {
-		return b.jsonAttrCoalesce(col, f.Path)
+		jsonAttrString(jsonAttrPath(col, f.Path))(b)
+		return nil
 	}
 	if err := b.Expr(f.Source); err != nil {
 		return err

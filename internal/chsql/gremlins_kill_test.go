@@ -4253,9 +4253,9 @@ func TestCollectGroupByFrags_ThreadsAttrStrategies(t *testing.T) {
 	}
 
 	if got != wantSQL {
-		t.Errorf("collectGroupByFrags did not inherit strategies:\ngot:  %s\nwant: %s (exprMapAccess's own JSON-coalesce render)", got, wantSQL)
+		t.Errorf("collectGroupByFrags did not inherit strategies:\ngot:  %s\nwant: %s (exprMapAccess's own JSON render)", got, wantSQL)
 	}
-	if !strings.Contains(got, "coalesce(") {
-		t.Errorf("expected the JSON coalesce render shape, got a bare Map subscript: %s", got)
+	if !strings.Contains(got, "toJSONString(") {
+		t.Errorf("expected the JSON render shape, got a bare Map subscript: %s", got)
 	}
 }
