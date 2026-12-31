@@ -177,12 +177,80 @@ var statementWindowCases = []statementWindowCase{
 // TestMetricsStatementWindow_ChDB answers each metrics shape over
 // statementWindowSeed and asserts its samples at start and end.
 func TestMetricsStatementWindow_ChDB(t *testing.T) {
+	runStatementWindowCases(t, statementWindowSeed, statementWindowCases)
+}
+
+// structuralRelativesSeed holds one trace longer than the statement's span,
+// (10:00:00, 10:02:00], on both sides, one of the same shape wholly before
+// it, and a lone root inside it.
+//
+//	trace 11
+//	  a1 root 'a' 09:50:00   before the span
+//	  a2 ⤷ a1 'b' 10:00:20
+//	  a3 ⤷ a2 'c' 10:01:30
+//	  a4 ⤷ a3 'd' 10:20:00   after the span
+//	  a5 ⤷ a1 'e' 10:00:40
+//	trace 12
+//	  b1 root 'a' 09:55:00, b2 ⤷ b1 'b' 09:56:00, b3 ⤷ b2 'c' 09:57:00,
+//	  b4 ⤷ b3 'd' 09:58:00, b5 ⤷ b1 'e' 09:59:00
+//	trace 13
+//	  c1 root 'c' 10:01:10
+const structuralRelativesSeed = `INSERT INTO otel_traces VALUES
+    ('f0000000000000000000000000000011', '00000000000000a1', '', 'a', 'Internal', 100000000, toDateTime64('2026-05-12 09:50:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000011', '00000000000000a2', '00000000000000a1', 'b', 'Internal', 100000000, toDateTime64('2026-05-12 10:00:20', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000011', '00000000000000a3', '00000000000000a2', 'c', 'Internal', 100000000, toDateTime64('2026-05-12 10:01:30', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000011', '00000000000000a4', '00000000000000a3', 'd', 'Internal', 100000000, toDateTime64('2026-05-12 10:20:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000011', '00000000000000a5', '00000000000000a1', 'e', 'Internal', 100000000, toDateTime64('2026-05-12 10:00:40', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000012', '00000000000000b1', '', 'a', 'Internal', 100000000, toDateTime64('2026-05-12 09:55:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000012', '00000000000000b2', '00000000000000b1', 'b', 'Internal', 100000000, toDateTime64('2026-05-12 09:56:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000012', '00000000000000b3', '00000000000000b2', 'c', 'Internal', 100000000, toDateTime64('2026-05-12 09:57:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000012', '00000000000000b4', '00000000000000b3', 'd', 'Internal', 100000000, toDateTime64('2026-05-12 09:58:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000012', '00000000000000b5', '00000000000000b1', 'e', 'Internal', 100000000, toDateTime64('2026-05-12 09:59:00', 9), 'Unset', '', '', '', map(), map('service.name', 'svc')),
+    ('f0000000000000000000000000000013', '00000000000000c1', '', 'c', 'Internal', 100000000, toDateTime64('2026-05-12 10:01:10', 9), 'Unset', '', '', '', map(), map('service.name', 'svc'));`
+
+// structuralRelativesCases is, for each kind of structural relation and for
+// the shapes that nest one, the spans the metric counts when a relative that
+// decides their place in the answer lies outside the statement's span: a
+// trace is evaluated whole, while only the spans inside the span are counted.
+// The spans of trace 12 answer every relation and are never counted.
+var structuralRelativesCases = []statementWindowCase{
+	{query: `{ name = "a" } >> { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "a3, whose ancestor a1 precedes the span"},
+	{query: `{ name = "a" } > { name = "b" } | count_over_time()`, want: []float64{1, 0}, why: "a2, whose parent a1 precedes the span"},
+	{query: `{ name = "d" } << { name = "b" } | count_over_time()`, want: []float64{1, 0}, why: "a2, whose descendant a4 follows the span"},
+	{query: `{ name = "d" } < { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "a3, whose child a4 follows the span"},
+	{query: `{ name = "b" } ~ { name = "e" } | count_over_time()`, want: []float64{1, 0}, why: "a5, the sibling of a2"},
+	{query: `{ name = "a" } !>> { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "c1 alone: a1 is an ancestor of a3"},
+	{query: `{ name = "d" } !<< { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "c1 alone: a4 is a descendant of a3"},
+	{query: `{ name = "a" } !> { name =~ "b|c" } | count_over_time()`, want: []float64{0, 2}, why: "a3 and c1: a1 is the parent of a2"},
+	{query: `{ name = "a" } &>> { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "a3; a1 takes part but precedes the span"},
+	{query: `{ name = "d" } &<< { name = "b" } | count_over_time()`, want: []float64{1, 0}, why: "a2; a4 takes part but follows the span"},
+	{query: `{ name = "b" } &>> { name = "d" } | count_over_time()`, want: []float64{1, 0}, why: "a2, a left-hand span whose descendant a4 follows the span"},
+	{query: `({ name = "a" } >> { name = "b" }) >> { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "a3, through a2 and a1"},
+	{query: `({ name = "a" } >> { name = "b" }) > { name = "c" } | count_over_time()`, want: []float64{0, 1}, why: "a3, the child of a2, a descendant of a1"},
+	{query: `{ name = "a" } >> ({ name = "d" } << { name = "c" }) | count_over_time()`, want: []float64{0, 1}, why: "a3, between a1 and a4"},
+	{query: `({ name = "a" } >> { name = "c" }) && { name = "d" } | count_over_time()`, want: []float64{0, 1}, why: "a3, in a trace that holds a4 after the span"},
+	{query: `({ name = "a" } >> { name = "c" }) || ({ name = "d" } << { name = "b" }) | count_over_time()`, want: []float64{1, 1}, why: "a2 and a3"},
+	{query: `({ name = "a" } >> { }) | count() > 3 | count_over_time()`, want: []float64{2, 1}, why: "a2, a5 and a3 of the four descendants of a1, a4 counted by count() after the span"},
+	{query: `{ name = "a" } >> { nestedSetLeft > 0 } | count_over_time()`, want: []float64{2, 1}, why: "a2, a5 and a3, numbered from a1"},
+}
+
+// TestMetricsStructuralRelatives_ChDB answers structuralRelativesCases over
+// structuralRelativesSeed.
+func TestMetricsStructuralRelatives_ChDB(t *testing.T) {
+	runStatementWindowCases(t, structuralRelativesSeed, structuralRelativesCases)
+}
+
+// runStatementWindowCases seeds the spans table with seed, answers each case
+// through the real handler over the statement window and asserts its samples
+// at start and end.
+func runStatementWindowCases(t *testing.T, seed string, cases []statementWindowCase) {
+	t.Helper()
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, tracesDDL)
-	c.Seed(t, statementWindowSeed)
+	c.Seed(t, seed)
 	s := bareTraces()
 	if s.MaxTraceDuration != time.Hour {
-		t.Fatalf("the seed places traces 04 and 05 around a one-hour maximum trace duration, the default is %s", s.MaxTraceDuration)
+		t.Fatalf("the seed places spans around a one-hour maximum trace duration, the default is %s", s.MaxTraceDuration)
 	}
 	h := tempo.New(c, s, "v-test", nil)
 	mux := http.NewServeMux()
@@ -191,7 +259,7 @@ func TestMetricsStatementWindow_ChDB(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	wantAnchorsMs := []int64{statementWindowStart.Milliseconds(), statementWindowEnd.Milliseconds()}
-	for _, tc := range statementWindowCases {
+	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
 			u := metricsQueryRangeURL(srv.URL, tc.query, map[string]string{
 				"start": strconv.FormatInt(int64(statementWindowStart/time.Second), 10),

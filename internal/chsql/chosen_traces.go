@@ -63,6 +63,18 @@ func (e *emitter) emitChosenTraces(n *chplan.ChosenTraces) error {
 // reads: the complement costs nothing unless the window leaves places free.
 // The Complement is read once, into its scalar, however many of its traces
 // the overlap test then reads the extents of.
+//
+// ClickHouse evaluates a scalar holding a recursive CTE again at every
+// reference, so a Complement that walks traces carries Overlapping
+// instead, and its candidates take the test where they are read, the one
+// place that refers to the Complement:
+//
+//	SELECT arrayJoin(arrayConcat(_cerberus_chosen_first, arraySlice(
+//	  (SELECT groupArray(tid) FROM (
+//	     SELECT tid FROM (<Complement>)
+//	     WHERE <gate> AND NOT has(_cerberus_chosen_first, tid) AND tid IN (<Overlapping>)
+//	     GROUP BY tid ORDER BY min(ts) DESC, tid ASC LIMIT N)),
+//	  1, N - length(_cerberus_chosen_first)))) AS tid
 func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, error) {
 	const owner = "ChosenTraces"
 	traceID, timestamp := n.TraceIDColumn, n.TimestampColumn
@@ -129,6 +141,20 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 		GroupBy(Col(traceID)).
 		OrderBy(Call("min", Col(timestamp)), true).
 		OrderBy(Col(traceID), false)
+	fillFree := func(restIDs Frag) Frag {
+		chosen := Call("arraySlice", restIDs, InlineLit(arraySliceFirstIndex), Sub(limit, Call("length", firstIDs)))
+		if n.Rank != nil {
+			chosen = Call("arrayConcat", firstIDs, chosen)
+		}
+		return Call("arrayJoin", chosen)
+	}
+	if n.Overlapping != nil {
+		candidates.Where(e.strategyExprFrag(n.Overlapping)).Limit(n.TraceLimit)
+		restIDs := Subquery(NewQuery().Select(Call("groupArray", Col(traceID))).From(candidates.Frag()))
+		return NewQuery().
+			WithScalar(chosenFirstAlias, firstQuery).
+			SelectAs(fillFree(restIDs), traceID), nil
+	}
 	// The overlap test reads the extents of the candidates' traces, named by
 	// the relation that unrolls their scalar; a stand-in node renders as a
 	// reference to it (localRefs).
@@ -152,15 +178,11 @@ func (e *emitter) chosenTracesQuery(n *chplan.ChosenTraces) (*QueryBuilder, erro
 		Select(Call("groupArray", Col(traceID))).
 		From(BareIdent(candidateIDsAlias)).
 		Where(InSubquery(Col(traceID), overlapping)))
-	chosen := Call("arraySlice", restIDs, InlineLit(arraySliceFirstIndex), Sub(limit, Call("length", firstIDs)))
-	if n.Rank != nil {
-		chosen = Call("arrayConcat", firstIDs, chosen)
-	}
 	return NewQuery().
 		WithScalar(chosenFirstAlias, firstQuery).
 		WithScalar(candidatesAlias, NewQuery().Select(Call("groupArray", Col(traceID))).From(candidates.Frag())).
 		With(candidateIDsAlias, Subquery(NewQuery().SelectAs(Call("arrayJoin", BareIdent(candidatesAlias)), traceID))).
-		SelectAs(Call("arrayJoin", chosen), traceID), nil
+		SelectAs(fillFree(restIDs), traceID), nil
 }
 
 // readsRecursively reports whether n, or a subquery behind one of its

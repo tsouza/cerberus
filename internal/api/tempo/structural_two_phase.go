@@ -849,7 +849,8 @@ func narrowedStructuralTarget(drained chplan.Node, s schema.Traces) chplan.Node 
 // complement, the same search's rows over the window widened by the maximum
 // trace duration, and overlap, the request window's question, the places
 // rank leaves are filled by the newest overlapping traces whose rows all lie
-// outside the request window (chplan.ChosenTraces).
+// outside the request window (chplan.ChosenTraces). It takes over complement,
+// whose walks it confines to those traces.
 func chosenTracesPlan(rank, complement chplan.Node, by rankColumns, limit int, overlap *chplan.TraceOverlap) *chplan.ChosenTraces {
 	chosen := &chplan.ChosenTraces{
 		Rank:            rank,
@@ -860,6 +861,7 @@ func chosenTracesPlan(rank, complement chplan.Node, by rankColumns, limit int, o
 	if complement != nil && overlap != nil {
 		chosen.Complement = complement
 		chosen.Overlap = *overlap
+		chosen.ConfineToOverlapping()
 	}
 	return chosen
 }

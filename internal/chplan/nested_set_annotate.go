@@ -125,6 +125,14 @@ type NestedSetAnnotate struct {
 	// one trace set. The recursive step is where this saves the most — an
 	// inline scope subquery there is re-evaluated once per iteration.
 	ScopeBindingAlias string
+
+	// AnswerTraces, when set, is the membership test of the traces the
+	// statement around this numbering can answer with, a predicate on the bare
+	// trace-id column with the contract of [StructuralJoin.AnswerTraces]: the
+	// walk starts in those traces alone. A span of another trace keeps the
+	// unnumbered 0/0/0, which no answer reads. A TraceLimit walk reads its
+	// top-N traces instead.
+	AnswerTraces Expr
 }
 
 func (*NestedSetAnnotate) planNode() {}
@@ -150,6 +158,10 @@ func (n *NestedSetAnnotate) Equal(other Node) bool {
 		n.ScopeTraceEndNano != o.ScopeTraceEndNano ||
 		n.DurationColumn != o.DurationColumn ||
 		n.ScopeBindingAlias != o.ScopeBindingAlias {
+		return false
+	}
+	if (n.AnswerTraces == nil) != (o.AnswerTraces == nil) ||
+		n.AnswerTraces != nil && !n.AnswerTraces.Equal(o.AnswerTraces) {
 		return false
 	}
 	return n.Input.Equal(o.Input)

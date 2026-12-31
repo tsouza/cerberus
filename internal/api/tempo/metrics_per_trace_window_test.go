@@ -215,16 +215,15 @@ func TestMetricsPerTraceSubqueriesWindowed(t *testing.T) {
 // operand (Left) carries a per-trace shape, beside an answer operand that
 // carries none. The relation evaluates each trace whole
 // (chplan.WindowTraceEvaluation): the partner's span rows and its per-trace
-// subquery, and the answer operand, all read the RangeWindow's input span
-// widened by the maximum trace duration, in each of their renders; the
-// RangeWindow emitter alone keeps the spans the metric counts inside the
-// input span. The widened window is inclusive, so its exclusive lower
-// instant binds as the nanosecond after it, and no bound takes the exclusive
-// form.
+// subquery read the RangeWindow's input span widened by the maximum trace
+// duration, in each of their renders, while the answer operand, whose spans
+// the metric counts, reads the input span itself. Both windows are inclusive,
+// so their exclusive lower instant binds as the nanosecond after it, and no
+// bound takes the exclusive form.
 func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 	t.Parallel()
 	const (
-		answerAndCandidateSet = 2 // the relation's answer operand and the candidate prefilter's copy of it (`>>` over two selective filters)
+		answerAndAnswerTraces = 2 // the relation's answer operand and the read of its traces the relation's walk starts in (`>>`)
 		answerAndClimbSeed    = 2 // the relation's answer operand and the rooted climb's paired spans read of it (a direct relation)
 	)
 	cases := []struct {
@@ -241,7 +240,7 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 		partner []boundSites
 		answer  int // renders of the answer operand
 	}{
-		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, []boundSites{membershipSites, membershipSites}, answerAndCandidateSet},
+		{"structural_membership_left", `{ rootName = "x" } >> { kind = server } | rate()`, []boundSites{membershipSites, membershipSites}, answerAndAnswerTraces},
 		{"structural_lookup_left", `{ rootName = name } ~ { kind = server } | rate()`, []boundSites{lookupSites, spanRowsSites}, answerAndClimbSeed},
 		{"structural_duration_left", `{ traceDuration > 1s } > { kind = server } | count_over_time()`, []boundSites{membershipSites}, answerAndClimbSeed},
 	}
@@ -261,7 +260,7 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 					counts[v]++
 				}
 			}
-			wantTrace := tc.answer
+			wantTrace := 0
 			for _, render := range tc.partner {
 				wantTrace += render.perTrace + render.rows
 			}
@@ -272,8 +271,8 @@ func TestMetricsStructuralPartnerReadsTraceWindow(t *testing.T) {
 			}{
 				{"trace window lower", traceLo + afterExclusiveBound, wantTrace},
 				{"trace window upper", traceHi, wantTrace},
-				{"input span lower", rowsLo + afterExclusiveBound, 0},
-				{"input span upper", rowsHi, 0},
+				{"input span lower", rowsLo + afterExclusiveBound, tc.answer},
+				{"input span upper", rowsHi, tc.answer},
 			} {
 				if got := counts[want.instant]; got != want.count {
 					t.Errorf("%s instant bound %d times, want %d\n--- sql ---\n%s", want.name, got, want.count, sql)

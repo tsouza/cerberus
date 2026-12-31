@@ -1,6 +1,9 @@
 package chplan
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // TimestampBound builds `<tsCol> <op> fromUnixTimestamp64Nano(<t.UnixNano()>)`
 // — a nanosecond-precision comparison against a DateTime64(9) timestamp column,
@@ -28,11 +31,18 @@ func TimestampBound(op BinaryOp, t time.Time, tsCol string) Expr {
 // fires only for a row of such a trace (raiseForEvaluated). Nil, on a metrics
 // statement, keeps a raise in a per-trace read to the rows inside Rows
 // (raiseInRows).
+//
+// RowsKept says the statement around the plan keeps only the rows inside
+// Rows, as a metrics RangeWindow does, so the plan may answer with others
+// too. A node that evaluates a trace over the very rows it reads — a spanset
+// `&&`, a per-trace aggregate — then reads them over Trace, where a windowed
+// search reads its answer rows over Rows whatever node holds them.
 type TraceWindow struct {
 	RowsStartNano, RowsEndNano   int64
 	TraceStartNano, TraceEndNano int64
 	TimestampColumn              string
 	Evaluated                    *TraceOverlap
+	RowsKept                     bool
 }
 
 // WindowTraceEvaluation applies w to the TraceQL span row source n and
@@ -60,16 +70,20 @@ type TraceWindow struct {
 //     walk (NestedSetAnnotate.ScanStartNano).
 //
 // Inside a per-trace subquery or a partner side every leaf takes the Trace
-// window. A throwIf raise in a Filter of a read wider than the statement
-// window fires only for a row of a trace the statement evaluates: with
-// w.Evaluated set, a trace that overlaps the search window
-// (raiseForEvaluated), in a per-trace read, a partner side, or answer rows
-// read over a wider window than the search window; without it, a row in a
-// per-trace read that also lies in the Rows window (raiseInRows). A
-// SearchTraceLimit already carries its windows, folded onto its plain-search
-// leaves by the search lowering, so only its recursive spans scans are
-// stamped, and the raises of its drain and complement, read over the trace
-// window, are scoped.
+// window. A structural relation or a nested-set numbering read there, a
+// recursive relation the statement answers from and a numbering of a
+// relation's rows start their walks only in the traces the statement can
+// answer with (StructuralJoin.AnswerTraces, answerTraces).
+//
+// A throwIf raise in a Filter of a read wider than the statement window fires
+// only for a row of a trace the statement evaluates: with w.Evaluated set, a
+// trace that overlaps the search window (raiseForEvaluated), in a per-trace
+// read, a partner side, or answer rows read over a wider window than the
+// search window; without it, a row in a per-trace read that also lies in the
+// Rows window (raiseInRows). A SearchTraceLimit already carries its windows,
+// folded onto its plain-search leaves by the search lowering, so only its
+// recursive spans scans are stamped, and the raises of its drain and
+// complement, read over the trace window, are scoped.
 func WindowTraceEvaluation(n Node, w TraceWindow) Node {
 	t := &traceWindower{
 		rows:   nanoWindow(w.RowsStartNano, w.RowsEndNano, w.TimestampColumn),
@@ -79,6 +93,10 @@ func WindowTraceEvaluation(n Node, w TraceWindow) Node {
 	if t.rows == nil && t.trace == nil {
 		return n
 	}
+	// A raise fires for a row of any trace the statement evaluates, whether it
+	// answers with that trace or not, so the walks of a plan that raises start
+	// in every trace.
+	t.confine = t.rows != nil && !t.rows.Equal(t.trace) && !carriesRaise(n)
 	return t.walk(n, readAnswer)
 }
 
@@ -124,13 +142,19 @@ const (
 
 // traceWindower is the walk WindowTraceEvaluation and PushLeafPredicate
 // share. window is nil for PushLeafPredicate, which stamps no recursive
-// spans scan.
+// spans scan. confine sets StructuralJoin.AnswerTraces.
 type traceWindower struct {
 	rows, trace Expr
 	window      *TraceWindow
+	confine     bool
 }
 
 func (t *traceWindower) walk(n Node, read traceRead) Node {
+	if read == readAnswer && t.window != nil && t.window.RowsKept && evaluatesReadRows(n) {
+		out := t.walk(n, readTrace)
+		t.confineWalks(out, out)
+		return out
+	}
 	leaf := t.rows
 	if read == readTrace {
 		leaf = t.trace
@@ -157,6 +181,7 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 			v.Input = t.walk(v.Input, read)
 		}
 		t.scopeRaises([]Expr{v.Predicate}, v.Input, read)
+		t.confineCohorts(v.Predicate, v, read)
 		return v
 	case *TraceLookupFilter:
 		t.cohorts(v.Predicate, read)
@@ -170,6 +195,7 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 			out.Lookups[i] = t.walk(lookup, lookupRead)
 		}
 		out.Input = t.walk(v.Input, read)
+		t.confineCohorts(v.Predicate, &out, read)
 		return &out
 	case *SearchTraceLimit:
 		if t.window == nil {
@@ -201,6 +227,9 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		} else {
 			v.Right = t.walk(v.Right, read)
 		}
+		if read == readAnswer {
+			t.confineRelation(v)
+		}
 		return v
 	case *NestedSetAnnotate:
 		if t.window != nil {
@@ -208,6 +237,11 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 			v.ScanEndNano = t.window.TraceEndNano
 		}
 		v.Input = t.walk(v.Input, read)
+		// Without a relation beneath it a numbering's own scope is the traces
+		// of the rows it numbers.
+		if t.confine && read == readAnswer && v.TraceLimit == 0 && holds(v.Input, isRelation) {
+			v.AnswerTraces = t.answerTraces(v.Input)
+		}
 		return v
 	case *Aggregate:
 		out, _ := RewriteChildren(v, func(c Node) (Node, bool) {
@@ -236,6 +270,254 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		})
 		return out
 	}
+}
+
+// evaluatesReadRows reports whether n evaluates a trace over the rows it
+// reads as its input, so that leaving a row out of them can change what it
+// answers with for another: any node but those that decide each row on its
+// own, or against a relation they read separately. A `||` decides each row on
+// its own, so it is one only when an operand is.
+func evaluatesReadRows(n Node) bool {
+	switch v := n.(type) {
+	case nil, *Scan, *Filter, *Project, *TraceLookupFilter, *StructuralJoin, *NestedSetAnnotate:
+		return false
+	case *SetOperation:
+		if v.Op != SetUnion {
+			return true
+		}
+		// Operands read over one window render as one read of the spans
+		// (the relational `||` and the spanset chain fold alike), so a `||`
+		// that relates no spans keeps them on one window.
+		return !holds(v, isRelation) || evaluatesReadRows(v.Left) || evaluatesReadRows(v.Right)
+	default:
+		return true
+	}
+}
+
+// holds reports whether is is true of a node of n's row-flow tree.
+func holds(n Node, is func(Node) bool) bool {
+	found := false
+	Walk(n, func(x Node) bool {
+		found = found || is(x)
+		return !found
+	})
+	return found
+}
+
+// isRelation reports whether n is a structural relation.
+func isRelation(n Node) bool {
+	_, relation := n.(*StructuralJoin)
+	return relation
+}
+
+// readsTraces reports whether n reads the span trees of whole traces: a
+// structural relation or a nested-set numbering.
+func readsTraces(n Node) bool {
+	_, numbering := n.(*NestedSetAnnotate)
+	return numbering || isRelation(n)
+}
+
+// walksTraces reports whether n walks traces span by span from where a walk
+// starts: a `>>` or `<<` relation, negated and union forms included, or a
+// nested-set numbering. A direct relation climbs from the spans it pairs.
+func walksTraces(n Node) bool {
+	switch v := n.(type) {
+	case *StructuralJoin:
+		return v.Op.Positive() == StructuralDescendant || v.Op.Positive() == StructuralAncestor
+	case *NestedSetAnnotate:
+		return true
+	}
+	return false
+}
+
+// maxAnswerTraceOperands is the most operands answerTraces reads the
+// predicates of. Every walk of a statement writes them out, so past this many
+// it reads the traces with any span in the statement window instead, which
+// holds theirs.
+const maxAnswerTraceOperands = 4
+
+// confineRelation confines the walks of the answer-side relation v, and of
+// every relation and numbering v's partner side holds, to v's answer traces. A direct
+// relation climbs from the spans it pairs, so one over plain operands has no
+// walk to confine.
+func (t *traceWindower) confineRelation(v *StructuralJoin) {
+	if !t.confine {
+		return
+	}
+	partnerWalks := holds(v.Left, readsTraces) || v.Op.IsUnion() && holds(v.Right, readsTraces)
+	recursive := walksTraces(v)
+	if !partnerWalks && !recursive {
+		return
+	}
+	traces := t.answerTraces(v)
+	if traces == nil {
+		return
+	}
+	stampAnswerTraces(v.Left, traces)
+	if v.Op.IsUnion() {
+		stampAnswerTraces(v.Right, traces)
+	}
+	if recursive {
+		v.AnswerTraces = traces
+		// The prefilter keeps the walk to the answer side's traces too.
+		v.CandidatePrefilter = false
+	}
+}
+
+// confineWalks confines the walks of every relation and numbering in n to the
+// answer traces of answer.
+func (t *traceWindower) confineWalks(n, answer Node) {
+	if !t.confine || !holds(n, readsTraces) {
+		return
+	}
+	if traces := t.answerTraces(answer); traces != nil {
+		stampAnswerTraces(n, traces)
+	}
+}
+
+// confineCohorts confines the walks of every relation and numbering the
+// trace-cohort subqueries of predicate hold, a predicate of the answer-side node n, to n's
+// answer traces.
+func (t *traceWindower) confineCohorts(predicate Expr, n Node, read traceRead) {
+	if read != readAnswer {
+		return
+	}
+	for _, in := range CohortSubqueries(predicate) {
+		t.confineWalks(in.Subquery, n)
+	}
+}
+
+// stampAnswerTraces sets AnswerTraces on every relation and numbering in n's
+// row-flow tree.
+func stampAnswerTraces(n Node, traces Expr) {
+	Walk(n, func(x Node) bool {
+		switch v := x.(type) {
+		case *StructuralJoin:
+			v.AnswerTraces = traces
+			v.CandidatePrefilter = false
+		case *NestedSetAnnotate:
+			v.AnswerTraces = traces
+		}
+		return true
+	})
+}
+
+// answerTraces is the membership test `TraceId IN (...)` of a superset of
+// the traces n, whose operands are windowed already, answers with a row
+// inside the Rows window for. Each such row is a span of one of the operands
+// n answers from (answerOperands), so its trace is one of those with a span
+// inside the window that such an operand matches:
+//
+//	TraceId IN (SELECT TraceId FROM <spans> WHERE <operand> AND <Rows>) [OR ...]
+//
+// Leaving every other trace out of n's walks changes no answer: each node of
+// n evaluates a trace over that trace's spans alone. Nil when n's rows are
+// not known to be operand spans.
+func (t *traceWindower) answerTraces(n Node) Expr {
+	var operands []*Filter
+	traceID, ok := t.answerOperands(n, &operands)
+	if !ok || traceID == "" || len(operands) == 0 {
+		return nil
+	}
+	if len(operands) > maxAnswerTraceOperands {
+		operands = []*Filter{{Input: operands[0].Input}}
+	}
+	var in Expr
+	for _, operand := range operands {
+		traces := &InSubquery{Left: &ColumnRef{Name: traceID}, Subquery: &Project{
+			Input:       &Filter{Input: CloneNode(operand.Input), Predicate: conjoinScanPred(t.operandPredicate(operand.Predicate), t.rows)},
+			Projections: []Projection{{Expr: &ColumnRef{Name: traceID}}},
+		}}
+		if in == nil {
+			in = traces
+			continue
+		}
+		in = &Binary{Op: OpOr, Left: in, Right: traces}
+	}
+	return in
+}
+
+// answerOperands appends the spanset filters over a Scan whose spans n
+// answers with to operands, and returns the trace id column of the relations
+// in between. ok is false when a node n answers through may hand on a row
+// that is no span of its input.
+func (t *traceWindower) answerOperands(n Node, operands *[]*Filter) (traceID string, ok bool) {
+	switch v := n.(type) {
+	case *Filter:
+		if _, leaf := v.Input.(*Scan); leaf {
+			if !slices.ContainsFunc(*operands, func(o *Filter) bool { return o.Equal(v) }) {
+				*operands = append(*operands, v)
+			}
+			return "", true
+		}
+		return t.answerOperands(v.Input, operands)
+	case *Project:
+		if !v.passesColumn(t.window.TimestampColumn) && !t.rows.Equal(t.trace) {
+			return "", false
+		}
+		return t.answerOperands(v.Input, operands)
+	case *Aggregate:
+		// A folded row lies at no span's instant, so whether it is inside the
+		// Rows window does not follow from its spans, unless every span the
+		// statement reads of a trace is.
+		if !t.rows.Equal(t.trace) {
+			return "", false
+		}
+		return t.answerOperands(v.Input, operands)
+	case *TraceLookupFilter:
+		return t.answerOperands(v.Input, operands)
+	case *NestedSetAnnotate:
+		return t.answerOperands(v.Input, operands)
+	case *StructuralJoin:
+		if !v.Op.IsUnion() {
+			_, ok := t.answerOperands(v.Right, operands)
+			return v.TraceIDColumn, ok
+		}
+		_, left := t.answerOperands(v.Left, operands)
+		_, right := t.answerOperands(v.Right, operands)
+		return v.TraceIDColumn, left && right
+	case *SetOperation:
+		_, left := t.answerOperands(v.Left, operands)
+		_, right := t.answerOperands(v.Right, operands)
+		return v.TraceIDColumn, left && right
+	default:
+		return "", false
+	}
+}
+
+// operandPredicate is the conjuncts of a windowed operand's predicate pred
+// that match its spans one by one. It leaves out the operand's window, for
+// which answerTraces writes the Rows window, and the conjuncts that carry a
+// per-trace subquery: without them it matches more spans, in one read rather
+// than several.
+func (t *traceWindower) operandPredicate(pred Expr) Expr {
+	if pred == nil || pred.Equal(t.rows) || pred.Equal(t.trace) {
+		return nil
+	}
+	if and, ok := pred.(*Binary); ok && and.Op == OpAnd {
+		return conjoinScanPred(t.operandPredicate(and.Left), t.operandPredicate(and.Right))
+	}
+	if len(CohortSubqueries(pred)) > 0 {
+		return nil
+	}
+	return CloneExpr(pred)
+}
+
+// carriesRaise reports whether an expression of n, or of a subquery behind
+// one, calls throwIf.
+func carriesRaise(n Node) bool {
+	raises := false
+	WalkDeep(n, func(x Node) bool {
+		nodeExprs(x, func(e Expr) {
+			InspectExpr(e, func(sub Expr) bool {
+				_, call := throwIfCall(sub)
+				raises = raises || call
+				return !raises
+			})
+		})
+		return !raises
+	})
+	return raises
 }
 
 // drainRead is the read a SearchTraceLimit's Input takes: one read over a

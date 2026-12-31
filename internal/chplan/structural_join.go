@@ -232,6 +232,20 @@ type StructuralJoin struct {
 	// chain never re-executes its inner closure. Semantics-preserving: a
 	// trace with no R span can never produce a descendant/ancestor match.
 	CandidatePrefilter bool
+
+	// AnswerTraces, when set, is the membership test of the traces the
+	// statement around this relation can answer with: those holding a span,
+	// inside the statement window, that an operand the statement answers from
+	// matches. It is a predicate on the bare trace-id column. The relation
+	// reads its operands and walks over the trace window, which reaches the
+	// maximum trace duration past the statement window on both sides, so
+	// without it a walk covers every trace of that window; with it, only the
+	// traces whose answer it can change. It confines where each walk starts,
+	// never what the walk reads of a trace, so every relative of an answering
+	// span is still found wherever in the trace window it lies.
+	// WindowTraceEvaluation sets it; a relation carrying a phase-B
+	// restriction reads that instead, which is narrower.
+	AnswerTraces Expr
 }
 
 func (*StructuralJoin) planNode() {}
@@ -281,6 +295,10 @@ func (j *StructuralJoin) Equal(other Node) bool {
 		}
 	}
 	if j.TraceIDExternalTable != o.TraceIDExternalTable {
+		return false
+	}
+	if (j.AnswerTraces == nil) != (o.AnswerTraces == nil) ||
+		j.AnswerTraces != nil && !j.AnswerTraces.Equal(o.AnswerTraces) {
 		return false
 	}
 	return j.Left.Equal(o.Left) && j.Right.Equal(o.Right)
