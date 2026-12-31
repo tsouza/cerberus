@@ -108,6 +108,7 @@ export const RECORDED_SECONDS = {
   TestClassicBucketRange_WindowFoldAtIssueScale: 25,
   TestClassicWindow_SeriesCeilingAt16Threads: 25,
   TestSpill_CanonicalSeriesKeyAcrossBuilds: 25,
+  TestVectorJoinChain_JoinsOnLabels: 25,
   TestClassicBucketRange_PartialGroupsGuard: 20,
   TestClassicHistogramQuantileMemory: 20,
   TestDroppableSettings_RolledBackNodeAnswers: 20,

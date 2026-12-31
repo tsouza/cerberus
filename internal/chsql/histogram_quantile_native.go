@@ -121,11 +121,12 @@
 //     because the reference rank walk skips zero-count buckets
 //     (quantile.go: `if bucket.Count == 0 { continue }`) and a
 //     bucket array may carry zeros anywhere — the offsets describe
-//     only the leading gap. Each is the step-7 interpolation for
-//     whichever region that bucket lies in, evaluated at
-//     fraction = 0 (lower) / 1 (upper), with idx replaced by
-//     `arrayFirstIndex` / `arrayLastIndex` of a non-zero count over
-//     the same concatenated walk order.
+//     only the leading gap. The stop index is then `arrayFirstIndex` /
+//     `arrayLastIndex` of a non-zero count over the same concatenated
+//     walk order, and step 5's fraction there is 0 / 1. phi == 1 under
+//     a NaN Sum is not that edge: the reference walks forward for a rank
+//     of Count, so it answers the walk's own bucket and fraction, or NaN
+//     when the buckets hold fewer observations than Count.
 //     - idx = 0 → the exhausted-walk fallback. Both index functions
 //     return 0 when no element of the running-count array satisfies the
 //     walk's comparison — the "walk exhausted every bucket without
@@ -141,8 +142,9 @@
 //     that yielded no bucket at all — both arrays empty and ZeroCount 0,
 //     which a histogram observing only +Inf produces — leaves
 //     reference's `bucket` at its zero value, whose Upper is 0.
-//     Checked after phi == 0 / phi == 1 (step 6a) since those saturate
-//     rather than walk.
+//     Not reached at phi == 0, nor at phi == 1 with a Sum that is not NaN,
+//     where only a histogram with no populated bucket has no stop index,
+//     and its 0/0 fraction answers the reference's NaN.
 //  7. Interpolation, by region:
 //     - Negative bucket (idx ≤ nlen). Original-array 0-based index
 //     within Negative is `nlen - idx`; absolute exp-bucket index is
@@ -170,6 +172,10 @@
 //     index is `PositiveOffset + (idx - nlen - 2)`. The bucket
 //     covers `(base^idx, base^(idx+1)]`:
 //     `value = pow(base, PositiveOffset + (idx - nlen - 2) + fraction)`.
+//     - A bucket of either sign whose bound nearer zero underflowed to 0
+//     touches zero, and is interpolated linearly like the zero bucket.
+//     - Where the schema stores the zero threshold, a bound nearer zero that
+//     lies inside the zero bucket is moved out to the threshold first.
 //
 // Positive-only parity: distributions with empty NegativeBucketCounts
 // and ZeroCount = 0 reduce to the positive-only result (idx = 1 only
@@ -183,6 +189,7 @@
 package chsql
 
 import (
+	"math"
 	"slices"
 	"strconv"
 
@@ -190,13 +197,11 @@ import (
 )
 
 // The aliases of the per-row values a native quantile stages
-// ([hqNativeStages]): the rank walk's stop index and the position the answer
-// interpolates in; the tuple a row is reduced to, and each value it holds
+// ([hqNativeStages]): the walk position the answer interpolates in; the tuple a row is reduced to, and each value it holds
 // (output key i is hqNativeKeyAlias+i, a histogram field keeps its column's
 // name after hqNativeFieldAlias); and the bucket bounds computed from them.
 const (
 	hqNativeIdxAlias     = "_cerb_hq_idx"
-	hqNativePosAlias     = "_cerb_hq_pos"
 	hqNativeRowAlias     = "_cerb_hq_row"
 	hqNativeKeyAlias     = "_cerb_hq_key_"
 	hqNativeFieldAlias   = "_cerb_hq_field_"
@@ -243,12 +248,11 @@ func (c hqNativeHelperColumns) field(name string) Frag {
 }
 
 // hqNativeInterpColumns are the staged per-row values the value reads its
-// answer from ([hqNativeBindInterpolation]): the walk position it
-// interpolates in, the fraction into that bucket, and the bounds of that
-// bucket and of the exhausted-walk fallback's edge ([hqBoundLower],
-// [hqBoundUpper], [hqBoundEdge]).
+// answer from ([hqNativeBindInterpolation]): the fraction into the bucket at
+// the stop index, and the bounds of that bucket and of the exhausted-walk
+// fallback's edge ([hqBoundLower], [hqBoundUpper], [hqBoundEdge]).
 type hqNativeInterpColumns struct {
-	pos, frac, bounds hqNativeStaged
+	frac, bounds hqNativeStaged
 }
 
 // emitHistogramQuantileNative renders a chplan.HistogramQuantileNative
@@ -280,6 +284,9 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 		{chplan.HistogramFieldNegativeBucketCounts, &resolved.NegativeBucketCountsColumn, false},
 	}
 	for _, requirement := range fields {
+		if requirement.optional && *requirement.target == "" {
+			continue
+		}
 		column, err := histogramFieldChildColumn("HistogramQuantileNative", h.Input, requirement.field, requirement.optional)
 		if err != nil {
 			return err
@@ -299,7 +306,7 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	row := h.Input.RowType()
 	var constant Frag
 	if h.PhiExpr == nil && hqOutsideDomain(h.Phi) {
-		constant = hqNativeInfinity(InlineLit(h.Phi))
+		constant = hqNativeOutsideDomain(InlineLit(h.Phi))
 	}
 	// The quantile reads its input through the ARRAY JOIN materialization
 	// boundary. When every output key is one of the input's own columns, the
@@ -329,13 +336,14 @@ func (e *emitter) emitHistogramQuantileNative(h *chplan.HistogramQuantileNative)
 	return e.emitSelect(hqNativeQuantileRows(stages, h, constant, nil, published))
 }
 
-// hqOutsideDomain reports whether phi is a level whose quantile is an infinity
-// whatever the histogram holds, an empty one included.
-func hqOutsideDomain(phi float64) bool { return phi < 0 || phi > 1 }
+// hqOutsideDomain reports whether phi is a level the quantile of any
+// histogram, an empty one included, answers alike.
+func hqOutsideDomain(phi float64) bool { return phi < 0 || phi > 1 || math.IsNaN(phi) }
 
-// hqNativeInfinity is the quantile at the level phi outside [0, 1].
-func hqNativeInfinity(phi Frag) Frag {
-	return If(Lt(phi, InlineLit(0)), verbatim("-inf"), verbatim("inf"))
+// hqNativeOutsideDomain is the quantile at the level phi outside [0, 1]: an
+// infinity, or NaN at NaN.
+func hqNativeOutsideDomain(phi Frag) Frag {
+	return Call("multiIf", Lt(phi, InlineLit(0)), verbatim("-inf"), Gt(phi, InlineLit(1)), verbatim("inf"), verbatim("nan"))
 }
 
 // hqUnreadPhi is the level a native quantile whose value nobody reads answers:
@@ -386,6 +394,28 @@ func withoutUnreadValue(n chplan.Node) chplan.Node {
 		}
 	case *chplan.Aggregate:
 		if others := aggregateReads(v, func(f chplan.AggFunc) bool { return f.Alias != hqValueColumn }); readsValue(others) {
+			return n
+		}
+		c := *v
+		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
+			return &c
+		}
+	case *chplan.RangeBucketFanout:
+		others := slices.Clone(v.GroupBy)
+		for _, f := range v.AggFuncs {
+			if f.Alias != hqValueColumn {
+				others = append(others, f.Args...)
+			}
+		}
+		if readsValue(others) {
+			return n
+		}
+		c := *v
+		if c.Input = withoutUnreadValue(v.Input); c.Input != v.Input {
+			return &c
+		}
+	case *chplan.Filter:
+		if readsValue([]chplan.Expr{v.Predicate}) {
 			return n
 		}
 		c := *v
@@ -687,11 +717,9 @@ func hqNativeBoundValue(stages *hqNativeStages, h *chplan.HistogramQuantileNativ
 	return histogramQuantileNativeValueFrag(reduced, helpers), published
 }
 
-// hqNativeBindInterpolation computes where the quantile is read: the walk
-// position the answer interpolates in and the fraction into that bucket — the
-// rank-walk stop bucket, or for phi == 0 / phi == 1 the lowest / highest
-// populated one at the fraction reference's walk reaches there — and the
-// bounds of that bucket and of the exhausted-walk fallback's edge. These are
+// hqNativeBindInterpolation computes where the quantile is read: the fraction
+// into the bucket at the stop index, and the bounds of that bucket and of the
+// exhausted-walk fallback's edge. These are
 // the last readers of the bucket arrays, so the rows are then reduced to keys
 // and the scalars the value reads ([hqNativeStages.reduce]). It answers h and
 // the helper columns over the reduced rows, and the staged keys.
@@ -706,45 +734,24 @@ func hqNativeBoundValue(stages *hqNativeStages, h *chplan.HistogramQuantileNativ
 func hqNativeBindInterpolation(stages *hqNativeStages, h *chplan.HistogramQuantileNative, helpers hqNativeHelperColumns, keys []Frag) (*chplan.HistogramQuantileNative, hqNativeHelperColumns, []hqNativeStaged) {
 	w := newHQNativeWriters(h, helpers)
 	int64Of := func(f Frag) Frag { return Call("toInt64", f) }
-	// bucketIndex is the absolute index k of the bucket at walk position p,
-	// plus upperShift for the index of its upper bound's magnitude on the
-	// positive side (a negative bucket's upper bound is its smaller
-	// magnitude, bound(k)).
-	bucketIndex := func(pos func() Frag, upperShift int64) Frag {
-		negative := Add(int64Of(helpers.field(h.NegativeOffsetColumn)), Paren(Sub(int64Of(w.nLen()), int64Of(pos()))))
-		positive := Add(int64Of(helpers.field(h.PositiveOffsetColumn)), Paren(Sub(int64Of(pos()), Paren(Add(int64Of(w.nLen()), InlineLit(int64(2)-upperShift))))))
-		return If(Lte(pos(), w.nLen()), negative, positive)
+	// bucketIndex is the absolute index k of the bucket at the stop index.
+	negativeOffset := func() Frag { return int64Of(helpers.field(h.NegativeOffsetColumn)) }
+	positiveOffset := func() Frag { return int64Of(helpers.field(h.PositiveOffsetColumn)) }
+	bucketIndex := func() Frag {
+		negative := Add(negativeOffset(), Paren(Sub(int64Of(w.nLen()), int64Of(w.idx()))))
+		positive := Add(positiveOffset(), Paren(Sub(int64Of(w.idx()), Paren(Add(int64Of(w.nLen()), InlineLit(int64(2)))))))
+		return If(Lte(w.idx(), w.nLen()), negative, positive)
 	}
-	// atEdge renders the quantity at phi = 0, at phi = 1 and otherwise; a
-	// literal phi settles which at emit time.
-	atEdge := func(atZero, atOne, otherwise func() Frag) Frag {
-		if h.PhiExpr == nil {
-			switch h.Phi {
-			case 0:
-				return atZero()
-			case 1:
-				return atOne()
-			default:
-				return otherwise()
-			}
-		}
-		return Call("multiIf",
-			Eq(w.phi(), InlineLit(0)), atZero(),
-			Eq(w.phi(), InlineLit(1)), atOne(),
-			otherwise())
-	}
-	// The stop index is the walk position of every literal phi strictly
-	// inside (0, 1); any other phi stages the position it reads.
-	pos := *helpers.idx
-	if h.PhiExpr != nil || h.Phi == 0 || h.Phi == 1 {
-		pos = stages.stage(hqNativePosAlias, atEdge(w.firstPopulated, w.lastPopulated, w.idx))
-	}
-	fraction := atEdge(
-		func() Frag { return w.edgeFraction(w.firstPopulated, true) },
-		func() Frag { return w.edgeFraction(w.lastPopulated, false) },
-		w.fraction,
+	// edgeIndex is the index of the upper bound of the last bucket the walk
+	// yields: going forward the top of the positive ladder, or the negative
+	// bucket nearest zero where no bucket lies above it; going backward the
+	// bottom of the negative ladder, or the first positive bucket.
+	edgeIndex := w.armSelectFiniteSum(
+		If(Gt(w.pLen(), InlineLit(0)), Add(positiveOffset(), int64Of(w.pLen())), negativeOffset()),
+		If(Gt(w.nLen(), InlineLit(0)),
+			Add(negativeOffset(), Paren(Sub(int64Of(w.nLen()), InlineLit(1)))),
+			Add(positiveOffset(), InlineLit(1))),
 	)
-
 	var row hqNativeReduction
 	published := make([]hqNativeStaged, len(keys))
 	for i, key := range keys {
@@ -767,12 +774,11 @@ func hqNativeBindInterpolation(stages *hqNativeStages, h *chplan.HistogramQuanti
 	nLen, pLen := row.keep(hqNativeNLenAlias, w.nLen()), row.keep(hqNativePLenAlias, w.pLen())
 	idx := row.keep(hqNativeIdxAlias, w.idx())
 	bound := hqNativeHelperColumns{idx: &idx, nLen: &nLen, pLen: &pLen}
-	bound.interp.pos = row.keep(hqNativePosAlias, pos.frag())
-	bound.interp.frac = row.keep(hqNativeFracAlias, fraction)
+	bound.interp.frac = row.keep(hqNativeFracAlias, w.fraction())
 	indices := row.keep(hqNativeIndicesAlias, Array(
-		bucketIndex(pos.frag, 0), Add(bucketIndex(pos.frag, 0), InlineLit(1)), bucketIndex(w.edgePos, 1),
+		bucketIndex(), Add(bucketIndex(), InlineLit(1)), edgeIndex,
 	))
-	row.sortBy = hqNativePosAlias
+	row.sortBy = hqNativeIdxAlias
 	// The three bounds come out of one map, which reads each index once
 	// ([chplan.ExponentialBoundLambda]) and takes the scale as a mapped
 	// parameter too: a lambda that read it off the tuple would capture the
@@ -812,9 +818,7 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	posInf := verbatim("inf")
 
 	expr := func(e chplan.Expr) Frag { return func(b *Builder) { _ = b.Expr(e) } }
-	pos := names.pos.frag
-	negative := func(p func() Frag) Frag { return Lte(p(), w.nLen()) }
-	zero := func(p func() Frag) Frag { return Eq(p(), Add(w.nLen(), InlineLit(1))) }
+	negative := func() Frag { return Lte(w.idx(), w.nLen()) }
 
 	// Exponential bucket (reference quantile.go): with the bucket's absolute
 	// bounds read as the reference reads them, and each log2 and the exp2
@@ -829,43 +833,89 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 		return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{names.bounds.expr(), &chplan.LitInt{V: at}}}
 	}
 	share := &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
-		&chplan.Binary{Op: chplan.OpLe, Left: names.pos.expr(), Right: helpers.nLen.expr()},
+		&chplan.Binary{Op: chplan.OpLe, Left: helpers.idx.expr(), Right: helpers.nLen.expr()},
 		&chplan.Binary{Op: chplan.OpSub, Left: &chplan.LitInt{V: 1}, Right: names.frac.expr()},
 		names.frac.expr(),
 	}}
+	// clamped is the magnitude of a bucket's bound nearer zero. Reference
+	// moves such a bound inside the zero bucket out to the threshold
+	// (histogram.allFloatBucketIterator.Next), unless it is 0.
+	clamped := func(at int64) chplan.Expr {
+		if h.ZeroThresholdColumn == "" {
+			return bound(at)
+		}
+		zt := func() chplan.Expr { return &chplan.ColumnRef{Name: h.ZeroThresholdColumn} }
+		return &chplan.FuncCall{Fn: chplan.FnIf, Args: []chplan.Expr{
+			&chplan.Binary{
+				Op:    chplan.OpAnd,
+				Left:  &chplan.Binary{Op: chplan.OpGt, Left: bound(at), Right: &chplan.LitInt{V: 0}},
+				Right: &chplan.Binary{Op: chplan.OpLt, Left: bound(at), Right: zt()},
+			},
+			zt(), bound(at),
+		}}
+	}
 	exponential := expr(chplan.ExponentialInterpolationExpr(
-		bound(hqBoundLower), bound(hqBoundUpper), share,
+		clamped(hqBoundLower), bound(hqBoundUpper), share,
 	))
-	sign := If(negative(pos), InlineLit(float64(-1)), InlineLit(float64(1)))
+	sign := If(negative(), InlineLit(float64(-1)), InlineLit(float64(1)))
 	// Zero bucket: linear interpolation across the clamped band, reference's
 	// `bucket.Lower + (bucket.Upper-bucket.Lower)*fraction`. The band is the
 	// clamped one, so a one-sided distribution never interpolates across
 	// the half of `[-zt, +zt]` it cannot have observed — see zeroBandLower /
-	// zeroBandUpper.
-	zeroInterp := Add(
-		w.zeroBandLower(),
-		Mul(Paren(Sub(w.zeroBandUpper(), w.zeroBandLower())), names.frac.frag()),
+	// zeroBandUpper. Without a stored threshold the band is the point 0.
+	zeroInterp := zeroBandOrigin()
+	if h.ZeroThresholdColumn != "" {
+		zeroInterp = Add(
+			w.zeroBandLower(),
+			Mul(Paren(Sub(w.zeroBandUpper(), w.zeroBandLower())), names.frac.frag()),
+		)
+	}
+	// A bucket whose bound nearer zero underflowed to 0 touches zero, and
+	// reference interpolates any bucket with Lower <= 0 <= Upper linearly:
+	//
+	//	positive [0, u]:  0 + (u - 0) * f
+	//	negative [-u, 0]: -u + (0 - -u) * f
+	touchesZero := Eq(expr(bound(hqBoundLower)), InlineLit(0))
+	linear := Sub(
+		Mul(expr(bound(hqBoundUpper)), names.frac.frag()),
+		If(negative(), expr(bound(hqBoundUpper)), zeroBandOrigin()),
 	)
-	interpolated := If(zero(pos), zeroInterp, Mul(sign, exponential))
+	interpolated := Call("multiIf",
+		Eq(w.idx(), Add(w.nLen(), InlineLit(1))), zeroInterp,
+		touchesZero, linear,
+		Mul(sign, exponential))
 
 	// Exhausted walk: no running count ever reached the rank, which the
 	// index functions report with their "not found" sentinel 0. Reference
 	// answers NaN there only when Sum is NaN (quantile.go's exhausted-walk
 	// fallback to `bucket.Upper`, added for prometheus/prometheus#16578);
 	// with a finite Sum it falls back to the upper bound of the bucket its
-	// iterator was left sitting on, which is the LAST position that iterator
-	// yielded — the top of the walk order going forward, the bottom of it
-	// going backward (the edge position binding). An iterator that yielded
-	// nothing at all leaves reference's `bucket` at its zero value, whose
-	// Upper is 0.
+	// iterator was left sitting on, which is the LAST bucket that iterator
+	// yielded: the top of the walk order going forward, the bottom of it
+	// going backward. The iterator yields every stored exponential bucket, a
+	// zero-count one included (`if bucket.Count == 0 { continue }` skips it only
+	// after assigning it), and the zero bucket only where ZeroCount > 0
+	// (histogram.allFloatBucketIterator.Next). One that yielded nothing at all
+	// leaves reference's `bucket` at its zero value, whose Upper is 0.
 	//
 	// The rank the walk failed to reach is phi * rankBase either way, so the
 	// arm is picked by phi alone here: the Sum-is-NaN override that also
 	// forces the forward arm has already been answered above.
-	edgePos := w.edgePos
-	edgeBound := expr(bound(hqBoundEdge))
-	upperEdge := If(negative(edgePos), Neg(edgeBound), If(zero(edgePos), w.zeroBandUpper(), edgeBound))
-	exhausted := If(w.sumIsNaN(), nan, If(w.emptyWalk(), zeroBandOrigin(), upperEdge))
+	negativeEdge := func() (Frag, Frag) { return Gt(w.nLen(), InlineLit(0)), Neg(expr(clamped(hqBoundEdge))) }
+	zeroEdge := func() (Frag, Frag) { return Gt(helpers.field(h.ZeroCountColumn), InlineLit(0)), w.zeroBandUpper() }
+	positiveEdge := func() (Frag, Frag) { return Gt(w.pLen(), InlineLit(0)), expr(bound(hqBoundEdge)) }
+	firstYielded := func(edges ...func() (Frag, Frag)) Frag {
+		var branches []Frag
+		for _, edge := range edges {
+			present, upper := edge()
+			branches = append(branches, present, upper)
+		}
+		return Call("multiIf", append(branches, zeroBandOrigin())...)
+	}
+	exhausted := If(w.sumIsNaN(), nan, w.armSelectFiniteSum(
+		firstYielded(positiveEdge, zeroEdge, negativeEdge),
+		firstYielded(negativeEdge, zeroEdge, positiveEdge),
+	))
 
 	// Outer chain (`HistogramQuantile` and `bucketQuantile`'s domain guards
 	// in Prometheus quantile.go). Out-of-domain
@@ -878,30 +928,47 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 	// bucket without reaching the rank, which happens whenever the stored
 	// Count exceeds the buckets' combined reach — cerberus issues #2072
 	// and #2405. phi == 0 and phi == 1 are IN domain and read the lowest /
-	// highest populated bucket instead of the walk's stop index (see
-	// hqNativeBindInterpolation), so they never take the exhausted branch.
+	// highest populated bucket (w.idx), so they take the exhausted branch only
+	// where phi == 1 walks forward, under a NaN Sum: the reference's rank is
+	// then Count itself, which NaN observations put past every bucket.
 	//
 	//   if(phi < 0, -inf,
 	//     if(phi > 1, inf,
-	//       if(rankBase = 0, nan,
-	//         if(phi != 0 AND phi != 1 AND idx = 0, exhausted,   (allOf)
+	//       if(rankBase = 0 OR (isNaN(Sum) AND rankBase < 0 AND phi != 1), nan,
+	//         if(phi != 0 AND (phi != 1 OR isNaN(Sum)) AND idx = 0, exhausted,   (allOf)
 	//           interpolated))))
 	//
 	// ClickHouse parses the bare `inf` / `-inf` tokens as Float64.
-	walked := allOf(Neq(w.phi(), InlineLit(0)), Neq(w.phi(), InlineLit(1)), Eq(w.idx(), InlineLit(0)))
+	//
+	// A literal phi inside the domain settles its own comparisons, and its
+	// level emits none of them.
+	//
+	// A negative Count, as `h * -1` holds, is below every rank but that of
+	// phi 1, and the reference caps the walk's count at it.
+	empty := func() Frag { return Eq(w.rankBase(), InlineLit(0)) }
+	belowRank := func(more ...Frag) Frag {
+		return anyOf(empty(), allOf(append([]Frag{Lt(w.rankBase(), InlineLit(0)), w.sumIsNaN()}, more...)...))
+	}
+	notFound := func() Frag { return Eq(w.idx(), InlineLit(0)) }
+	if h.PhiExpr == nil {
+		switch h.Phi {
+		case 0:
+			return If(belowRank(), nan, interpolated)
+		case 1:
+			return If(empty(), nan, If(allOf(notFound(), w.sumIsNaN()), nan, interpolated))
+		default:
+			return If(belowRank(), nan, If(notFound(), exhausted, interpolated))
+		}
+	}
+	walked := allOf(Neq(w.phi(), InlineLit(0)), Or(Neq(w.phi(), InlineLit(1)), w.sumIsNaN()), notFound())
 	core := If(Lt(w.phi(), InlineLit(0)), negInf,
 		If(Gt(w.phi(), InlineLit(1)), posInf,
-			If(Eq(w.rankBase(), InlineLit(0)), nan,
+			If(belowRank(Neq(w.phi(), InlineLit(1))), nan,
 				If(walked, exhausted, interpolated))))
-
-	if h.PhiExpr == nil {
-		return core
-	}
 	// Computed phi can be NaN at runtime (PromQL `scalar()` over zero /
 	// many series); every comparison branch evaluates false on NaN and
 	// the interpolation would walk cum[0] — guard with a leading isNaN →
-	// nan branch (Prom's bucketQuantile NaN-phi contract). The literal
-	// path skips the wrapper so existing fixtures stay byte-stable.
+	// nan branch (Prom's bucketQuantile NaN-phi contract).
 	return If(Call("isNaN", w.phi()), nan, core)
 }
 
@@ -913,13 +980,13 @@ func histogramQuantileNativeValueFrag(h *chplan.HistogramQuantileNative, helpers
 // per-position re-emission.
 type hqNativeWriters struct {
 	phi           func() Frag
+	reversePhi    func() Frag
 	buckets       func() Frag
 	cum           func() Frag
 	revCum        func() Frag
 	rankBase      func() Frag
 	sumIsNaN      func() Frag
 	idx           func() Frag
-	runningCount  func() Frag
 	rebasedRank   func() Frag
 	nLen          func() Frag
 	pLen          func() Frag
@@ -932,11 +999,6 @@ type hqNativeWriters struct {
 	armSelectFiniteSum func(fwd, rev Frag) Frag
 	firstPopulated     func() Frag
 	lastPopulated      func() Frag
-	edgeFraction       func(pos func() Frag, forward bool) Frag
-	firstIterated      func() Frag
-	lastIterated       func() Frag
-	edgePos            func() Frag
-	emptyWalk          func() Frag
 }
 
 // zeroBandOrigin is the float-zero the one-sided zero-band clamp
@@ -1021,7 +1083,7 @@ func attachHQNativeRankWalk(w *hqNativeWriters, h *chplan.HistogramQuantileNativ
 	// index with no remapping.
 	revIdx := func() Frag {
 		return rankWalk("arrayLastIndex", w.revCum(),
-			Gte(BareIdent("c"), Paren(Mul(Paren(Sub(InlineLit(1), w.phi())), w.rankBase()))))
+			Gte(BareIdent("c"), Paren(Mul(w.reversePhi(), w.rankBase()))))
 	}
 	// armSelect picks between the forward arm's and the backward arm's
 	// rendering of one quantity, under exactly the condition reference
@@ -1066,7 +1128,20 @@ func attachHQNativeRankWalk(w *hqNativeWriters, h *chplan.HistogramQuantileNativ
 		if helpers.idx != nil {
 			return helpers.idx.frag()
 		}
-		return armSelect(fwdIdx(), revIdx())
+		if h.PhiExpr != nil {
+			return Call("multiIf",
+				Eq(w.phi(), InlineLit(0)), w.firstPopulated(),
+				allOf(Eq(w.phi(), InlineLit(1)), Not(w.sumIsNaN())), w.lastPopulated(),
+				armSelect(fwdIdx(), revIdx()))
+		}
+		switch h.Phi {
+		case 0:
+			return w.firstPopulated()
+		case 1:
+			return If(w.sumIsNaN(), fwdIdx(), w.lastPopulated())
+		default:
+			return armSelect(fwdIdx(), revIdx())
+		}
 	}
 	// runningCount is reference Prometheus's `count` accumulator AT the
 	// bucket its rank walk broke on: the running total the walk had
@@ -1095,10 +1170,8 @@ func attachHQNativeRankWalk(w *hqNativeWriters, h *chplan.HistogramQuantileNativ
 	// cum[idx] at or above buckets[idx], the clamp above can pull it below
 	// for a row whose stored Count is smaller than one of its own buckets.
 	// UInt64 wraps there; Float64 gives reference's negative.
-	w.runningCount = func() Frag {
-		return Call("toFloat64", Call("least",
-			armSelect(Subscript(w.cum(), w.idx()), Subscript(w.revCum(), w.idx())),
-			w.rankBase()))
+	runningCount := func(accumulated func() Frag) Frag {
+		return Call("toFloat64", Call("least", Subscript(accumulated(), w.idx()), w.rankBase()))
 	}
 	// rebasedRank is reference's `rank` after it has been rebased into
 	// the stop bucket — the fraction's NUMERATOR (quantile.go's `rank`
@@ -1126,8 +1199,8 @@ func attachHQNativeRankWalk(w *hqNativeWriters, h *chplan.HistogramQuantileNativ
 	w.rebasedRank = func() Frag {
 		stopCount := Subscript(w.buckets(), w.idx())
 		return armSelect(
-			Sub(Paren(Mul(w.phi(), w.rankBase())), Paren(Sub(w.runningCount(), stopCount))),
-			Sub(w.runningCount(), Paren(Mul(Paren(Sub(InlineLit(1), w.phi())), w.rankBase()))),
+			Sub(Paren(Mul(w.phi(), w.rankBase())), Paren(Sub(runningCount(w.cum), stopCount))),
+			Sub(runningCount(w.revCum), Paren(Mul(w.reversePhi(), w.rankBase()))),
 		)
 	}
 }
@@ -1149,6 +1222,13 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 			return func(b *Builder) { _ = b.Expr(h.PhiExpr) }
 		}
 		return InlineLit(h.Phi)
+	}
+	// reversePhi is 1 - phi, the share of Count the reverse walk ranks.
+	w.reversePhi = func() Frag {
+		if h.PhiExpr != nil {
+			return Paren(Sub(InlineLit(1), w.phi()))
+		}
+		return InlineLit(1 - h.Phi)
 	}
 	// buckets = arrayConcat(
 	//             arrayReverse(NegativeBucketCounts),
@@ -1194,47 +1274,6 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 	}
 	w.nLen = length(helpers.nLen, nbc)
 	w.pLen = length(helpers.pLen, pbc)
-	// first / last position the reference all-bucket iterator YIELDS, in the
-	// same concatenated walk order every index in this file is expressed in.
-	// These are the ARRAY ends, not the populated ones w.firstPopulated /
-	// w.lastPopulated find: reference's iterator yields an explicitly stored
-	// zero-count exponential bucket like any other, and the rank loop's
-	// `if bucket.Count == 0 { continue }` skips it only AFTER assigning it to
-	// `bucket`. The one bucket the iterator can withhold is the zero bucket,
-	// which it emits only when ZeroCount > 0
-	// (histogram.allFloatBucketIterator.Next).
-	w.lastIterated = func() Frag {
-		return If(
-			Gt(w.pLen(), InlineLit(0)),
-			Add(Add(w.nLen(), InlineLit(1)), w.pLen()),
-			If(Gt(helpers.field(zc), InlineLit(0)), Add(w.nLen(), InlineLit(1)), w.nLen()),
-		)
-	}
-	// Position 1 is the most-negative bucket when the histogram has one and
-	// the zero bucket otherwise; with neither, the walk starts at the first
-	// positive bucket, which sits at position 2 since nlen is 0 there.
-	w.firstIterated = func() Frag {
-		return If(
-			Or(Gt(w.nLen(), InlineLit(0)), Gt(helpers.field(zc), InlineLit(0))),
-			InlineLit(1),
-			InlineLit(2),
-		)
-	}
-	// edgePos is the position reference's iterator is left on by a walk that
-	// exhausts every bucket with a finite Sum.
-	w.edgePos = func() Frag { return w.armSelectFiniteSum(w.lastIterated(), w.firstIterated()) }
-	// emptyWalk: the iterator yields no bucket at all — both bucket arrays
-	// empty and the zero bucket unpopulated. Reference's `bucket` variable is
-	// then still its zero value, whose Upper is 0. Reachable with a non-zero
-	// Count: a histogram that observed only +Inf counts the observation
-	// without landing it in any bucket.
-	w.emptyWalk = func() Frag {
-		return allOf(
-			Eq(w.nLen(), InlineLit(0)),
-			Eq(w.pLen(), InlineLit(0)),
-			Eq(helpers.field(zc), InlineLit(0)),
-		)
-	}
 	// first / last POPULATED position in the same concatenated walk order
 	// `cum` uses, so they index into the identical bucket geometry the
 	// interpolation branches read. Reference Prometheus's rank walk skips
@@ -1293,25 +1332,14 @@ func newHQNativeWriters(h *chplan.HistogramQuantileNative, helpers hqNativeHelpe
 		)
 	}
 	w.zeroBandUpper = func() Frag {
+		if zt == "" {
+			return zeroBandOrigin()
+		}
 		return If(
 			allOf(Eq(w.pLen(), InlineLit(0)), Gt(w.nLen(), InlineLit(0))),
 			zeroBandOrigin(),
 			w.zt(),
 		)
-	}
-	// edgeFraction is the fraction reference's walk reaches in the bucket at
-	// walk position pos when phi == 0 (forward, the lowest populated bucket)
-	// or phi == 1 (backward, the highest populated one): the same rebasing
-	// as w.rebasedRank over the running count the walk holds there, which is
-	// that bucket's own count, clamped to rankBase.
-	w.edgeFraction = func(pos func() Frag, forward bool) Frag {
-		count := Subscript(w.buckets(), pos())
-		running := Call("toFloat64", Call("least", Subscript(w.buckets(), pos()), w.rankBase()))
-		rebased := Sub(running, Paren(Mul(Paren(Sub(InlineLit(1), w.phi())), w.rankBase())))
-		if forward {
-			rebased = Sub(Paren(Mul(w.phi(), w.rankBase())), Paren(Sub(running, Subscript(w.buckets(), pos()))))
-		}
-		return Div(Paren(rebased), count)
 	}
 	// fraction = rebasedRank / bucketCount(idx), both in the rank-walk stop
 	// bucket.

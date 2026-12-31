@@ -786,10 +786,23 @@ func histogramBucketFanoutOver(
 	ctx lowerCtx,
 ) chplan.Node {
 	fanoutGroupBy := canonicalGroupKeyExprs(userGroupBy, s)
-	rawSide = closeRangeBucketFanoutInput(rawSide, s.TimestampColumn, fanoutGroupBy, aggFuncs)
+	rows := closeRangeBucketFanoutInput(rawSide, s.TimestampColumn, fanoutGroupBy, aggFuncs)
+	return rangeBucketFanoutOver(rows, win, fanoutGroupBy, userAliases, aggFuncs, s, ctx)
+}
 
+// rangeBucketFanoutOver is the fan-out node over rows, which publish the
+// columns fanoutGroupBy and aggFuncs read ([closeRangeBucketFanoutInput]).
+func rangeBucketFanoutOver(
+	rows chplan.Node,
+	win histogramWindow,
+	fanoutGroupBy []chplan.Expr,
+	userAliases []string,
+	aggFuncs []chplan.AggFunc,
+	s schema.Metrics,
+	ctx lowerCtx,
+) chplan.Node {
 	return &chplan.RangeBucketFanout{
-		Input:    rawSide,
+		Input:    rows,
 		Start:    ctx.start.UTC(),
 		End:      ctx.end.UTC(),
 		Step:     ctx.step,
@@ -852,7 +865,7 @@ func buildLatestHistogramBucketFanout(
 // Scan schema is not sufficient even when the storage names happen to match.
 // The matcher Filter remains below this projection and can still read every
 // storage column it needs.
-func closeRangeBucketFanoutInput(input chplan.Node, timestamp string, groupBy []chplan.Expr, aggFuncs []chplan.AggFunc) chplan.Node {
+func closeRangeBucketFanoutInput(input chplan.Node, timestamp string, groupBy []chplan.Expr, aggFuncs []chplan.AggFunc) *chplan.Project {
 	names := make([]string, 0, 1+len(groupBy)+len(aggFuncs))
 	seen := make(map[string]struct{})
 	add := func(name string) {
