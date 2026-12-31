@@ -581,6 +581,12 @@ The `Probe` column is the exact query the ledger evaluates for that symbol.
 
 <!-- END AUTOGEN: coverage-tables -->
 
+A LogQL `line_format` or `label_format` template that ClickHouse cannot
+reproduce exactly answers 400 `invalid line template`: `range`, `define` /
+`template`, `fromJson`, `now`, `addf` / `subf` / `mulf` / `divf`, a `printf`
+float verb with a precision, a regular expression that can match the empty
+string, and a regular expression or time layout read from the line.
+
 ## See also
 
 - [`test-strategy.md`](test-strategy.md#layer-6d--function-surface-parity-ledger)

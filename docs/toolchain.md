@@ -282,11 +282,10 @@ the minimum moves to the next oldest supported LTS line. `versions.yaml`
 the Prometheus differential corpus on that line.
 `.github/scripts/clickhouse-version-sync.mjs` holds the three equal.
 
-A server below the minimum is unsupported. cerberus v1.25.0 starts against it
-with a warning ([Supported ClickHouse versions](operations.md#supported-clickhouse-versions));
-the boot requirements check refuses only servers below
-`boot_floor_clickhouse` (24.8, `internal/preflight` `minCHBase`). cerberus
-v1.26.0 refuses every server below the minimum.
+cerberus refuses to start against a server below the minimum
+([Supported ClickHouse versions](operations.md#supported-clickhouse-versions)).
+`versions.yaml` `probe_fallback_clickhouse` (24.8) is the version cerberus
+assumes for a server it cannot reach.
 
 ## chDB
 

@@ -235,11 +235,8 @@ was written in.
 
 **ClickHouse 26.3+.** The minimum supported ClickHouse version is the oldest
 LTS line upstream ClickHouse still supports, and moves with it. Servers older
-than 26.3 are unsupported. cerberus v1.25.0 still starts against one, logs a
-WARN naming the server's version and the minimum, and counts such nodes on
-`cerberus_clickhouse_unsupported_nodes` and in `/info`
-(`clickhouse.unsupportedNodes`); cerberus v1.26.0 refuses to start against
-them. The differential harnesses execute on ClickHouse 26.8, and the floor
+than 26.3 are unsupported, and cerberus refuses to start against one
+([Supported ClickHouse versions](docs/operations.md#supported-clickhouse-versions)). The differential harnesses execute on ClickHouse 26.8, and the floor
 lane runs the Prometheus corpus on 26.3.
 
 You do not have to tune for your server version. The optimization

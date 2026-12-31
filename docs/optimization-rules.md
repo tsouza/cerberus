@@ -50,8 +50,8 @@ exceeds the quickstart's ClickHouse version, bump the quickstart
 reference to a version that supports it, and update the central versions file
 (`versions.yaml`). `versions.yaml` is the single source of truth for the
 ClickHouse versions the deployment surface depends on (`min_clickhouse` =
-the minimum supported version, `boot_floor_clickhouse` = the preflight boot
-floor, `quickstart_clickhouse` = the demo, chart, migration and
+the minimum supported version, `probe_fallback_clickhouse` = the version
+assumed for an unreachable server, `quickstart_clickhouse` = the demo, chart, migration and
 compatibility image line, `chdb_substrate` = the in-process chDB engine); the
 per-feature floors stay in
 `internal/chopt/registry.go` and are NOT duplicated there. The
