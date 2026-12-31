@@ -481,23 +481,16 @@ func isComparison(op chplan.BinaryOp) bool {
 //   - Everything else (instant RangeWindow, the synthetic literal, an
 //     instant `vector(n)`): only (ResourceAttributes, Value)
 //     are in scope; anchor the synthesised timestamp at the request End
-//     when one is known (mirroring [Lang.ProjectSamples] and
-//     [wrapVectorAggregateForSample]) and fall back to `now64(9)` for a
-//     bare lowering with no window. A zero-width range query
-//     (start == end) relies on that anchoring: `now64(9)` lands outside
-//     the request window and toMatrixStepGrid's [start, end] clip drops
-//     the only sample (issue #5174).
+//     when one is known (issue #5174), falling back to `now64(9)` only
+//     for a bare lowering with no window.
 type logSampleShape struct {
 	metricName chplan.Expr
 	attrsCol   string
 	valueCol   string
 	timeExpr   chplan.Expr
 	// hasNativeTime reports whether timeExpr forwards a real per-row
-	// timestamp column the inner plan exposes (a vector-aggregate
-	// `TimeUnix` or a matrix `anchor_ts`) rather than a synthesised
-	// request-End / `now64(9)` timestamp. Callers that anchor instant
-	// samples at the request window (e.g. the variant lowering) gate on
-	// this so they only override the synthetic-now case.
+	// timestamp column (vector-aggregate `TimeUnix` or matrix
+	// `anchor_ts`) rather than a synthesised request-End / `now64(9)`.
 	hasNativeTime bool
 }
 
@@ -516,11 +509,9 @@ func logSampleColumns(inner chplan.Node, s schema.Logs, end time.Time) (logSampl
 			hasNativeTime: true,
 		}, nil
 	}
-	// Anchor the synthesised instant sample at the request End when one is
-	// known, mirroring [Lang.ProjectSamples] and [wrapVectorAggregateForSample].
-	// A zero-width range query (start == end) has no per-anchor column to
-	// forward, and a wall-clock `now64(9)` lands outside the request window,
-	// where toMatrixStepGrid's [start, end] clip drops it (issue #5174).
+	// Anchor the synthesised instant sample at the request End when known;
+	// `now64(9)` lands outside a zero-width window and is clipped away
+	// (issue #5174).
 	tsExpr := chplan.Expr(chplan.NowNano())
 	if !end.IsZero() {
 		tsExpr = timeLiteralExpr(end)

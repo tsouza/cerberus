@@ -2,13 +2,7 @@
 
 // chDB-backed reproduction for cerberus issue #5174: a LogQL range query
 // with start == end must answer the single anchor for metric expressions
-// over a metric query (X*2, X/X, label_replace(X)), not just the bare X.
-//
-// Reference Loki accepts start == end and evaluates the expression at the
-// single anchor. Before the fix the bare range aggregation answered 1
-// series (the instant pipeline anchors at the request End) while every
-// expression wrapping it answered [] — the wrap layers synthesised a
-// `now64(9)` timestamp that toMatrixStepGrid's [start, end] clip dropped.
+// (X*2, X/X, label_replace(X)), not just the bare X.
 package loki_test
 
 import (
@@ -27,12 +21,10 @@ import (
 	"github.com/tsouza/cerberus/internal/schema"
 )
 
-// issue5174Anchor is the single evaluation instant for the zero-width
-// queries. Seed lines sit inside the 11m lookback window ending there.
 var issue5174Anchor = time.Date(2026, 6, 1, 0, 10, 0, 0, time.UTC)
 
-// issue5174Seed plants job=z1 log lines whose Body carries `n=<val>` so
-// `| logfmt | unwrap n [11m]` extracts numeric values.
+// issue5174Seed plants job=z1 lines whose Body carries `n=<val>` for
+// `| logfmt | unwrap n [11m]`.
 func issue5174Seed() string {
 	rows := []string{
 		fmt.Sprintf("    (toDateTime64('%s', 9), 'n=5 level=info', map('job', 'z1'))",
@@ -44,8 +36,8 @@ func issue5174Seed() string {
 		rows[0] + ",\n" + rows[1] + ";"
 }
 
-// issue5174RangeSeriesCount drives /loki/api/v1/query_range for query over
-// [start, end] at the given step and returns the number of returned series.
+// issue5174RangeSeriesCount returns the series count for query over
+// [start, end] at step.
 func issue5174RangeSeriesCount(t *testing.T, srv *httptest.Server, query string, start, end time.Time, step time.Duration) int {
 	t.Helper()
 
@@ -72,8 +64,7 @@ func issue5174RangeSeriesCount(t *testing.T, srv *httptest.Server, query string,
 	return len(out.Data.Result)
 }
 
-// TestIssue5174ZeroWidthRangeMetricExpressions pins the #5174 contract:
-// at start == end every metric expression form answers the single anchor.
+// TestIssue5174ZeroWidthRangeMetricExpressions pins the #5174 contract.
 func TestIssue5174ZeroWidthRangeMetricExpressions(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, issue5174Seed())
@@ -104,9 +95,7 @@ func TestIssue5174ZeroWidthRangeMetricExpressions(t *testing.T) {
 	}
 }
 
-// TestIssue5174NonZeroWidthRangeUnchanged guards against over-fixing: a
-// normal start < end range query still answers a non-empty matrix for the
-// same expressions.
+// TestIssue5174NonZeroWidthRangeUnchanged guards against over-fixing.
 func TestIssue5174NonZeroWidthRangeUnchanged(t *testing.T) {
 	c := chclienttest.NewChDB(t)
 	c.Seed(t, issue5174Seed())
