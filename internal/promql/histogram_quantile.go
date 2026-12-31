@@ -438,8 +438,13 @@ func lowerHistogramKernelAggShape(c *parser.Call, arg parser.Expr, shape histogr
 // lowerHistogramKernelBare is lowerHistogramQuantile's bare-selector path
 // over vs, with phi the kernel's lowered scalars: the exponential-histogram
 // quantile (or, for a fraction, lowerNativeHistogramValueFn) over a native
-// histogram, the classic kernel over the selector's bucket arrays otherwise.
+// histogram, the classic kernel over the selector's bucket arrays otherwise,
+// and a fraction over a selector of no one name reads both.
 func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	if phi.fraction != nil && hasUnpinnedMetricNameMatcher(vs.LabelMatchers) &&
+		expHistogramLoweringAvailable(s, ctx) && !ctx.unreadTable(s.ExpHistogramTable) {
+		return lowerHistogramFractionUnpinned(c, vs, phi, s, ctx)
+	}
 	if s.IsExpHistogramMetric(vs.Name) {
 		if phi.fraction != nil {
 			return lowerNativeHistogramValueFn(c, s, ctx)
@@ -466,6 +471,95 @@ func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phi
 		return lowerHistogramQuantileNative(vs, phi, s, ctx)
 	}
 
+	return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+}
+
+// lowerHistogramFractionUnpinned is histogram_fraction over a selector whose
+// `__name__` matchers pin no one name: the fraction of every classic
+// histogram and of every native one it selects, which the two tables hold
+// apart. Both drop their name, so a classic and a native histogram of one
+// label set are two series Prometheus refuses to answer in one vector.
+//
+// A subquery's inner selection answers a row per stored sample here, not per
+// step, and the subquery picks each step's; there the union carries no such
+// check.
+//
+// A selector whose names are all known reads one kind alone where none of
+// them can name the other ([histogramKindsNamed]).
+func lowerHistogramFractionUnpinned(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	namesClassic, namesNative := histogramKindsNamed(vs.LabelMatchers)
+	if !namesNative {
+		return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+	}
+	native, err := lowerNativeHistogramValueFn(c, s, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !namesClassic || ctx.unreadTable(s.HistogramTable) {
+		return native, nil
+	}
+	classic, err := lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+	if err != nil {
+		return nil, err
+	}
+	union := &chplan.UnionAll{Inputs: []chplan.Node{classic, native}}
+	if ctx.inRangeVector {
+		return union, nil
+	}
+	attributes, timestamp := &chplan.ColumnRef{Name: s.AttributesColumn}, &chplan.ColumnRef{Name: s.TimestampColumn}
+	guarded := &chplan.Aggregate{
+		Roles:          metricRoles(s),
+		Input:          union,
+		GroupBy:        []chplan.Expr{attributes},
+		GroupByAliases: []string{s.AttributesColumn},
+		AggFuncs: []chplan.AggFunc{
+			{Fn: chplan.FnAny, Args: []chplan.Expr{&chplan.ColumnRef{Name: s.ValueColumn}}, Alias: s.ValueColumn},
+		},
+		Having: duplicateLabelsetRowCountGuardExpr(),
+	}
+	if rangeGridShapeFor(vs, ctx) == gridSingleAnchor {
+		// Each half stamps the instant it evaluates at itself.
+		guarded.AggFuncs = append(guarded.AggFuncs, chplan.AggFunc{Fn: chplan.FnAny, Args: []chplan.Expr{timestamp}, Alias: s.TimestampColumn})
+	} else {
+		guarded.GroupBy = append(guarded.GroupBy, timestamp)
+		guarded.GroupByAliases = append(guarded.GroupByAliases, s.TimestampColumn)
+	}
+	return &chplan.Project{
+		Roles: metricRoles(s),
+		Input: guarded,
+		Projections: []chplan.Projection{
+			{Expr: &chplan.LitString{V: ""}, Alias: s.MetricNameColumn},
+			{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+			{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
+			{Expr: &chplan.ColumnRef{Name: s.ValueColumn}, Alias: s.ValueColumn},
+		},
+	}, nil
+}
+
+// histogramKindsNamed reports which histograms the `__name__` matchers can
+// name: a classic one by its `_bucket` series, as a pinned selector names it,
+// and a native one by any other name. Both, unless a regular expression that
+// matches a finite set of names rules one out.
+func histogramKindsNamed(matchers []*labels.Matcher) (classic, native bool) {
+	classic, native = true, true
+	for _, m := range matchers {
+		if m.Name != model.MetricNameLabel || m.Type != labels.MatchRegexp {
+			continue
+		}
+		names := m.SetMatches()
+		if len(names) == 0 {
+			continue
+		}
+		isBucket := func(name string) bool { return strings.HasSuffix(name, bucketSuffix) }
+		classic = classic && slices.ContainsFunc(names, isBucket)
+		native = native && slices.ContainsFunc(names, func(name string) bool { return !isBucket(name) })
+	}
+	return classic, native
+}
+
+// lowerHistogramKernelBareClassic is [lowerHistogramKernelBare] over the
+// classic bucket arrays vs selects.
+func lowerHistogramKernelBareClassic(vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	// Range mode: build a per-step plan that fans the classic-histogram
 	// bucket array forward through a StepGrid + LWR window so each step
 	// in `[start, end]` emits its own quantile row. Pool-AK flagged the
@@ -1718,9 +1812,7 @@ func (sh classicBucketShaping) reshape(
 	if sh.sumMap {
 		mergedExpr = classicBucketSumMapMergedExpr()
 	}
-	merged := make([]chplan.Projection, 0, len(passthrough)+1)
-	merged = append(merged, passthrough...)
-	merged = append(merged, chplan.Projection{Expr: mergedExpr, Alias: hqAggMergedAlias})
+	merged := append(slices.Clone(passthrough), chplan.Projection{Expr: mergedExpr, Alias: hqAggMergedAlias})
 
 	// Layer 2: the ladder and the layout unpacked into the BucketCounts /
 	// ExplicitBounds slots HistogramQuantile reads.
@@ -2008,7 +2100,7 @@ func lowerHistogramQuantileHistogramValuedArg(
 // from hp's GroupByAliases, which every histogram-valued lowering
 // threads from the ORIGINAL schema unchanged (nativeHistogramProjection).
 func lowerHistogramQuantileNativeOverProjection(hp chplan.Node, phi phiArg, s schema.Metrics) chplan.Node {
-	histSchema := histogramProjectionSchema(s)
+	histSchema := storedThresholdSchema(histogramProjectionSchema(s), s)
 	hq := &chplan.HistogramQuantileNative{
 		Input:                      hp,
 		Phi:                        phi.lit,

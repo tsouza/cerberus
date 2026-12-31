@@ -112,6 +112,12 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	if err != nil {
 		return err
 	}
+	probeInner, probeInput := inner, fanoutProbeInput(r.Input, inputTimestamp)
+	if probeInput != r.Input {
+		if probeInner, err = e.subqueryFrag(probeInput); err != nil {
+			return err
+		}
+	}
 
 	tsIdent := func(b *Builder) { b.Ident(inputTimestamp) }
 
@@ -128,14 +134,14 @@ func (e *emitter) emitRangeBucketFanout(r *chplan.RangeBucketFanout) error {
 	// what keeps each hoisted key's expression rendered ONCE in the
 	// statement rather than once per embedded copy of the fan-out.
 	anchorFrag := lwrAnchorFanoutFrag(gridBase, shiftBase, tsIdent, stepNS, lookbackNS, numAnchors)
-	newFanout := func() *QueryBuilder {
-		sb := NewQuery().From(inner)
+	newFanout := func(from Frag) *QueryBuilder {
+		sb := NewQuery().From(from)
 		sb.Select(Star())
 		sb.Select(RawAs(anchorFrag, r.AnchorAlias))
 		return sb
 	}
-	fanout := newFanout()
-	probeFanout := newFanout()
+	fanout := newFanout(inner)
+	probeFanout := newFanout(probeInner)
 
 	// Issue #3551: materialize every ALIASED GroupBy entry here too, under
 	// its own synthetic per-index column ([rangeBucketFanoutGroupKeyAlias]),
@@ -664,4 +670,27 @@ func rangeBucketFanoutPartialGroupsProbe(source, anchor Frag, aggFuncs []chplan.
 		Mul(InlineLit(partialGroupUnitsPerWidth), Col(partialGroupsWidthAlias)),
 	)), "n"))
 	return total, nil
+}
+
+// fanoutProbeInput is input as the row-count probe reads it. The probe counts
+// the anchors of each row's timestamp, so of a projection that walks each
+// row's buckets it needs the timestamp alone: ClickHouse analyses the walk
+// before it drops it. Any other input is read as it is.
+func fanoutProbeInput(input chplan.Node, timestamp string) chplan.Node {
+	project, ok := input.(*chplan.Project)
+	if !ok {
+		return input
+	}
+	var probed []chplan.Projection
+	computes := false
+	for _, projection := range project.Projections {
+		if projection.Alias == timestamp {
+			probed = []chplan.Projection{projection}
+		}
+		computes = computes || walksBuckets(projection.Expr)
+	}
+	if probed == nil || !computes {
+		return input
+	}
+	return &chplan.Project{Input: project.Input, Projections: probed, Roles: project.Roles}
 }

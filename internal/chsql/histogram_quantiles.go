@@ -213,6 +213,9 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 		{chplan.HistogramFieldNegativeBucketCounts, &h.NegativeBucketCountsColumn, false},
 	}
 	for _, requirement := range fields {
+		if requirement.optional && *requirement.target == "" {
+			continue
+		}
 		column, err := histogramFieldChildColumn("HistogramQuantilesNative", h.Input, requirement.field, requirement.optional)
 		if err != nil {
 			return err
@@ -239,7 +242,7 @@ func (e *emitter) emitHistogramQuantilesNative(q *chplan.HistogramQuantilesNativ
 	}}
 	var constant Frag
 	if !slices.ContainsFunc(q.Levels, func(l chplan.HistogramQuantileLevel) bool { return !hqOutsideDomain(l.Phi) }) {
-		constant = hqNativeInfinity(TupleIndex(Col(hqLevelColumn), hqLevelPhiAt))
+		constant = hqNativeOutsideDomain(TupleIndex(Col(hqLevelColumn), hqLevelPhiAt))
 	}
 	levels := func(from Frag) Frag {
 		return Subquery(NewQuery().Select(Star(), As(Call("arrayJoin", Call("arrayZip", hqLevelLabels(q.Levels), hqLevelPhis(q.Levels))), hqLevelColumn)).From(from))

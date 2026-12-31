@@ -50,80 +50,69 @@ const (
 
 // The staged columns the value reads once the row is reduced.
 const (
+	hqStagedIdx  = "`_cerb_hq_idx`"
 	hqStagedNLen = "`_cerb_hq_nlen`"
 	hqStagedPLen = "`_cerb_hq_plen`"
 	hqStagedSum  = "`_cerb_hq_field_Sum`"
 	hqStagedZero = "`_cerb_hq_field_ZeroCount`"
 )
 
-// hqExhaustedFiniteSumHead is the exhausted-walk branch up to the fallback's
-// walk position: Sum not NaN, the iterator yielded at least one bucket, and
-// the fallback reads the upper edge at edge, the position armSelectFiniteSum
-// chose. The position is written out where it is read, so the assertions
-// below anchor on this head and read the arm selection and nothing else.
-func hqExhaustedFiniteSumHead(edge string) string {
-	return "if(isNaN(" + hqStagedSum + "), nan, " +
-		"if(if(" + hqStagedNLen + " = 0, if(" + hqStagedPLen + " = 0, " + hqStagedZero + " = 0, 0), 0), 0., " +
-		"if(" + edge + " <= " + hqStagedNLen + ", "
+// The bound the exhausted walk's fallback reads, in the staged bounds.
+const hqStagedEdge = "arrayElement(`_cerb_hq_bounds`, ?)"
+
+// hqExhaustedWalk is the exhausted-walk branch: NaN for a NaN Sum, and
+// otherwise the upper bound of the last bucket the walk yields, the first of
+// edges its histogram has, or 0 where it has none.
+func hqExhaustedWalk(edges ...string) string {
+	return "if(" + hqStagedIdx + " = 0, if(isNaN(" + hqStagedSum + "), nan, multiIf(" + strings.Join(edges, ", ") + ", 0.)), "
 }
 
-// The forward arm's fallback position: w.lastIterated, the top of the walk
-// order.
-func hqLastIteratedEdge() string {
-	return "if(" + hqStagedPLen + " > 0, " + hqStagedNLen + " + 1 + " + hqStagedPLen + ", " +
-		"if(" + hqStagedZero + " > 0, " + hqStagedNLen + " + 1, " + hqStagedNLen + "))"
-}
+// The three buckets a walk can end on, each under the test that the walk
+// yields it, over a schema that stores no zero threshold.
+const (
+	hqPositiveEdge = hqStagedPLen + " > 0, " + hqStagedEdge
+	hqZeroEdge     = hqStagedZero + " > 0, 0."
+	hqNegativeEdge = hqStagedNLen + " > 0, -" + hqStagedEdge
+)
 
-// The backward arm's fallback position: w.firstIterated, the bottom of the
-// walk order.
-func hqFirstIteratedEdge() string {
-	return "if(" + hqStagedNLen + " > 0 OR " + hqStagedZero + " > 0, 1, 2)"
-}
-
-// TestMutation_HQNativeArmSelectFiniteSum_ForwardBelowReverseWalkPhi pins the
-// exhausted-walk fallback for a literal phi BELOW reverseWalkPhi: reference
-// Prometheus walks forward there, so the bucket its iterator is left sitting
-// on is the LAST one the walk order yields, and the arm must be resolved at
-// emit time — a literal phi is query shape, not per-row data, so no runtime
-// branch belongs in the SQL.
+// TestMutation_HQNativeArmSelectFiniteSum pins the exhausted-walk fallback of
+// a literal phi: the reference walks forward below reverseWalkPhi and backward
+// from it on (`q < 0.5`), so the bucket its iterator is left on is the topmost
+// or the bottommost one. The arm is resolved at emit time, a literal phi being
+// query shape and not data, in the branch and in the index of the bound it
+// reads.
 //
 // Kills, in
 // histogram_quantile_native.go:`w.armSelectFiniteSum = func(fwd, rev Frag) Frag`,
-// the CONDITIONALS_NEGATION on `h.Phi < reverseWalkPhi` (-> `>=`), which picks
-// the backward arm's firstIterated edge for phi = 0.25, and the
-// CONDITIONALS_NEGATION on `h.PhiExpr == nil` (-> `!= nil`), which drops
-// through to the computed-phi form and emits a runtime `if(0.25 < 0.5, …)`
-// over two arms, so neither arm directly follows the exhausted-walk head.
-func TestMutation_HQNativeArmSelectFiniteSum_ForwardBelowReverseWalkPhi(t *testing.T) {
+// every mutant of `h.Phi < reverseWalkPhi` (phi at the boundary tells `<=`
+// apart) and the negation of `h.PhiExpr == nil`, which emits a runtime
+// `if(0.25 < 0.5, …)` over both arms.
+func TestMutation_HQNativeArmSelectFiniteSum(t *testing.T) {
 	t.Parallel()
 
-	sql := emitNodeSQL(t, hqNativeMutationPlan(0.25))
-	if !strings.Contains(sql, hqExhaustedFiniteSumHead(hqLastIteratedEdge())) {
-		t.Fatalf("a literal phi below reverseWalkPhi must resolve the exhausted-walk fallback to the "+
-			"forward arm's lastIterated edge at emit time, got %q", sql)
-	}
-}
-
-// TestMutation_HQNativeArmSelectFiniteSum_BackwardAtReverseWalkPhi pins the
-// BOUNDARY of the same choice. reverseWalkPhi is reference Prometheus's own
-// `q < 0.5` test, so phi EQUAL to it belongs to the backward arm — its
-// fallback edge is the FIRST position the walk order yields.
-//
-// Kills, in the same
-// histogram_quantile_native.go:`w.armSelectFiniteSum = func(fwd, rev Frag) Frag`,
-// the CONDITIONALS_BOUNDARY on `h.Phi < reverseWalkPhi` (-> `<=`), the only
-// mutant that changes behaviour at exactly phi == 0.5, and again its
-// CONDITIONALS_NEGATION (`>=`, also forward here) and the
-// CONDITIONALS_NEGATION on `h.PhiExpr == nil` (which emits the runtime
-// `if(0.5 < 0.5, …)` form instead, so the backward arm is followed by the
-// runtime if's closing parenthesis, not directly by the head's comparison).
-func TestMutation_HQNativeArmSelectFiniteSum_BackwardAtReverseWalkPhi(t *testing.T) {
-	t.Parallel()
-
-	sql := emitNodeSQL(t, hqNativeMutationPlan(reverseWalkPhi))
-	if !strings.Contains(sql, hqExhaustedFiniteSumHead(hqFirstIteratedEdge())) {
-		t.Fatalf("a literal phi AT reverseWalkPhi must resolve the exhausted-walk fallback to the "+
-			"backward arm's firstIterated edge at emit time, got %q", sql)
+	negative, positive := hqNativeField(hqFieldNegative), hqNativeField(hqFieldPositive)
+	negativeOffset, positiveOffset := "toInt64("+hqNativeField(hqFieldNegative-1)+")", "toInt64("+hqNativeField(hqFieldPositive-1)+")"
+	for name, tc := range map[string]struct {
+		phi         float64
+		walk, index string
+	}{
+		"forward below": {
+			0.25,
+			hqExhaustedWalk(hqPositiveEdge, hqZeroEdge, hqNegativeEdge),
+			", if(length(" + positive + ") > 0, " + positiveOffset + " + toInt64(length(" + positive + ")), " + negativeOffset + ")]",
+		},
+		"backward at": {
+			reverseWalkPhi,
+			hqExhaustedWalk(hqNegativeEdge, hqZeroEdge, hqPositiveEdge),
+			", if(length(" + negative + ") > 0, " + negativeOffset + " + (toInt64(length(" + negative + ")) - 1), " + positiveOffset + " + 1)]",
+		},
+	} {
+		sql := emitNodeSQL(t, hqNativeMutationPlan(tc.phi))
+		for _, want := range []string{tc.walk, tc.index} {
+			if !strings.Contains(sql, want) {
+				t.Errorf("%s reverseWalkPhi: the exhausted walk does not end on its own arm's bucket: want %q in\n%s", name, want, sql)
+			}
+		}
 	}
 }
 
@@ -139,8 +128,7 @@ func TestMutation_HQNativeArmSelectFiniteSum_BackwardAtReverseWalkPhi(t *testing
 // histogram_quantile_native.go:`helpers.idx != nil`.
 //
 // phi is computed, so both walk directions and the phi = 0 / phi = 1
-// populated positions are reachable and the walk position is staged on its
-// own, reading the stop index as its fallback.
+// populated positions are reachable.
 func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 	t.Parallel()
 
@@ -153,23 +141,22 @@ func TestMutation_HQNativeStopIndex_StagedOnceAndReadBack(t *testing.T) {
 			t.Fatalf("the rank walk must render once, in the stop index's stage: expected %q once, got %d, in\n%s", walk, got, sql)
 		}
 	}
-	if got := strings.Count(sql, "SELECT *, if(isNaN("); got != 1 {
+	if got := strings.Count(sql, "SELECT *, multiIf(`_cerb_hq_phi` = 0, arrayFirstIndex(c -> c > 0, "); got != 1 {
 		t.Fatalf("the stop index must be staged once as `_cerb_hq_idx`, got %d, in\n%s", got, sql)
 	}
-	// … and READ BACK through its column: the walk position falls back to it.
+	// … and READ BACK through its column: the stop bucket's own count.
 	walk := "arrayConcat(arrayReverse(" + hqNativeField(hqFieldNegative) + "), [" + hqNativeField(hqFieldZero) + "], " + hqNativeField(hqFieldPositive) + ")"
-	position := "multiIf(`_cerb_hq_phi` = 0, arrayFirstIndex(c -> c > 0, " + walk + "), `_cerb_hq_phi` = 1, arrayLastIndex(c -> c > 0, " + walk + "), `_cerb_hq_idx`) AS `_cerb_hq_pos`"
-	if !strings.Contains(sql, position) {
-		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", position, sql)
+	if count := walk + "[`_cerb_hq_idx`]"; !strings.Contains(sql, count) {
+		t.Fatalf("the staged stop index must be read back by name: expected %q in\n%s", count, sql)
 	}
 }
 
 // TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead pins
-// hqNativeBindInterpolation's atEdge: the first/last populated positions are
+// the stop index's edges: the first/last populated positions are
 // rendered when phi is 0, 1 or computed, the only plans that read them, and
 // not for a literal phi strictly inside (0, 1), where they would be two array
-// walks per row that nothing reads. Kills the mutants of atEdge's literal-phi
-// switch and of its `h.PhiExpr == nil` test.
+// walks per row that nothing reads. Kills the mutants of w.idx's literal-phi
+// switch and of its `h.PhiExpr != nil` test.
 func TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead(t *testing.T) {
 	t.Parallel()
 
