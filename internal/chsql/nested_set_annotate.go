@@ -300,6 +300,9 @@ func (e *emitter) buildNestedSetNumbering(n *chplan.NestedSetAnnotate, scope Fra
 		},
 		winLo, winHi,
 	)
+	if n.AnswerTraces != nil && n.TraceLimit == 0 {
+		anchorConds = append(anchorConds, e.strategyExprFrag(n.AnswerTraces))
+	}
 	anchor := NewQuery().
 		Select(
 			Col(n.TraceIDColumn),

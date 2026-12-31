@@ -31,10 +31,10 @@ package chplan
 // cannot fall behind the IR.
 func nodeExprs(n Node, visit func(Expr)) {
 	switch v := n.(type) {
-	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit, *ChosenTraces,
+	case *Scan, *OneRow, *StepGrid, *SearchTraceLimit, *ChosenTraces,
 		*Limit, *AbsentOverTime, *RangeLWR,
 		*MetricsSecondStage, *InfoJoin,
-		*CrossJoin, *StructuralJoin, *SetOperation:
+		*CrossJoin, *SetOperation:
 		// Nodes with no Expr-typed field. Their plan subtrees are entirely
 		// reachable through Children().
 	case *UnionAll:
@@ -44,6 +44,10 @@ func nodeExprs(n Node, visit func(Expr)) {
 		visitSeriesKey(v.SeriesKey, visit)
 	case *VectorJoin, *HistogramVectorJoin, *HistogramFloatVectorJoin, *MixedVectorJoin, *VectorSetOp, *NaryVectorSetOp:
 		visitExpr(vectorMatchOf(v).Names.Wire, visit)
+	case *StructuralJoin:
+		visitExpr(v.AnswerTraces, visit)
+	case *NestedSetAnnotate:
+		visitExpr(v.AnswerTraces, visit)
 	case *Filter:
 		visitExpr(v.Predicate, visit)
 	case *TraceLookupFilter:

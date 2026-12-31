@@ -847,9 +847,11 @@ Only the reads a trace is evaluated against are widened. The spans a search
 answers with keep the request window, so it still chooses its traces from
 their matching spans inside it. A metric counts the spans whose start lies in
 its window, which the RangeWindow already enforces around the metric's input,
-so every read inside that input — both operands of a spanset operation as well
-as a relation's partner side — reads the widened window: narrowing an operand
-of `&&` to the window would drop a span whose partner precedes it. A union relation (`&>>`) returns
+so the operand a relation returns reads that window too. Its partner side, and
+both operands of a `&&`, read the widened one: narrowing an operand of `&&` to
+the window would drop a span whose partner precedes it. A metric that raises
+evaluation errors reads the widened window throughout, since a span outside its
+window raises too. A union relation (`&>>`) returns
 the spans of both sides, and each side is the other's partner, so it reads both
 sides widened and keeps the spans of its output inside the window: rendering
 each side twice, once per role, would double the relation's statement for the

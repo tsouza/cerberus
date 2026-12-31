@@ -429,6 +429,8 @@ func (e *emitter) rootedStructuralLeftSub(j *chplan.StructuralJoin, leftSub Frag
 	if f, ok := traceIDRestrictionFrag(j, Col(j.TraceIDColumn)); ok {
 		anchorConds = append(anchorConds, f)
 	}
+	answer := e.answerTracesFrag(j)
+	anchorConds = appendNonNilFrags(anchorConds, answer)
 	cteName := "_struct_rooted_" + strconv.Itoa(e.nextCTESeq())
 	anchor := NewQuery().
 		Select(
@@ -572,6 +574,10 @@ func (e *emitter) rootedDirectClimb(j *chplan.StructuralJoin) (rootedClimb, erro
 	rightSpans, _, err := e.spanScopeFrag(j.Right, j)
 	if err != nil {
 		return rootedClimb{}, err
+	}
+	answer := e.answerTracesFrag(j)
+	if answer != nil {
+		leftSpans = NewQuery().Select(Star()).From(leftSpans).Where(answer).Frag()
 	}
 	cteName := "_struct_rooted_" + strconv.Itoa(e.nextCTESeq())
 	anchor := NewQuery().
@@ -1174,6 +1180,8 @@ func (e *emitter) buildStructuralInverseClosure(j *chplan.StructuralJoin, rightS
 		return nil, err
 	}
 
+	answer := e.answerTracesFrag(j)
+
 	// DISTINCT on both arms — same duplicate-row containment as the
 	// canonical closure (see emitStructuralRecursive).
 	//
@@ -1197,7 +1205,7 @@ func (e *emitter) buildStructuralInverseClosure(j *chplan.StructuralJoin, rightS
 			verbatim("0 AS _depth"),
 		).
 		From(aliasedFrag(rightSub, "_seed")).
-		Where(structuralAnchorNodeBounds(j)...)
+		Where(appendNonNilFrags(structuralAnchorNodeBounds(j), answer)...)
 
 	stepOn := And(spanIDPairFrag("t", j.TraceIDColumn, "c", j.TraceIDColumn), stepRel)
 	stepFrom, err := e.fromSpansScan(table, memoryStreamingBound())
@@ -1402,6 +1410,21 @@ func traceIDRestrictionFrag(j *chplan.StructuralJoin, col Frag) (Frag, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// answerTracesFrag renders j's AnswerTraces, a predicate on the bare
+// trace-id column, for the anchor of one of j's walks. Nil when j carries
+// none, or carries a phase-B restriction, whose traces are among them.
+//
+// Only an anchor takes it: every later step is confined to the anchor's
+// traces by the step's own join, and would evaluate the subquery again at
+// each level. The canonical closure's anchor needs none either, since it
+// seeds from L's spans through the rooted walk's gate.
+func (e *emitter) answerTracesFrag(j *chplan.StructuralJoin) Frag {
+	if j.AnswerTraces == nil || len(j.TraceIDRestriction) > 0 || j.TraceIDExternalTable != "" {
+		return nil
+	}
+	return e.strategyExprFrag(j.AnswerTraces)
 }
 
 // structuralDepthBoundFrag renders the recursive-CTE iteration cap

@@ -223,6 +223,7 @@ func cloneCompositeNode(n Node) Node {
 		c.Right = CloneNode(v.Right)
 		c.ExtraProjectionColumns = cloneStrings(v.ExtraProjectionColumns)
 		c.TraceIDRestriction = cloneStrings(v.TraceIDRestriction)
+		c.AnswerTraces = cloneExpr(v.AnswerTraces)
 		return &c
 	case *VectorJoin:
 		c := *v
@@ -281,6 +282,7 @@ func cloneCompositeNode(n Node) Node {
 	case *NestedSetAnnotate:
 		c := *v
 		c.Input = CloneNode(v.Input)
+		c.AnswerTraces = cloneExpr(v.AnswerTraces)
 		return &c
 	default:
 		return cloneHistogramNode(n)
