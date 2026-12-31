@@ -148,6 +148,8 @@ export const mirroredImages = [
   'clickhouse/clickhouse-server:25.11.1.558-alpine',
   'clickhouse/clickhouse-server:25.12.11.4-alpine',
   'clickhouse/clickhouse-server:26.10.2.103-alpine',
+  'clickhouse/clickhouse-server:26.11.36.6-alpine',
+  'clickhouse/clickhouse-server:26.12.1.2964-alpine',
   // The clickhouse-upgrade lane's exact builds (CH_UPGRADE_FLOOR_IMAGE,
   // CH_UPGRADE_TARGET_IMAGE, CH_TEXT_INDEX_V0_READER_IMAGE, CH_PRE_KEYED_IMAGES)
   // reuse the querylog floor (24.8.14.39) and the chserver floor (25.3.14.14) above.

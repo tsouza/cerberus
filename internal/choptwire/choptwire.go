@@ -450,6 +450,7 @@ func SettingsRules(set chopt.EnabledSet, metrics schema.Metrics, traces schema.T
 		// the selection resolved (engine.SettingsRules.applyShapeDefects).
 		ConversionConditionCacheDefect:        set.HasShapeDefect(chopt.ShapeDefectConversionConditionCache),
 		JoinRuntimeFilterConditionCacheDefect: set.HasShapeDefect(chopt.ShapeDefectJoinRuntimeFilterConditionCache),
+		SetSubqueryConditionCacheDefect:       set.HasShapeDefect(chopt.ShapeDefectSetSubqueryConditionCache),
 		NegatedConjunctionProjectionDefect:    set.HasShapeDefect(chopt.ShapeDefectNegatedConjunctionProjection),
 		TraceIDProjectionReadDefect:           set.HasShapeDefect(chopt.ShapeDefectTraceIDProjectionRead),
 		Metrics:                               metrics,

@@ -15,12 +15,14 @@ import (
 // Builds on either side of the shape-defect ranges: below the condition
 // cache, a 26.3 LTS build carrying ClickHouse#119168, #120286 and the join
 // runtime-filter defect, a 25.11 build carrying ClickHouse#119168, #120286
-// and the 25.11 projection read, and a build outside every range.
+// and the 25.11 projection read, a 26.8 LTS build carrying ClickHouse#119168,
+// #120286 and the set-subquery defect, and a build outside every range.
 var (
 	beforeShapeDefectsBuild = chopt.Version{Major: 25, Minor: 2, Patch: 2, Build: 1}
 	lts263Build             = chopt.Version{Major: 26, Minor: 3, Patch: 17, Build: 56}
 	line2511Build           = chopt.Version{Major: 25, Minor: 11, Patch: 9, Build: 34}
-	shapeCleanBuild         = chopt.Version{Major: 26, Minor: 10, Patch: 2, Build: 103}
+	lts268Build             = chopt.Version{Major: 26, Minor: 8, Patch: 81, Build: 5}
+	shapeCleanBuild         = chopt.Version{Major: 26, Minor: 12, Patch: 1, Build: 2964}
 )
 
 var (
@@ -33,6 +35,11 @@ var (
 		chopt.ShapeDefectConversionConditionCache,
 		chopt.ShapeDefectNegatedConjunctionProjection,
 		chopt.ShapeDefectTraceIDProjectionRead,
+	}
+	lts268Defects = []string{
+		chopt.ShapeDefectConversionConditionCache,
+		chopt.ShapeDefectSetSubqueryConditionCache,
+		chopt.ShapeDefectNegatedConjunctionProjection,
 	}
 	lts263And2511Defects = []string{
 		chopt.ShapeDefectConversionConditionCache,
@@ -60,6 +67,7 @@ func TestShapeDefectsOnFleet_ConservativeAcrossTheFleet(t *testing.T) {
 		{"single affected node", chclient.FleetVersions{Versions: []chopt.Version{lts263Build}, Complete: true}, none, lts263Defects},
 		{"union across a mixed fleet", chclient.FleetVersions{Versions: []chopt.Version{lts263Build, line2511Build}, Complete: true}, none, lts263And2511Defects},
 		{"one affected node beside a clean one", chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild, lts263Build}, Complete: true}, none, lts263Defects},
+		{"one 26.8 node beside clean ones", chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild, lts268Build, shapeCleanBuild}, Complete: true}, none, lts268Defects},
 		{"affected node seen, others unreachable", chclient.FleetVersions{Versions: []chopt.Version{lts263Build}}, none, lts263Defects},
 		{"every node clean", chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild, beforeShapeDefectsBuild}, Complete: true}, in263, nil},
 		{"clean nodes seen, one unreachable, defects in force", chclient.FleetVersions{Versions: []chopt.Version{shapeCleanBuild}}, in263, lts263Defects},

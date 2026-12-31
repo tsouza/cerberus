@@ -285,6 +285,62 @@ func TestApplyShapeDefects_JoinRuntimeFilter(t *testing.T) {
 	}
 }
 
+// TestApplyShapeDefects_SetSubquery pins the set-subquery gate: on a fleet
+// carrying the defect a plan with an IN whose subquery reads through merge(),
+// however deep, runs with the cache off, whether or not the condition_cache
+// feature resolved. An IN whose subquery reads plain tables keeps the cache
+// even under a merge() read, `or` builds no set, and without the defect the
+// merge() subquery keeps the cache too. The index of a set stays on wherever the
+// plan holds a set a read can prune by.
+func TestApplyShapeDefects_SetSubquery(t *testing.T) {
+	rules := shapeDefectRules()
+	rules.SetSubqueryConditionCacheDefect = true
+	featureOff := rules
+	featureOff.ConditionCache = false
+	noDefect := rules
+	noDefect.SetSubqueryConditionCacheDefect = false
+	in := func(input, subquery chplan.Node) chplan.Node {
+		return &chplan.Filter{Input: input, Predicate: &chplan.InSubquery{Left: &chplan.ColumnRef{Name: "MetricName"}, Subquery: subquery}}
+	}
+	setOp := func(op chplan.VectorSetOpKind, left, right chplan.Node) chplan.Node {
+		return &chplan.VectorSetOp{Op: op, Left: left, Right: right}
+	}
+	plain := filterScan("otel_metrics_sum")
+	tests := []struct {
+		name  string
+		rules SettingsRules
+		plan  chplan.Node
+		want  any
+		// wantIndex is the stamped use_index_for_in_with_subqueries: 0 where
+		// the defect reaches and no set of the plan can prune a read.
+		wantIndex any
+	}{
+		{"defect, unless over merge()", rules, setOp(chplan.VectorSetUnless, plain, mergeFilterScan()), 0, 0},
+		{"defect, and over merge()", rules, setOp(chplan.VectorSetAnd, plain, mergeFilterScan()), 0, nil},
+		{"defect, feature off, unless over merge()", featureOff, setOp(chplan.VectorSetUnless, plain, mergeFilterScan()), 0, 0},
+		{"defect, unless below another node", rules, &chplan.Limit{Input: setOp(chplan.VectorSetUnless, plain, mergeFilterScan()), Count: 1}, 0, 0},
+		{"defect, IN subquery over merge()", rules, in(plain, mergeFilterScan()), 0, nil},
+		{"defect, IN subquery over merge() nested in a plain one", rules, in(plain, in(plain, mergeFilterScan())), 0, nil},
+		{"defect, unless over merge() beside an IN subquery", rules, setOp(chplan.VectorSetUnless, in(plain, plain), mergeFilterScan()), 0, nil},
+		{"defect, unless with merge() on the left alone", rules, setOp(chplan.VectorSetUnless, mergeFilterScan(), plain), 1, nil},
+		{"defect, or over merge()", rules, setOp(chplan.VectorSetOr, mergeFilterScan(), mergeFilterScan()), 1, nil},
+		{"defect, IN subquery over a plain table", rules, in(mergeFilterScan(), plain), 1, nil},
+		{"defect, merge() read without a set", rules, mergeFilterScan(), 1, nil},
+		{"no defect, unless over merge()", noDefect, setOp(chplan.VectorSetUnless, plain, mergeFilterScan()), 1, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := tc.rules.apply(context.Background(), tc.plan)
+			if got := settingValue(ctx, settingUseQueryConditionCache); got != tc.want {
+				t.Errorf("%s = %v; want %v", settingUseQueryConditionCache, got, tc.want)
+			}
+			if got := settingValue(ctx, settingUseIndexForInWithSubqueries); got != tc.wantIndex {
+				t.Errorf("%s = %v; want %v", settingUseIndexForInWithSubqueries, got, tc.wantIndex)
+			}
+		})
+	}
+}
+
 // TestApplyShapeDefects_ProjectionFiltering pins the per-shape projection
 // gate: ClickHouse#120286 switches the projection index off on a TraceId-keyed
 // plan that negates a mixed conjunction and nowhere else; the 25.11 read loss

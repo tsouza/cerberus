@@ -136,6 +136,19 @@ const settingMinTableRowsToUseProjectionIndex = chopt.SettingMinTableRowsToUsePr
 // build more state per row read.
 const settingOptimizeUseProjectionFiltering = chclient.SettingOptimizeUseProjectionFiltering
 
+// settingUseIndexForInWithSubqueries is the ClickHouse setting that lets a read
+// prune by the set of an IN subquery, which builds that set while the
+// statement is planned. On the builds of
+// chopt.ShapeDefectSetSubqueryConditionCache a set built then reads merge()
+// without the primary key or a skip index for the subquery's WHERE, so
+// applyShapeDefects stamps it 0 where no set of the plan can prune. It keeps
+// the condition cache out of reach of that defect on some plans only: a set a
+// PREWHERE needs is built while planning whatever the setting says.
+//
+// perf-sentinel: neutral — it moves the build of a set from planning to
+// execution. The set holds the same rows either way.
+const settingUseIndexForInWithSubqueries = "use_index_for_in_with_subqueries"
+
 // traceIDBitmapFilterMinTableRows is the value cerberus stamps for
 // settingMinTableRowsToUseProjectionIndex. ClickHouse's own default (1,000,000)
 // is cleared trivially by any real production otel_traces/otel_logs table, but
@@ -393,8 +406,8 @@ type SettingsRules struct {
 	NativeHistogramAnalyzerFaster bool
 
 	// ConversionConditionCacheDefect, JoinRuntimeFilterConditionCacheDefect,
-	// NegatedConjunctionProjectionDefect and TraceIDProjectionReadDefect
-	// carry the resolved set's shape defects
+	// SetSubqueryConditionCacheDefect, NegatedConjunctionProjectionDefect and
+	// TraceIDProjectionReadDefect carry the resolved set's shape defects
 	// (chopt.EnabledSet.HasShapeDefect): a reachable node runs a build on
 	// which the named defect returns wrong rows for one recognisable query
 	// shape. applyShapeDefects switches the defective mechanism off on THAT
@@ -413,6 +426,14 @@ type SettingsRules struct {
 	//     JOIN over a merge() read, so the join neither reads nor writes a
 	//     cached verdict; a later read of the same predicate, join or not,
 	//     then finds no verdict a runtime filter wrote.
+	//   - SetSubqueryConditionCacheDefect
+	//     (chopt.ShapeDefectSetSubqueryConditionCache, the 26.5 through 26.11
+	//     lines): use_query_condition_cache=0 on a plan with an IN whose
+	//     subquery reads through merge(), so the subquery's read writes no
+	//     verdict a later read of the same metric would find. Where the plan's
+	//     only sets are those of `unless`, whose NOT IN prunes nothing, also
+	//     use_index_for_in_with_subqueries=0, which gives the subquery's read
+	//     back the indexes the same defect takes from it.
 	//   - NegatedConjunctionProjectionDefect (chopt.ShapeDefectNegatedConjunctionProjection,
 	//     ClickHouse#120286): optimize_use_projection_filtering=0 on a
 	//     TraceId-keyed plan whose Filter negates a conjunction reading another
@@ -426,6 +447,7 @@ type SettingsRules struct {
 	// min_table_rows_to_use_projection_index's default.
 	ConversionConditionCacheDefect        bool
 	JoinRuntimeFilterConditionCacheDefect bool
+	SetSubqueryConditionCacheDefect       bool
 	NegatedConjunctionProjectionDefect    bool
 	TraceIDProjectionReadDefect           bool
 
@@ -495,6 +517,9 @@ func (r SettingsRules) enabledOpts() []string {
 	}
 	if r.JoinRuntimeFilterConditionCacheDefect {
 		opts = append(opts, "shape_defect.join_runtime_filter_condition_cache")
+	}
+	if r.SetSubqueryConditionCacheDefect {
+		opts = append(opts, "shape_defect.set_subquery_condition_cache")
 	}
 	if r.NegatedConjunctionProjectionDefect {
 		opts = append(opts, "shape_defect.negated_conjunction_projection")

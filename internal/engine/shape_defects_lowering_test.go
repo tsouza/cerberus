@@ -4,13 +4,16 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
+	"github.com/tsouza/cerberus/internal/chsql"
 	"github.com/tsouza/cerberus/internal/engine"
 	"github.com/tsouza/cerberus/internal/logql"
 	"github.com/tsouza/cerberus/internal/logql/lsyntax"
+	"github.com/tsouza/cerberus/internal/optimizer"
 	"github.com/tsouza/cerberus/internal/promql"
 	"github.com/tsouza/cerberus/internal/schema"
 	"github.com/tsouza/cerberus/internal/traceql"
@@ -23,8 +26,8 @@ const (
 	shapeDefectTestTraceIDValue = "0123456789abcdef0123456789abcdef"
 )
 
-// shapeDefectFleetRules is a fleet carrying ClickHouse#119168, #120286 and
-// the join runtime-filter defect, with the condition cache and the trace-id
+// shapeDefectFleetRules is a fleet carrying ClickHouse#119168, #120286, the
+// join runtime-filter defect and the set-subquery defect, with the condition cache and the trace-id
 // bitmap filter resolved in.
 func shapeDefectFleetRules() engine.SettingsRules {
 	return engine.SettingsRules{
@@ -32,6 +35,7 @@ func shapeDefectFleetRules() engine.SettingsRules {
 		TraceIDBitmapFilter:                   true,
 		ConversionConditionCacheDefect:        true,
 		JoinRuntimeFilterConditionCacheDefect: true,
+		SetSubqueryConditionCacheDefect:       true,
 		NegatedConjunctionProjectionDefect:    true,
 		Metrics:                               schema.DefaultOTelMetrics(),
 		Traces:                                schema.DefaultOTelTraces(),
@@ -82,9 +86,9 @@ func lowerPromQL(t *testing.T, q string) chplan.Node {
 // heads actually lower, so a lowering that moves its String-to-float parse or
 // its negation out of reach of the plan-shape facts fails here rather than in
 // a wrong answer. Each lowering that emits toFloat64OrZero / toFloat64OrNull
-// into a filter, and each that INNER JOINs a merge() read, is a row with the
-// cache off; the representative unaffected shapes keep it on — a counter
-// window's prefix LEFT JOIN, a set operator, a trace join over plain tables
+// into a filter, each that INNER JOINs a merge() read, and each that builds an
+// IN set from one, is a row with the cache off; the representative unaffected shapes keep it on — a counter
+// window's prefix LEFT JOIN, an `or`, a trace join over plain tables
 // among them — and only the negated mixed conjunction loses the projection
 // index.
 func TestShapeDefects_RealLowerings(t *testing.T) {
@@ -143,7 +147,24 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 			return lowerPromQL(t, `rate(a_total[5m]) > on(job) rate(b_total[5m])`)
 		}, 1, nil},
 		{"promql set operator", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `dup_b or on(job) dup_a`)
+		}, 1, nil},
+		{"promql and before it is flattened", func(t *testing.T) chplan.Node {
 			return lowerPromQL(t, `dup_b and on(job) dup_a`)
+		}, 0, nil},
+		{"promql unless", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `dup_b unless on(job) dup_a`)
+		}, 0, nil},
+		{"promql unless over the sum table alone", func(t *testing.T) chplan.Node {
+			return lowerPromQL(t, `rate(a_total[5m]) unless on(job) rate(b_total[5m])`)
+		}, 1, nil},
+		{"promql metric name resolved by a subquery", func(t *testing.T) chplan.Node {
+			// Its native-histogram arm keeps the condition-cache rule from
+			// stamping the 1 (applyFacts); the gate stamps no 0.
+			return lowerPromQL(t, `{__name__=~"dup_.*"}`)
+		}, nil, nil},
+		{"logql unless", func(t *testing.T) chplan.Node {
+			return lowerLogQL(t, `sum by (a) (rate({service_name="a"}[5m])) unless sum by (a) (rate({service_name="b"}[5m]))`)
 		}, 1, nil},
 		{"traceql structural join", func(t *testing.T) chplan.Node {
 			return lowerTraceQL(t, `{ span.foo = "x" } >> { span.bar = "y" }`)
@@ -173,4 +194,115 @@ func TestShapeDefects_RealLowerings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// setSubqueryGateQueries are PromQL shapes that build a set, that read
+// through merge(), or both; the two gridSet ones build theirs over a
+// synthetic step grid in range mode.
+var setSubqueryGateQueries = []struct {
+	query   string
+	gridSet bool
+}{
+	{query: `dup_b`},
+	{query: `{__name__=~"dup_.*"}`},
+	{query: `dup_b unless on(job) dup_a{i="1"}`},
+	{query: `dup_b unless dup_a`},
+	{query: `dup_b unless dup_a unless dup_c`},
+	{query: `dup_b and on(job) dup_a`},
+	{query: `dup_b and (dup_a unless on(job) dup_c)`},
+	{query: `dup_b or on(job) dup_a`},
+	{query: `rate(a_total[5m]) unless on(job) dup_a`},
+	{query: `dup_a unless on(job) rate(a_total[5m])`},
+	{query: `sum by (job) (dup_b unless on(job) dup_a) > 1`},
+	{query: `max_over_time((dup_b unless on(job) dup_a)[10m:1m])`},
+	{query: `dup_b + on(job) (dup_a unless on(job) dup_c)`},
+	{query: `dup_b unless on(job) sum by (job) (dup_a) > 1`},
+	{query: `histogram_quantile(0.9, h_bucket) unless on(job) dup_a`},
+	{query: `vector(1) unless on() dup_a`},
+	{query: `label_replace(dup_b, "x", "$1", "job", "(.*)") and on(x) dup_a`},
+	{query: `topk(1, dup_b) unless on(job) topk(1, dup_a)`},
+	{query: `absent_over_time(dup_b[5m])`, gridSet: true},
+	{query: `absent(dup_b)`, gridSet: true},
+}
+
+// TestSetSubqueryGate_FollowsTheEmittedSets holds the set-subquery gate to
+// the SQL the optimized plans render: the cache is off exactly on a statement
+// with an IN whose subquery text calls merge(). A new node that renders such a
+// set without the plan facts knowing of it fails here.
+func TestSetSubqueryGate_FollowsTheEmittedSets(t *testing.T) {
+	rules := engine.SettingsRules{ConditionCache: true, SetSubqueryConditionCacheDefect: true, Metrics: schema.DefaultOTelMetrics()}
+	end := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	gated := 0
+	for _, tc := range setSubqueryGateQueries {
+		for _, mode := range []struct {
+			name  string
+			start time.Time
+			step  time.Duration
+		}{{"instant", end, 0}, {"range", end.Add(-time.Hour), time.Minute}} {
+			t.Run(tc.query+"/"+mode.name, func(t *testing.T) {
+				expr, err := parser.NewParser(parser.Options{}).ParseExpr(tc.query)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				plan, err := promql.LowerAtRange(context.Background(), expr, schema.DefaultOTelMetrics(), mode.start, end, mode.step)
+				if err != nil {
+					t.Fatalf("lower: %v", err)
+				}
+				plan = optimizer.Default().Run(context.Background(), plan)
+				sql, _, err := chsql.Emit(context.Background(), plan)
+				if err != nil {
+					t.Fatalf("emit: %v", err)
+				}
+				want := setSubqueryCallsMerge(sql) && !tc.gridSet
+				if want {
+					gated++
+				}
+				if got := engine.SharedQuerySettingsForTest(rules, plan, "promql")[settingQCC]; (got == 0) != want {
+					t.Errorf("%s = %v; want it off: %v, for\n%s", settingQCC, got, want, sql)
+				}
+			})
+		}
+	}
+	if gated == 0 {
+		t.Error("no query rendered a set over merge(); the scan of the emitted SQL finds nothing")
+	}
+}
+
+// setSubqueryCallsMerge reports whether sql holds an IN whose subquery, up to
+// its closing parenthesis, calls merge().
+func setSubqueryCallsMerge(sql string) bool {
+	const in = " IN ("
+	for rest := sql; ; {
+		i := strings.Index(rest, in)
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len(in):]
+		body := rest[:closingParen(rest)]
+		if strings.HasPrefix(strings.TrimLeft(body, "("), "SELECT ") && strings.Contains(body, "merge(currentDatabase()") {
+			return true
+		}
+	}
+}
+
+// closingParen returns the index in s of the parenthesis that closes the one
+// opened just before s, skipping string literals; len(s) when none does.
+func closingParen(s string) int {
+	depth, quoted := 1, false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '\'':
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(s)
 }

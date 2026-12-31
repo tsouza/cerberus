@@ -30,6 +30,16 @@ func TestKnownShapeDefect_Boundaries(t *testing.T) {
 		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 7, Patch: 1, Build: 1315}, false},
 		{ShapeDefectJoinRuntimeFilterConditionCache, Version{Major: 26, Minor: 8, Patch: 48, Build: 11}, false},
 
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 4, Patch: 5, Build: 143}, false},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 5, Patch: 1, Build: 1}, true},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 5, Patch: 7, Build: 64}, true},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 8, Patch: 81, Build: 5}, true},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 9, Patch: 59, Build: 12}, true},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 11, Patch: 36, Build: 6}, true},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 12, Patch: 1, Build: 2964}, false},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 8, Patch: 1, Build: 1, Vendor: true}, true},
+		{ShapeDefectSetSubqueryConditionCache, Version{Major: 26, Minor: 12, Patch: 1, Build: 1, Vendor: true}, false},
+
 		{ShapeDefectNegatedConjunctionProjection, Version{Major: 25, Minor: 10, Patch: 7, Build: 6}, false},
 		{ShapeDefectNegatedConjunctionProjection, Version{Major: 25, Minor: 11, Patch: 1, Build: 558}, true},
 		{ShapeDefectNegatedConjunctionProjection, Version{Major: 26, Minor: 3, Patch: 17, Build: 56}, true},
@@ -102,7 +112,7 @@ func TestResolve_ShapeDefectsWithholdNothing(t *testing.T) {
 		t.Errorf("off on %s: ShapeDefectIDs() = %v; want %v (the server's defects do not depend on the selection)", affected, got, wantDefects)
 	}
 
-	clean, _, err := Resolve(Config{Optimizations: "auto", Mode: Enforcing, Capability: CapabilityAvailable}, Version{Major: 26, Minor: 10, Patch: 2, Build: 103})
+	clean, _, err := Resolve(Config{Optimizations: "auto", Mode: Enforcing, Capability: CapabilityAvailable}, Version{Major: 26, Minor: 12, Patch: 1, Build: 2964})
 	if err != nil {
 		t.Fatalf("Resolve(auto) on a clean build: %v", err)
 	}

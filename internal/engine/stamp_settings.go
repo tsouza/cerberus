@@ -31,6 +31,7 @@ func FloorKnownStampSettings() []string {
 		settingMaxThreads,
 		settingMaxBlockSize,
 		settingGroupByTwoLevelThresholdBytes,
+		settingUseIndexForInWithSubqueries,
 		chclient.SettingUseQueryCache,
 		chclient.SettingQueryCacheNondeterministicFunctionHandling,
 		chclient.SettingQueryCacheSystemTableHandling,
