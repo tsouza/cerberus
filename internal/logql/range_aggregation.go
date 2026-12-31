@@ -837,7 +837,7 @@ func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, row pipelineRow, id
 	}
 	if e.Grouping.Without {
 		return &chplan.MapWithoutKeys{
-			Map:  labelSetOf(identityBase, newLevelValue(), added),
+			Map:  labelSetWith(e, row, identityBase, newLevelValue(), added),
 			Keys: excludedKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left)),
 		}, nil
 	}
