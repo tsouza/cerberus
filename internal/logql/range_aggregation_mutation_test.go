@@ -263,7 +263,7 @@ func unwrapPostFilterHasMarks(t *testing.T, query string) bool {
 	if err != nil {
 		t.Fatalf("lowerLogRange: %v", err)
 	}
-	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, s, prow.labels, level)
+	_, hasMarks, err := applyUnwrapPostFilters(rows, ra.Left.Unwrap.PostFilters, s, prow.labels, filterRow{level: level, rows: rows})
 	if err != nil {
 		t.Fatalf("applyUnwrapPostFilters: %v", err)
 	}

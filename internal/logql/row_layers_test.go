@@ -490,7 +490,7 @@ func TestStageKeyPresenceReadsKeys(t *testing.T) {
 		`sum by (env) (count_over_time({job="j"} | json [5m]))`:                     false,
 		`sum by (env) (count_over_time({job="j"} | logfmt [5m]))`:                   false,
 		`sum(sum_over_time({job="j"} | unwrap latency [5m]))`:                       false,
-		`sum(bytes_over_time({job="j"} | line_format "{{.env}}" [5m]))`:             true,
+		`sum(bytes_over_time({job="j"} | line_format "{{.env}}" [5m]))`:             false,
 		`sum(count_over_time({job="j"} | pattern "<ip> <_>" | ip="10.0.0.1" [5m]))`: true,
 	} {
 		t.Run(query, func(t *testing.T) {

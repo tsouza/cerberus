@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "head": "logql",
+      "site": "internal/logql/pipeline.go:lowerParserStage#0809f4e6",
+      "message": "logql: pipeline stage %T is not yet supported",
+      "class": "internal",
+      "rationale": "type-switch default: the one caller hands over only the four parser stage types, and each has a case here",
+      "evidence": {
+        "guard": [
+          "past exhaustive switch st := stage.(type) over [case *syntax.LineParserExpr; case *syntax.LogfmtParserExpr; case *syntax.JSONExpressionParserExpr; case *syntax.LogfmtExpressionParserExpr]"
+        ],
+        "callers": [
+          "lowerStage"
+        ]
+      }
+    },
+    {
+      "head": "logql",
+      "site": "internal/logql/pipeline.go:lowerParserStage#a7242d58",
+      "message": "logql: parser stage `| %s` is not yet supported",
+      "class": "internal",
+      "rationale": "every LineParserExpr op the pinned grammar produces (json / regexp / unpack / pattern) has its own case; bare `| logfmt` parses as LogfmtParserExpr",
+      "evidence": {
+        "guard": [
+          "case *syntax.LineParserExpr of switch st := stage.(type)",
+          "past exhaustive switch st.Op over [case syntax.OpParserTypePattern; case syntax.OpParserTypeUnpack; case syntax.OpParserTypeJSON; case syntax.OpParserTypeRegexp]"
+        ],
+        "callers": [
+          "lowerStage"
+        ]
+      }
+    }
+  ]
+}

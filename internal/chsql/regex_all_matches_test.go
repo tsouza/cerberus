@@ -63,21 +63,21 @@ func TestAllMatchesPatternGuard(t *testing.T) {
 			}
 		}
 	}
-	for _, fn := range []chplan.Fn{chplan.FnRegexExtractFirst, chplan.FnRegexExtractGroup, chplan.FnRegexReplaceFirst} {
+	for _, fn := range []chplan.Fn{chplan.FnRegexExtractFirst, chplan.FnRegexExtractGroups, chplan.FnRegexReplaceFirst} {
 		if err := checkAllMatchesPattern(call(fn, &chplan.LitString{V: "x*"})); err != nil {
 			t.Errorf("%s first-match function rejected: %v", fn, err)
 		}
 	}
 }
 
-// TestRegexExtractGroupReadsGoDefaultFlags pins that regexpExtract's pattern
+// TestRegexExtractGroupsReadsGoDefaultFlags pins that extractGroups's pattern
 // is emitted so that `.` does not match a newline, as under Go's defaults,
 // and that other functions' patterns are left alone.
-func TestRegexExtractGroupReadsGoDefaultFlags(t *testing.T) {
+func TestRegexExtractGroupsReadsGoDefaultFlags(t *testing.T) {
 	call := func(fn chplan.Fn) *chplan.FuncCall {
 		return &chplan.FuncCall{Fn: fn, Args: []chplan.Expr{&chplan.ColumnRef{Name: "Body"}, &chplan.LitString{V: "(?P<m>.*)"}, &chplan.LitInt{V: 1}}}
 	}
-	got := withGoDefaultFlagsPattern(call(chplan.FnRegexExtractGroup)).Args[regexPatternArg].(*chplan.LitString).V
+	got := withGoDefaultFlagsPattern(call(chplan.FnRegexExtractGroups)).Args[regexPatternArg].(*chplan.LitString).V
 	want := regexp.MustCompile("(?P<m>.*)")
 	re := regexp.MustCompile("(?s)" + got)
 	for _, in := range []string{"a\nb", "\napi", "api"} {
@@ -91,7 +91,7 @@ func TestRegexExtractGroupReadsGoDefaultFlags(t *testing.T) {
 }
 
 // TestRegexPatternArgAbsent pins the calls that carry no pattern argument:
-// an every-match function is refused, and regexpExtract's respelling leaves
+// an every-match function is refused, and extractGroups's respelling leaves
 // the call as it is.
 func TestRegexPatternArgAbsent(t *testing.T) {
 	haystackOnly := []chplan.Expr{&chplan.ColumnRef{Name: "Body"}}
@@ -99,9 +99,9 @@ func TestRegexPatternArgAbsent(t *testing.T) {
 	if !errors.Is(err, ErrNullableAllMatchesPattern) || !strings.Contains(err.Error(), "has no pattern argument") {
 		t.Errorf("extractAll with no pattern: err = %v; want ErrNullableAllMatchesPattern naming the missing argument", err)
 	}
-	f := &chplan.FuncCall{Fn: chplan.FnRegexExtractGroup, Args: haystackOnly}
+	f := &chplan.FuncCall{Fn: chplan.FnRegexExtractGroups, Args: haystackOnly}
 	if got := withGoDefaultFlagsPattern(f); got != f {
-		t.Errorf("regexpExtract with no pattern was rewritten to %#v", got)
+		t.Errorf("extractGroups with no pattern was rewritten to %#v", got)
 	}
 }
 

@@ -151,13 +151,13 @@ func TestFilterConditionGrowsLinearlyWithStages(t *testing.T) {
 // only a later run reads.
 var nestedStageQueries = []string{
 	`{job="j"} | logfmt | label_format a=num, b=env | logfmt | a > 10 | label_format c=a | logfmt | c < 100`,
-	`{job="j"} | label_format a=num | a > 1 | label_format b=a, a=env | b > 10 | a="prod"`,
+	`{job="j"} | label_format a=num | a > 1 | label_format b=a, a=env | b > 10 | a="prod" | __error__=""`,
 	`{job="j"} | logfmt | label_format a=num | logfmt | a != 7 | label_format b=env | b="prod"`,
-	`{job="j"} | logfmt | label_format a=num, b=env | logfmt | a > 10 | __error__=""`,
-	`{job="j"} | logfmt | label_format a=env, b=num | logfmt | a > 10 | __error__!=""`,
+	`{job="j"} | logfmt | label_format a=num, b=env | logfmt | a > 10 | a < 70 | __error__=""`,
+	`{job="j"} | logfmt | label_format a=env, b=num | logfmt | a > 10 | b > 10 | __error__!=""`,
 	`{job="j"} | label_format a=lvl, num=env | a > 10 | label_format b=a | num > 1 | b="error"`,
 	`{job="j"} | drop num="70" | label_format a=num | a >= 7 | drop a="7" | label_format b=a | b != 7`,
-	`{job="j"} | logfmt | label_format a=num, env=tenant | logfmt | a > 10 | env="t2"`,
+	`{job="j"} | logfmt | label_format a=num, env=tenant | logfmt | a > 10 | env="t2" | __error__=""`,
 }
 
 // nestsStages reports whether a filter of plan reads a condition
@@ -396,7 +396,8 @@ func TestBlockBindsEachTableMap(t *testing.T) {
 	want := qlcommon.LetAll(
 		[]string{stageMapPrefix + "0", stageMapPrefix + "1", stageMapPrefix + "2"},
 		[]chplan.Expr{castToLabelMap(column("A")), castToLabelMap(column("B")), castToLabelMap(column("C"))},
-		tuple(param(stageMapPrefix+"2"), param(stageMapPrefix+"0"), param(stageMapPrefix+"1")))
+		tuple(param(stageMapPrefix+"2"), param(stageMapPrefix+"0"), param(stageMapPrefix+"1")),
+	)
 	if got := run.block("block", nil, nil, []string{"A", "B", "C"}).value; !got.Equal(want) {
 		t.Errorf("the block's value is %#v, want %#v", got, want)
 	}
@@ -472,9 +473,9 @@ func TestLevelSettlesARowAheadOfTheBlock(t *testing.T) {
 	t.Parallel()
 	const stages = `{job="lf"} | logfmt | label_format m1=a, m2=b, m3=y`
 	for _, filter := range []string{
-		`detected_level!="error" or m1="3"`,
-		`m1="3" or detected_level!="error"`,
-		`detected_level="error" and m1="3"`,
+		`detected_level!="error" or m1>3 or m2>3 or m3>4`,
+		`m1>3 or m2>3 or m3>4 or detected_level!="error"`,
+		`detected_level="error" and (m1>3 or m2>3 or m3>4)`,
 	} {
 		tested := false
 		chplan.Walk(logPlan(t, `sum by (n) (count_over_time(`+stages+` | `+filter+` [5m]))`, LowerOpts{}), func(n chplan.Node) bool {
