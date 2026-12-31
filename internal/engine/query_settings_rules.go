@@ -17,7 +17,7 @@ import (
 // aggregator consume rows in sort order and emit each group as soon as its
 // key block is exhausted, instead of building a full hash table. It is
 // RESULT-EQUIVALENT: it changes only the execution strategy, never the rows.
-// It has existed since well before cerberus's CH 24.8 floor, so stamping it
+// It has existed since well before cerberus's minimum supported version, so stamping it
 // is version-safe.
 //
 // perf-sentinel: neutral — an execution-strategy choice. Consuming rows in sort
@@ -161,7 +161,7 @@ const traceIDBitmapFilterMinTableRows = 0
 // Every rule is RESULT-EQUIVALENT — it changes how ClickHouse executes the
 // statement, never which rows it returns — and each is stamped only where its
 // feature's version floor (or capability probe) has resolved in, so the set is
-// safe on every server from cerberus's 24.8 floor upward.
+// safe on every server from cerberus's minimum supported version upward.
 type SettingsRules struct {
 	// OptimizeAggregationInOrder, when true, stamps
 	// optimize_aggregation_in_order=1 on queries whose post-optimize plan
@@ -215,7 +215,7 @@ type SettingsRules struct {
 	// to its two-level hash table at once instead of handing the array stages
 	// above it one block holding every group's whole groupArray state. Driven
 	// by the exp_histogram_two_level registry feature, which carries NO
-	// version floor: the setting predates cerberus's 24.8 floor by years, so
+	// version floor: the setting predates cerberus's minimum supported version by years, so
 	// unlike JoinSpill this flag is an operator off-switch rather than a
 	// compatibility gate, and it is true on every server under `auto`.
 	// Applied via applyExpHistogramTwoLevelBound rather than inside apply
@@ -759,10 +759,10 @@ func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, e
 // histogram_native_sum.go).
 //
 // It exists because ClickHouse's newer query analyzer (the GA default since
-// well before cerberus's 24.8 floor) has a cost on that specific shape —
+// well before cerberus's minimum supported version) has a cost on that specific shape —
 // deeply nested lambda/arrayMap/arrayFold expressions — that is wildly
 // superlinear relative to the OLDER analyzer, and almost entirely
-// PRE-EXECUTION: `send_logs_level=trace` against a floor-pinned CH 24.8 shows
+// PRE-EXECUTION: `send_logs_level=trace` against CH 24.8 shows
 // the gap sits between `executeQuery` and the first `Planner` trace line, not
 // in row processing. Measured on CH 24.8.14 with
 // `histogram_quantile(0.9, sum(rate(demo_shifting_latency_exp_hist[1m])))`
@@ -857,7 +857,7 @@ func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, e
 //     one of the four fields exclusive to the exponential encoding, and
 //     FindHistogramField resolves it structurally (Role + HistogramField),
 //     not by column name, so a deployment's own schema.Metrics naming
-//     cannot defeat the match. Measured on the same floor-pinned CH 24.8
+//     cannot defeat the match. Measured on the same CH 24.8
 //     compat stack (2-vCPU-capped, matching the
 //     compatibility/prometheus-floor CI runner), five repeated runs of the
 //     range-mode histogram_stddev(<exp-hist>) fan-out batch: ~0.33s average
@@ -951,7 +951,7 @@ const expHistogramTwoLevelThresholdBytes = 1
 //   - expHistogramTwoLevelEnabled — the boot-resolved
 //     chopt.FeatureExpHistogramTwoLevel verdict (SettingsRules.ExpHistogramTwoLevel).
 //     The feature carries no version floor (the setting predates cerberus's
-//     24.8 floor by years), so this is an operator off-switch rather than a
+//     minimum supported version by years), so this is an operator off-switch rather than a
 //     compatibility gate; it exists because the stamp is a real execution-shape
 //     change, not because an older server would reject the setting.
 //   - f.expHistogramWindowGrouping — the plan shape, BOTH an

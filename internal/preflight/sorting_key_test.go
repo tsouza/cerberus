@@ -27,7 +27,7 @@ const (
 func TestRunResolvesDeployedSortingKeys(t *testing.T) {
 	t.Parallel()
 	m, l, tr := schema.DefaultOTelMetrics(), schema.DefaultOTelLogs(), schema.DefaultOTelTraces()
-	q := &stubQuerier{Version: "25.8.2.1", Columns: healthyColumns(), SortingKeys: map[string]string{
+	q := &stubQuerier{Version: "26.3.2.1", Columns: healthyColumns(), SortingKeys: map[string]string{
 		m.GaugeTable:        stockMetricsKeyV0157,
 		m.SumTable:          stockMetricsKeyBeforeV0157,
 		m.HistogramTable:    "MetricName, Attributes, ServiceName, toUnixTimestamp64Nano(TimeUnix)",
@@ -78,7 +78,7 @@ func TestRunResolvesDeployedSortingKeys(t *testing.T) {
 func TestRunSortingKeyUnreadableFailsClosed(t *testing.T) {
 	t.Parallel()
 	m := schema.DefaultOTelMetrics()
-	q := &stubQuerier{Version: "25.8.2.1", Columns: healthyColumns(), SortingKeyErr: errors.New("code: 497, ACCESS_DENIED")}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: healthyColumns(), SortingKeyErr: errors.New("code: 497, ACCESS_DENIED")}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal != nil {
 		t.Fatalf("an unreadable sorting key must not be fatal: %v", res.Fatal)
@@ -99,7 +99,7 @@ func TestRunSortingKeyUnreadableFailsClosed(t *testing.T) {
 func TestRunSortingKeyUnlistedTableFailsClosed(t *testing.T) {
 	t.Parallel()
 	m := schema.DefaultOTelMetrics()
-	q := &unlistedTableQuerier{stubQuerier: stubQuerier{Version: "25.8.2.1", Columns: healthyColumns()}, unlisted: m.SumTable}
+	q := &unlistedTableQuerier{stubQuerier: stubQuerier{Version: "26.3.2.1", Columns: healthyColumns()}, unlisted: m.SumTable}
 	res := Run(context.Background(), q, defaultReq())
 	if p, ok := res.Strategies.Metrics.SortingKeyPrefixes[m.SumTable]; !ok || len(p) != 0 {
 		t.Errorf("sum prefix = %v (present %v), want an empty prefix", p, ok)
@@ -132,7 +132,7 @@ func TestRunSortingKeyDistributedTableKeepsProvisionedKey(t *testing.T) {
 	t.Parallel()
 	m := schema.DefaultOTelMetrics()
 	q := &stubQuerier{
-		Version: "25.8.2.1", Columns: healthyColumns(),
+		Version: "26.3.2.1", Columns: healthyColumns(),
 		Engines: map[string]string{m.GaugeTable: distributedEngine},
 	}
 	res := Run(context.Background(), q, defaultReq())
@@ -149,7 +149,7 @@ func TestRunSortingKeyDistributedTableKeepsProvisionedKey(t *testing.T) {
 // column read.
 func TestRunSortingKeyTransportFailureIsUnreachable(t *testing.T) {
 	t.Parallel()
-	q := &stubQuerier{Version: "25.8.2.1", Columns: healthyColumns(), SortingKeyErr: dialRefusedErr()}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: healthyColumns(), SortingKeyErr: dialRefusedErr()}
 	assertTransient(t, Run(context.Background(), q, defaultReq()))
 }
 
@@ -168,7 +168,7 @@ func TestRunResolvesDeployedTableShapes(t *testing.T) {
 	cols[renamedSum] = cols[m.SumTable]
 	delete(cols, m.SumTable)
 	req.Metrics.SumTable = renamedSum
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols, SortingKeys: map[string]string{
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols, SortingKeys: map[string]string{
 		m.GaugeTable:          stockMetricsKeyV0157,
 		renamedSum:            stockMetricsKeyBeforeV0157,
 		m.HistogramTable:      "MetricName, Attributes, ServiceName, toUnixTimestamp64Nano(TimeUnix)",
@@ -214,7 +214,7 @@ func TestRunResolvesDeployedTableShapes(t *testing.T) {
 	}
 
 	unreadable := Run(context.Background(), &stubQuerier{
-		Version: "25.8.2.1", Columns: healthyColumns(), SortingKeyErr: errors.New("code: 497, ACCESS_DENIED"),
+		Version: "26.3.2.1", Columns: healthyColumns(), SortingKeyErr: errors.New("code: 497, ACCESS_DENIED"),
 	}, defaultReq())
 	if got := unreadable.Strategies.Metrics.TableShapes[m.GaugeTable].SortColumns; !slices.Equal(got, provisionedMetrics) {
 		t.Errorf("an unreadable key's sort columns = %v, want the provisioned %v", got, provisionedMetrics)

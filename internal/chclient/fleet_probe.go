@@ -12,8 +12,11 @@ import (
 // serverUUID(), which names one server across restarts and builds, its build,
 // and the verdict of every capability canary the pass attributed to it, keyed
 // by FleetCanary.Name. A canary the pass did not run on the server has no entry.
+// Addr is where the pass read it: the configured address, or for a replica
+// read through the cluster arm the host name the replica reports.
 type FleetNode struct {
 	ID       string
+	Addr     string
 	Version  chopt.Version
 	Verdicts map[string]chopt.Capability
 }
@@ -57,6 +60,9 @@ type FleetVersions struct {
 	// verdict remembered) (chopt.Capability.Conservative). A server no pass
 	// ran the canary on contributes nothing.
 	Verdicts map[string]chopt.Capability
+	// Addrs holds, per build in Versions, where the servers running it were
+	// last read (FleetNode.Addr), sorted.
+	Addrs    map[chopt.Version][]string
 	Complete bool
 	// Held reports that Versions holds a build no server the pass reached runs,
 	// or that Verdicts holds a verdict no server the pass ran a canary on holds
@@ -123,6 +129,9 @@ func ProbeFleet(ctx context.Context, cfg Config, cluster string, order CanaryOrd
 			continue
 		}
 		nodes, unattributed, read := probeCanaries(ctx, c, node, order, canaries)
+		for i := range nodes {
+			nodes[i].Addr = host
+		}
 		pass.Nodes = append(pass.Nodes, nodes...)
 		pass.Unattributed = append(pass.Unattributed, unattributed...)
 		if !read {

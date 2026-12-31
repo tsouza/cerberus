@@ -103,7 +103,7 @@ export const mirroredImages = [
   'clickhouse/clickhouse-server:26.6.1.1193-alpine',
   // test/regexjit's exact builds (CH_REGEX_JIT_IMAGES): one release of each
   // line that compiles regular expressions to native code.
-  // The boot floor's exact build (versions.yaml boot_floor_clickhouse), which
+  // The probe fallback's exact build (versions.yaml probe_fallback_clickhouse), which
   // test/chserver's build-specific probes and the collector receiver test pin.
   'clickhouse/clickhouse-server:24.8.14.39-alpine',
   // The native time-series state-format boundary: exact builds on either side

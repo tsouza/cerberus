@@ -20,7 +20,7 @@ import "github.com/tsouza/cerberus/internal/chclient"
 // floor-known set and the droppable and gate releases against real servers.
 
 // FloorKnownStampSettings returns the stamped settings every supported
-// ClickHouse release knows, from the 24.8 floor up.
+// ClickHouse release knows.
 func FloorKnownStampSettings() []string {
 	return []string{
 		settingOptimizeAggregationInOrder,

@@ -20,9 +20,9 @@ import (
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 )
 
-// logFilterOrderImage is the boot floor (versions.yaml
-// boot_floor_clickhouse), below the minimum supported version but still
-// started against: a server that runs a multi-step PREWHERE in the order of
+// logFilterOrderImage is the oldest server cerberus emits SQL for
+// (versions.yaml probe_fallback_clickhouse), below the minimum supported
+// version: a server that runs a multi-step PREWHERE in the order of
 // the WHERE conjuncts, which no supported line does.
 const logFilterOrderImage = "clickhouse/clickhouse-server:24.8.14.39-alpine"
 

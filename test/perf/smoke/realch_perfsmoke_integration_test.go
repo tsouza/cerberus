@@ -675,12 +675,18 @@ func startSentinelLane(ctx context.Context, t *testing.T, floor ServerFloor, sta
 func mountLogs(ctx context.Context, t *testing.T, client *chclient.Client, mux *http.ServeMux, set chopt.EnabledSet, rules engine.SettingsRules) {
 	t.Helper()
 	logs := schema.DefaultOTelLogs()
+	version, err := client.ProbeVersion(ctx)
+	if err != nil {
+		t.Fatalf("read the server's version: %v", err)
+	}
 	res := preflight.Run(ctx, client, preflight.Requirements{
-		Database: perfSmokeDB,
-		Metrics:  schema.DefaultOTelMetrics(),
-		Logs:     logs,
-		Traces:   schema.DefaultOTelTraces(),
-		Signals:  preflight.Signals{Logs: true},
+		// Two floors' servers are below the minimum supported version.
+		MinVersion: version,
+		Database:   perfSmokeDB,
+		Metrics:    schema.DefaultOTelMetrics(),
+		Logs:       logs,
+		Traces:     schema.DefaultOTelTraces(),
+		Signals:    preflight.Signals{Logs: true},
 	})
 	if res.Fatal != nil {
 		t.Fatalf("requirements check on the logs table: %v", res.Fatal)

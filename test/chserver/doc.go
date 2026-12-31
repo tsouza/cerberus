@@ -6,7 +6,7 @@
 // query-analyzer posture native-histogram queries run under on each release
 // line, the first release accepting each defect gate's setting, the first
 // release knowing each droppable setting, the settings of the engine's
-// floor-known stamp class on every release cerberus starts against, and the client's
+// floor-known stamp class on every release cerberus emits SQL for, and the client's
 // answer to a node too old for a setting or function it sends, the external
 // DISTINCT a structural TraceQL query spills through once the distinct_spill
 // threshold is stamped, and the classic-histogram quantile's answers and
@@ -16,8 +16,8 @@
 // module, with another one and with this build's, and the answers they give
 // against the generated SQL's, and the rows the joins of a chained vector
 // binary make on a server that reorders joins. Every test boots pinned
-// clickhouse/clickhouse-server builds — the boot floor (24.8, below the minimum supported version, which cerberus
-// still starts against), the minimum supported line, builds a known upstream
+// clickhouse/clickhouse-server builds — the oldest server cerberus emits SQL for (24.8, below
+// the minimum supported version), the minimum supported line, builds a known upstream
 // defect affects, and builds
 // carrying its fix — under container CPU and memory limits, drives
 // cerberus-emitted shapes through the production handlers and client, and

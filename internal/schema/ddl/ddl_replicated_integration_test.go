@@ -27,9 +27,9 @@ import (
 // tables register in system.replicas (i.e. they actually replicate DATA), which
 // is the exact behaviour string-assertion unit tests can never observe.
 //
-// It runs against ClickHouse 24.8 ON PURPOSE — cerberus's documented minimum
-// supported server (the preflight version floor) — so the bare engine is proven
-// to work on the oldest server cerberus claims to support. The complementary
+// It runs against ClickHouse 24.8 ON PURPOSE — the oldest server cerberus
+// emits SQL for (versions.yaml probe_fallback_clickhouse) — so the bare engine
+// is proven to work there. The complementary
 // guard that cerberus EMITS the bare form (the rc.3 regression) lives in the
 // unit tests; this test proves that form is valid DDL and replicates DATA, the
 // rc.2 gap. (Asserting bare-vs-explicit via system.tables.engine_full does not
@@ -95,8 +95,8 @@ const (
 // it), exactly like a cold-cluster bootstrap against a clustered ClickHouse.
 func startClickHouseReplicated(t *testing.T) driver.Conn {
 	t.Helper()
-	// 24.8 is the oldest server cerberus starts against (versions.yaml
-	// boot_floor_clickhouse) and a version where a Replicated database
+	// 24.8 is the oldest server cerberus emits SQL for (versions.yaml
+	// probe_fallback_clickhouse) and a version where a Replicated database
 	// rejects explicit ReplicatedMergeTree args (code 36) —
 	// the regression this test exists to catch. See replicatedServerConfig.
 	return startClickHouseReplicatedImage(t, "clickhouse/clickhouse-server:24.8-alpine")

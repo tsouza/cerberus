@@ -40,7 +40,7 @@ const resultCacheProbeTTLSeconds = 1
 // — the same tri-state classification (canaryErrAnswer), the
 // same "never returns an error" contract — but probes a DIFFERENT setting:
 // the result-cache family is long-stable (unlike the ts-grid experimental
-// gate, no ClickHouse version floor above cerberus's own 24.8 floor is at
+// gate, no ClickHouse version floor above cerberus's minimum supported version is at
 // stake), so what this canary catches is not "too old" but a
 // hardened/constrained deployment profile that pins or forbids
 // use_query_cache, or a server whose query cache is disabled entirely

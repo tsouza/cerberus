@@ -11,7 +11,7 @@ import (
 // executed query (keyed by the query AST plus the settings fingerprint that
 // rode it), and a later query with byte-identical text and settings returns
 // the cached result set without re-executing. Long-stable — ClickHouse
-// shipped the query cache in 23.2, well before cerberus's own 24.8 floor —
+// shipped the query cache in 23.2, well before cerberus's minimum supported version —
 // so unlike the experimental ts-grid setting there is no version-gated
 // registry floor above the supported baseline to check here; the chopt
 // result_cache feature instead gates on a boot capability probe (see
@@ -52,8 +52,8 @@ const SettingQueryCacheTTL = "query_cache_ttl"
 // LogQL cases and 871 diverged PromQL cases against the reference backends,
 // holding the compatibility lane red on main for 31 consecutive runs.
 //
-// Verified directly against clickhouse-server 24.8.14.39 (cerberus's supported
-// floor) and 26.5.7.64 (the compatibility harness's server): on both, the
+// Verified directly against clickhouse-server 24.8.14.39 and
+// 26.5.7.64 (the compatibility harness's server): on both, the
 // setting exists, defaults to `throw`, `SELECT arrayJoin([1,2,3])` under
 // use_query_cache=1 raises 704, and the same statement under
 // queryCacheHandlingIgnore returns its rows normally. In a local reproduction

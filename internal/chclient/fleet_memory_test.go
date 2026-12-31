@@ -1,6 +1,7 @@
 package chclient
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -544,5 +545,41 @@ func TestFleetMemory_UnreachableWithNoVerdictCountsForItsPassOnly(t *testing.T) 
 	}
 	if fv := m.Observe(landedWith(replicaB, chopt.CapabilityAvailable)); fv.Capability(memoryCanary) != chopt.CapabilityAvailable || fv.Held {
 		t.Fatalf("next pass on the permitting server = %+v; want %s, not held", fv, chopt.CapabilityAvailable)
+	}
+}
+
+// TestFleetMemory_AddrsNameWhereEachBuildWasRead pins that the fleet names,
+// per build, every address a server running it was last read at, once and in
+// order, and that a server that reports another build leaves the old one's.
+func TestFleetMemory_AddrsNameWhereEachBuildWasRead(t *testing.T) {
+	m := NewFleetMemory()
+	node := func(id, addr string, v chopt.Version) FleetNode { return FleetNode{ID: id, Addr: addr, Version: v} }
+	got := m.Observe(FleetPass{Complete: true, Nodes: []FleetNode{
+		node(replicaA, "b:9000", memoryOldBuild), node(replicaB, "a:9000", memoryOldBuild), node("replica-c", "a:9000", memoryOldBuild),
+	}}).Addrs
+	if want := map[chopt.Version][]string{memoryOldBuild: {"a:9000", "b:9000"}}; !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("Addrs = %v; want %v", got, want)
+	}
+	got = m.Observe(FleetPass{Complete: true, Nodes: []FleetNode{
+		node(replicaA, "b:9000", memoryNewBuild), node(replicaB, "a:9000", memoryOldBuild), node("replica-c", "a:9000", memoryOldBuild),
+	}}).Addrs
+	if want := map[chopt.Version][]string{memoryOldBuild: {"a:9000"}, memoryNewBuild: {"b:9000"}}; !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("after the upgrade of one server Addrs = %v; want %v", got, want)
+	}
+}
+
+// TestFleetMemory_AddrFollowsTheOldestReadingOfAServer pins that a server one
+// pass reads twice on two builds, as one restarted mid-pass is, is held at the
+// older build together with the address that build was read at, in either
+// order.
+func TestFleetMemory_AddrFollowsTheOldestReadingOfAServer(t *testing.T) {
+	t.Parallel()
+	older := FleetNode{ID: replicaA, Addr: "a:9000", Version: memoryOldBuild}
+	newer := FleetNode{ID: replicaA, Addr: "b:9000", Version: memoryNewBuild}
+	want := map[chopt.Version][]string{memoryOldBuild: {older.Addr}}
+	for _, nodes := range [][]FleetNode{{older, newer}, {newer, older}} {
+		if got := NewFleetMemory().Observe(FleetPass{Complete: true, Nodes: nodes}).Addrs; !maps.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("Addrs over %v = %v; want %v", nodes, got, want)
+		}
 	}
 }

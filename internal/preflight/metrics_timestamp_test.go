@@ -71,7 +71,7 @@ func TestMetricsTimestampPrecisionOf(t *testing.T) {
 
 // runMetricsTimestamp runs the boot probe over cols and returns its result.
 func runMetricsTimestamp(cols map[string][]chclient.NameTypePair) Result {
-	return Run(context.Background(), &stubQuerier{Version: "25.8.2.1", Columns: cols}, defaultReq())
+	return Run(context.Background(), &stubQuerier{Version: "26.3.2.1", Columns: cols}, defaultReq())
 }
 
 // TestRunMetricsTimestampPrecisions pins the deployed timestamp types that
@@ -275,7 +275,7 @@ func TestRunMetricsTimestampNotProbedWithoutMetricsSignal(t *testing.T) {
 	cols[m.SumTable] = setColumnType(cols[m.SumTable], m.TimestampColumn, "UInt64")
 	req := defaultReq()
 	req.Signals = Signals{Logs: true}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, req)
 	if res.Fatal != nil {
 		t.Fatalf("a logs-only process must not probe metrics timestamps: %v", res.Fatal)

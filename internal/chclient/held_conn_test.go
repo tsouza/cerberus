@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -152,10 +153,11 @@ func (s nativeServer) answer(out *chproto.Buffer, query chproto.Query) error {
 	}
 	chproto.ServerCodeData.Encode(out)
 	out.PutString("")
-	id, version := new(chproto.ColStr), new(chproto.ColStr)
+	id, version, host := new(chproto.ColStr), new(chproto.ColStr), new(chproto.ColStr)
 	id.Append(s.id)
 	version.Append("26.8.36.3")
-	input := []chproto.InputColumn{{Name: "id", Data: id}, {Name: "version", Data: version}}
+	host.Append("host-" + s.id)
+	input := []chproto.InputColumn{{Name: "id", Data: id}, {Name: "version", Data: version}, {Name: "host", Data: host}}
 	block := chproto.Block{Info: chproto.BlockInfo{BucketNum: -1}, Columns: len(input), Rows: 1}
 	if err := block.EncodeBlock(out, nativeRevision, input); err != nil {
 		return err
@@ -244,6 +246,14 @@ func TestProbeFleet_ClusterReadSurvivesAnIdleConnectionThatDied(t *testing.T) {
 
 	if !pass.Complete || !pass.Enumerated {
 		t.Errorf("complete=%v enumerated=%v; want both", pass.Complete, pass.Enumerated)
+	}
+	// Each address's own read, then the cluster's replica by its host name.
+	addrs := make([]string, 0, len(pass.Nodes))
+	for _, n := range pass.Nodes {
+		addrs = append(addrs, n.Addr)
+	}
+	if want := []string{first.addr, second.addr, "host-" + replicaA}; !slices.Equal(addrs, want) {
+		t.Errorf("nodes were read at %v; want %v", addrs, want)
 	}
 	if got := first.conns.Load(); got != 2 {
 		t.Errorf("the first address got %d connections; want 2, the one that died and the cluster read's", got)

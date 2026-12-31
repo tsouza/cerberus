@@ -96,10 +96,11 @@ type FleetMemory struct {
 }
 
 // rememberedNode is one server FleetMemory holds: the build it reported the
-// last time a pass reached it, the last verdict it gave on each canary a pass
+// last time a pass reached it and where that pass read it, the last verdict it gave on each canary a pass
 // ran on it, the pass that last ran each canary on it, and how many complete
 // passes in a row have missed it since.
 type rememberedNode struct {
+	addr     string
 	version  chopt.Version
 	verdicts map[string]chopt.Capability
 	ranAt    map[string]int
@@ -153,10 +154,10 @@ func (m *FleetMemory) Observe(pass FleetPass) FleetVersions {
 		reachedBuilds[n.Version] = true
 		r, dup := reached[n.ID]
 		if !dup {
-			r = &rememberedNode{version: n.Version, verdicts: make(map[string]chopt.Capability, len(n.Verdicts))}
+			r = &rememberedNode{addr: n.Addr, version: n.Version, verdicts: make(map[string]chopt.Capability, len(n.Verdicts))}
 			reached[n.ID] = r
 		} else if n.Version.Less(r.version) {
-			r.version = n.Version
+			r.addr, r.version = n.Addr, n.Version
 		}
 		for canary, v := range n.Verdicts {
 			r.verdicts[canary] = foldReading(r.verdicts, canary, v)
@@ -191,7 +192,7 @@ func (m *FleetMemory) Observe(pass FleetPass) FleetVersions {
 	}
 	readUnattributed := m.observeUnattributed(pass)
 
-	fv := FleetVersions{Versions: make([]chopt.Version, 0, len(m.nodes)), Complete: pass.Complete}
+	fv := FleetVersions{Versions: make([]chopt.Version, 0, len(m.nodes)), Addrs: make(map[chopt.Version][]string), Complete: pass.Complete}
 	fold := func(canary string, v chopt.Capability) {
 		if fv.Verdicts == nil {
 			fv.Verdicts = make(map[string]chopt.Capability)
@@ -200,6 +201,9 @@ func (m *FleetMemory) Observe(pass FleetPass) FleetVersions {
 	}
 	for _, n := range m.nodes {
 		fv.Versions = append(fv.Versions, n.version)
+		if !slices.Contains(fv.Addrs[n.version], n.addr) {
+			fv.Addrs[n.version] = append(fv.Addrs[n.version], n.addr)
+		}
 		fv.Held = fv.Held || !reachedBuilds[n.version]
 		for canary, v := range n.verdicts {
 			fold(canary, v)
@@ -219,6 +223,9 @@ func (m *FleetMemory) Observe(pass FleetPass) FleetVersions {
 		fv.Held = fv.Held || !reachedHolds(reached, ranCanary, canary, v) && !readThisPass
 	}
 	slices.SortFunc(fv.Versions, chopt.Version.Compare)
+	for _, addrs := range fv.Addrs {
+		slices.Sort(addrs)
+	}
 	return fv
 }
 

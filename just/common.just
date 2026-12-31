@@ -8,8 +8,9 @@
 # retryable: testcontainers reuses an image already in the daemon.
 #
 # CH_TEST_IMAGE_PRIOR is the older server the replicated-DDL test pins to prove
-# the DDL still applies on the oldest line the boot check starts against
-# (versions.yaml boot_floor_clickhouse), below the minimum supported version. TestIntegrationImagePinsMatchTheJustfile holds both against the literals in
+# the DDL still applies on the oldest line cerberus emits SQL for
+# (versions.yaml probe_fallback_clickhouse), below the minimum supported version.
+# TestIntegrationImagePinsMatchTheJustfile holds both against the literals in
 # the test sources.
 CH_TEST_IMAGE := "clickhouse/clickhouse-server:25.9-alpine"
 CH_SCHEMA_TEXT_INDEX_IMAGE := "clickhouse/clickhouse-server:26.8-alpine"
@@ -37,7 +38,7 @@ CH_MIN_SUPPORTED_IMAGE := "clickhouse/clickhouse-server:26.3.17.56-alpine"
 # and back, and prove the one rollback the text-index
 # format contract refuses on CH_TEXT_INDEX_V0_READER_IMAGE, the newest line
 # that reads only v0_initial text indexes. CH_PRE_KEYED_IMAGES are the older
-# lines (24.8, the boot floor, and 25.3 LTS) the collector's
+# lines (24.8 and 25.3 LTS) the collector's
 # asynchronous-metrics queries also run on, and 25.3 is the older line the
 # chart's format pin is proved to stop. Exact builds, because each stands for
 # a measured fact about that build rather than a floating minor line.
@@ -156,7 +157,7 @@ CH_PERF_SMOKE_MERGE_FILTERS_IMAGE := "clickhouse/clickhouse-server:24.8.14.39-al
 
 # CH_SERVER_SAFETY_IMAGES are the exact builds test/chserver's real-server
 # probes pin, beyond CH_HISTOGRAM_REPORT_IMAGE (26.6.1.1193, which they share):
-# 24.8, the boot floor, whose spilled GROUP BY over the canonical series key
+# 24.8, whose spilled GROUP BY over the canonical series key
 # the spill probe runs; the condition cache's floor (25.3) and the
 # last-affected / first-fixed releases of every backported line; the
 # projection-filtering boundaries (the 25.11 projection-index read's first
