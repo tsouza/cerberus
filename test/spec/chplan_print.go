@@ -1262,6 +1262,7 @@ var fnGoNames = map[chplan.Fn]string{
 	chplan.FnSubstring:                        "FnSubstring",
 	chplan.FnToJSONString:                     "FnToJSONString",
 	chplan.FnToString:                         "FnToString",
+	chplan.FnSipHash128:                       "FnSipHash128",
 	chplan.FnToLowCardinality:                 "FnToLowCardinality",
 	chplan.FnXxHash64:                         "FnXxHash64",
 	chplan.FnGreatest:                         "FnGreatest",

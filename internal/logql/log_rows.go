@@ -73,7 +73,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	rows := newRowLayers(lowerMatchers(stream, s, lc))
 	rows.maps = logMapColumns(s)
 	source, level := defineDetectedLevel(rows, s)
-	row := newPipelineRow(s)
+	row := newPipelineRow(s).selectedBy(stream)
 	if pipeline != nil {
 		lc.row.level, lc.row.levelState.source = level, source
 		var err error
@@ -84,7 +84,7 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 	attrs := row.labels
 	levelValue := row.level.derived(level, s)
 	if !lc.CategorizeLabels && levelValue != nil {
-		attrs = withDetectedLevel(s, attrs, levelValue)
+		attrs = withDetectedLevel(attrs, levelValue)
 	}
 	projections := []chplan.Projection{
 		{Expr: row.line, Alias: LogLineColumn},

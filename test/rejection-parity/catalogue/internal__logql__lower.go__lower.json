@@ -14,10 +14,9 @@
           "callMethod",
           "lowerLabelReplace",
           "lowerMultiVariant",
+          "lowerOperands",
           "lowerVectorAggregation",
           "lowerVectorScalar",
-          "lowerVectorSetOp",
-          "lowerVectorVector",
           "lowerWithCtx",
           "sortableShapedInner"
         ]

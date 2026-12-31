@@ -204,15 +204,19 @@ func TestDetectedLevel_RangeAggregationLevelByUsesSeverityText(t *testing.T) {
 	if !ok || keyLit.V != "level" {
 		t.Fatalf("map call args[0] = %v; want LitString(\"level\")", mapCall.Args[0])
 	}
-	// The value reads the row stage's level column; resolve it to the
-	// expression that defines it.
-	levelRef, ok := mapCall.Args[1].(*chplan.ColumnRef)
-	if !ok || levelRef.Name != detectedLevelAlias {
+	// The value reads a column of the row stage: the stream's own label, or
+	// else the level normalisation, in one SELECT.
+	valueRef, ok := mapCall.Args[1].(*chplan.ColumnRef)
+	if !ok || valueRef.Name != detectedLevelAlias {
 		t.Fatalf("map call args[1] = %v; want a reference to the %s column", mapCall.Args[1], detectedLevelAlias)
 	}
-	multiIf, ok := definedColumn(t, proj.Input, detectedLevelAlias).(*chplan.FuncCall)
-	if !ok || multiIf.Fn != chplan.FnMultiIf {
-		t.Fatalf("%s = %v; want FuncCall(multiIf, ...) (the level normalisation)", detectedLevelAlias, multiIf)
+	value, ok := definedColumn(t, proj.Input, detectedLevelAlias).(*chplan.FuncCall)
+	if !ok {
+		t.Fatalf("%s = %v; want a FuncCall", detectedLevelAlias, value)
+	}
+	normalised := normaliseLevelExpr(&chplan.ColumnRef{Name: levelSourceAlias})
+	if got := value.Args[len(value.Args)-1]; !got.Equal(normalised) {
+		t.Fatalf("%s = %v; want it to fall back to the level normalisation", detectedLevelAlias, value)
 	}
 	source := definedColumn(t, proj.Input, levelSourceAlias)
 	readsSeverityText := false
@@ -285,11 +289,8 @@ func TestDetectedLevel_GroupingDetectedLevelCanonical(t *testing.T) {
 // short alias does NOT apply in label-filter context — pipelines like
 // `{job="api"} | logfmt | level="error"` resolve `level` through the
 // labels map (so parser-extracted keys still win) rather than routing
-// to the SeverityText-derived expression. This is the boundary case
-// the [isDetectedLevelGroupingLabel] / [isDetectedLevelLabel] split
-// guards: matchers take the strict path so parser stages keep
-// working, aggregation grouping takes the broader path so
-// `by (level)` matches upstream Loki.
+// to the SeverityText-derived expression, which `by (level)` reads as
+// upstream Loki does ([groupKeys]).
 func TestDetectedLevel_LabelFilterLevelDoesNotAlias(t *testing.T) {
 	t.Parallel()
 

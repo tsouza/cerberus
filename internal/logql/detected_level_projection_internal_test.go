@@ -171,7 +171,7 @@ func TestLevelAfterPipeline_EmptyKeepIsIdentity(t *testing.T) {
 	t.Parallel()
 
 	value := &chplan.LitString{V: "sentinel"}
-	got := levelAfterPipeline(t, &syntax.PipelineExpr{MultiStages: []syntax.StageExpr{&syntax.KeepLabelsExpr{}}}, value)
+	got := levelAfterPipeline(t, &syntax.PipelineExpr{Left: &syntax.MatchersExpr{}, MultiStages: []syntax.StageExpr{&syntax.KeepLabelsExpr{}}}, value)
 	if got != chplan.Expr(value) {
 		t.Errorf("empty keep list rewrote the value to %#v; want it untouched", got)
 	}
@@ -210,42 +210,33 @@ func TestLevelAfterPipeline_FreshValuePerUse(t *testing.T) {
 	}
 }
 
-// TestLevelAwareRangeGroupKey_RemovedLevelCollapsesToEmpty pins the
+// TestGroupedValue_RemovedLevelCollapsesToEmpty pins the
 // grouping half of #1607: `by (detected_level)` after a stage that
 // removed the label groups on the empty string, the same collapse
 // reference Loki produces once its LabelsBuilder no longer carries the
 // label — NOT on the raw severity cascade, which would resurrect a
 // dimension the pipeline deleted.
-func TestLevelAwareRangeGroupKey_RemovedLevelCollapsesToEmpty(t *testing.T) {
+func TestGroupedValue_RemovedLevelCollapsesToEmpty(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
-	for _, label := range []string{"detected_level", "level"} {
-		t.Run(label, func(t *testing.T) {
-			t.Parallel()
-			got := levelAwareRangeGroupKey(label, s, func() chplan.Expr { return nil })
-			lit, ok := got.(*chplan.LitString)
-			if !ok {
-				t.Fatalf("levelAwareRangeGroupKey(%q, nil-level) -> %T, want *chplan.LitString", label, got)
-			}
-			if lit.V != "" {
-				t.Errorf("group key = %q, want the empty string", lit.V)
-			}
-		})
+	got := newPipelineRow(s).groupedValue(DetectedLevelLabel, func() chplan.Expr { return nil })
+	if lit, ok := got.(*chplan.LitString); !ok || lit.V != "" {
+		t.Errorf("group key = %#v, want the empty string", got)
 	}
 }
 
-// TestLevelAwareRangeGroupKey_UsesProjectedValue pins that the grouping
+// TestGroupedValue_UsesProjectedValue pins that the grouping
 // key is the PROJECTED level value, not a freshly derived cascade: a
 // `| drop detected_level="info"` before `by (level)` must group the
 // "info" rows under the empty string like every other removed label.
-func TestLevelAwareRangeGroupKey_UsesProjectedValue(t *testing.T) {
+func TestGroupedValue_UsesProjectedValue(t *testing.T) {
 	t.Parallel()
 
 	s := schema.DefaultOTelLogs()
 	sentinel := &chplan.LitString{V: "projected"}
-	got := levelAwareRangeGroupKey("level", s, func() chplan.Expr { return sentinel })
+	got := newPipelineRow(s).groupedValue(DetectedLevelLabel, func() chplan.Expr { return sentinel })
 	if got != chplan.Expr(sentinel) {
-		t.Errorf("levelAwareRangeGroupKey -> %#v, want the projected value verbatim", got)
+		t.Errorf("groupedValue -> %#v, want the projected value verbatim", got)
 	}
 }
