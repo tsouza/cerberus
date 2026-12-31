@@ -33,6 +33,7 @@ func FloorKnownStampSettings() []string {
 		settingGroupByTwoLevelThresholdBytes,
 		chclient.SettingUseQueryCache,
 		chclient.SettingQueryCacheNondeterministicFunctionHandling,
+		chclient.SettingQueryCacheSystemTableHandling,
 		chclient.SettingQueryCacheTTL,
 		chclient.SettingWorkload,
 		chclient.SettingParallelReplicas,

@@ -1764,7 +1764,9 @@ const (
 	// query_cache_nondeterministic_function_handling as mere defense in depth
 	// was the error: its server default is `throw`, so the veto FAILED those
 	// queries rather than merely leaving them uncached, until the stamp began
-	// co-sending `ignore` (see chclient.WithResultCacheSetting).
+	// co-sending `ignore` (see chclient.WithResultCacheSetting). The veto over
+	// statements that read a system table, query_cache_system_table_handling,
+	// has the same `throw` default and the same co-stamped `ignore`.
 	//
 	// AutoSelect is true: with the veto costing a cache miss instead of the
 	// query, a query BOTH gates admit is safe to cache on any capable server

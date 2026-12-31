@@ -1477,9 +1477,11 @@ func (r SettingsRules) sortingKeyPrefixFor(table string, strategies chsql.Schema
 // is not knowable from the plan and is not attempted here. ClickHouse answers
 // it itself, vetoing any statement carrying a function its cache classifies as
 // non-deterministic (arrayJoin, which every non-native range lowering emits to
-// fan samples across the step grid, is one), and
+// fan samples across the step grid, is one) or reading a system table (the
+// `system.one` of an ungrouped TraceQL metrics query), and
 // chclient.WithResultCacheSetting co-stamps
-// query_cache_nondeterministic_function_handling=ignore so that veto costs a
+// query_cache_nondeterministic_function_handling=ignore and
+// query_cache_system_table_handling=ignore so that veto costs a
 // cache miss rather than the query. Reading ClickHouse's own handling as
 // redundant defense-in-depth behind this gate — rather than as the second,
 // load-bearing half of the decision — is what made cerberus issue #2895:

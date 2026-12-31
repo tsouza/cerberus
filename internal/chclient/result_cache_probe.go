@@ -9,8 +9,7 @@ import (
 // The result_cache canary's body is capabilityCanarySQL — see its own doc for
 // why it is a trivial constant SELECT rather than a real query-cache round
 // trip: the canary only needs to learn whether the server's SETTINGS POLICY
-// accepts the use_query_cache / query_cache_ttl settings cerberus stamps on an
-// eligible query, which ClickHouse decides (constraint / readonly enforcement)
+// accepts the settings WithResultCacheSetting stamps on an eligible query, which ClickHouse decides (constraint / readonly enforcement)
 // when it applies the per-query settings map, so a trivial body isolates the
 // FORBIDDEN signal with zero dependence on any real query shape.
 //
@@ -21,8 +20,8 @@ import (
 // neither by construction, so no choice of canary body short of every real
 // emitted shape could gate them. Those refusals are handled where they
 // belong instead — at the stamp, by co-sending
-// SettingQueryCacheNondeterministicFunctionHandling so a refusal costs a
-// cache miss rather than the query (see result_cache.go and cerberus issue
+// SettingQueryCacheNondeterministicFunctionHandling and
+// SettingQueryCacheSystemTableHandling so a refusal costs a cache miss rather than the query (see result_cache.go and cerberus issue
 // #2895). The probe keeps exactly the one job it can actually do.
 
 // resultCacheProbeTTLSeconds is the query_cache_ttl the boot canary stamps
@@ -36,7 +35,7 @@ const resultCacheProbeTTLSeconds = 1
 
 // ProbeResultCacheCapability runs the boot-time capability canary once and
 // classifies whether the connected ClickHouse server will accept the
-// query-result-cache settings (use_query_cache, query_cache_ttl) cerberus
+// query-result-cache settings (WithResultCacheSetting) cerberus
 // stamps on an eligible read path. It mirrors ProbeTSGridCapability exactly
 // — the same tri-state classification (canaryErrAnswer), the
 // same "never returns an error" contract — but probes a DIFFERENT setting:
