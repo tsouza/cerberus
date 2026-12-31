@@ -17,6 +17,40 @@ const maxKeyReadSize = 256
 type keyRead struct {
 	present chplan.Expr
 	value   chplan.Expr
+	// inMap, when set, tells the presence from the value: the key is present
+	// where inMap holds or the value is not empty.
+	inMap chplan.Expr
+}
+
+// presentAs is k's presence for a reader of k's value. It reads inMap first:
+// ClickHouse then computes a parser's map once for the presence and the value,
+// where it computes it once for each of two operands it may skip.
+func (k keyRead) presentAs(value chplan.Expr) chplan.Expr {
+	if k.inMap == nil {
+		return k.present
+	}
+	return orExpr(k.inMap, isHeld(value))
+}
+
+// source is k's value for a filter that converts it in several steps, each a
+// column that reads the ones before. It reads a parser's map where the map
+// holds the key, twice in all, and the emitter then renders the steps as one
+// subquery each. Rendered as a single SELECT, as one read of the map is, a
+// `| json | k8s_pod > 5B` takes ClickHouse 3.5 s to plan and not 0.3 s.
+func (k keyRead) source() chplan.Expr {
+	if k.inMap == nil {
+		return k.value
+	}
+	inMap := func(value chplan.Expr) chplan.Expr {
+		return fnCall(chplan.FnIf, chplan.CloneExpr(k.inMap), value, &chplan.LitString{V: ""})
+	}
+	chain, ok := k.value.(*chplan.FuncCall)
+	if !ok || chain.Fn != chplan.FnMultiIf {
+		return inMap(k.value)
+	}
+	args := slices.Clone(chain.Args)
+	args[len(args)-1] = inMap(args[len(args)-1])
+	return &chplan.FuncCall{Fn: chain.Fn, Args: args}
 }
 
 // keyResolver answers a read of a constant key of a map a pipeline stage
@@ -316,6 +350,29 @@ func foldCall(v *chplan.FuncCall) chplan.Expr {
 		if known {
 			return args[2]
 		}
+	case chplan.FnMultiIf:
+		return foldBranches(args)
 	}
 	return &chplan.FuncCall{Fn: v.Fn, Args: args}
+}
+
+// foldBranches is a multiIf of args without the branches whose condition is
+// known.
+func foldBranches(args []chplan.Expr) chplan.Expr {
+	var open []chplan.Expr
+	last := args[len(args)-1]
+	for i := 0; i+1 < len(args); i += 2 {
+		cond, known := args[i].(*chplan.LitBool)
+		if known && cond.V {
+			last = args[i+1]
+			break
+		}
+		if !known {
+			open = append(open, args[i], args[i+1])
+		}
+	}
+	if len(open) == 0 {
+		return last
+	}
+	return &chplan.FuncCall{Fn: chplan.FnMultiIf, Args: append(open, last)}
 }

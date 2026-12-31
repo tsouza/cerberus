@@ -232,7 +232,7 @@ func lineFilterLiteralPrefix(pattern string) string {
 // multi-byte rune), does not skip an empty match abutting the previous
 // match, extractAll drops empty matches altogether, and 24.8 and 26.8
 // disagree on the trailing empty match. A first-match function
-// (extract, regexpExtract, replaceRegexpOne) starts at offset 0 exactly as
+// (extract, extractGroups, replaceRegexpOne) starts at offset 0 exactly as
 // Go does and is unaffected.
 var allMatchesFns = map[chplan.Fn]bool{
 	chplan.FnRegexExtractAll:                 true,
@@ -241,7 +241,7 @@ var allMatchesFns = map[chplan.Fn]bool{
 }
 
 // regexPatternArg is the position of the pattern among an
-// [allMatchesFns] or [chplan.FnRegexExtractGroup] function's arguments
+// [allMatchesFns] or [chplan.FnRegexExtractGroups] function's arguments
 // (haystack, pattern, ...).
 const regexPatternArg = 1
 
@@ -339,13 +339,13 @@ func boundedProgIndex(n, instCount int) (uint32, error) {
 }
 
 // withGoDefaultFlagsPattern returns f with its pattern respelled by
-// [lineFilterRegex] when f is a [chplan.FnRegexExtractGroup] call, whose
+// [lineFilterRegex] when f is a [chplan.FnRegexExtractGroups] call, whose
 // contract is Go's FindStringSubmatch under Go's default flags — where `.`
-// does not match a newline, while regexpExtract's does. The respelling adds
+// does not match a newline, while extractGroups's does. The respelling adds
 // no capture group, so the group index still names the same group. Any
 // other call is returned as is.
 func withGoDefaultFlagsPattern(f *chplan.FuncCall) *chplan.FuncCall {
-	if f.Fn != chplan.FnRegexExtractGroup || len(f.Args) <= regexPatternArg {
+	if f.Fn != chplan.FnRegexExtractGroups || len(f.Args) <= regexPatternArg {
 		return f
 	}
 	lit, ok := f.Args[regexPatternArg].(*chplan.LitString)

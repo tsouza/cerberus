@@ -80,9 +80,14 @@ func newRowLayers(node chplan.Node) *rowLayers {
 	return &rowLayers{node: node}
 }
 
-// filter AND-folds pred onto the current row. A nil pred is a no-op.
+// filter AND-folds pred onto the current row. A nil pred is a no-op, and so
+// is one decided true at plan time: as a condition of its own it would take
+// the place of the ones ClickHouse moves to PREWHERE.
 func (r *rowLayers) filter(pred chplan.Expr) {
 	if pred == nil {
+		return
+	}
+	if settled, ok := pred.(*chplan.LitBool); ok && settled.V {
 		return
 	}
 	r.node = andFilter(r.node, pred)
