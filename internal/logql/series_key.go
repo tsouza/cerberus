@@ -585,7 +585,7 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 		if newLevel != nil && slices.Contains(r.lc.OuterByLabels, DetectedLevelLabel) {
 			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
 		}
-		return hashedIdentity(labelSetOf(r.base, newLevel, added), grouped)
+		return hashedIdentity(labelSetWith(r.e, r.row, r.base, newLevel, added), grouped)
 	case r.streamLevel:
 		under := fnCall(chplan.FnMap, levelAndColumns(newLevel, r.beside)...)
 		if len(r.beside) > 0 {
@@ -597,7 +597,7 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 	case r.raw:
 		return withDetectedLevelAndColumns(r.base, newLevel, added)
 	}
-	return labelSetOf(r.base, newLevel, added)
+	return labelSetWith(r.e, r.row, r.base, newLevel, added)
 }
 
 // inStreamMap reports whether every record the selector selects has a value for
@@ -612,4 +612,59 @@ func (r *rangeSeries) inStreamMap(name string) bool {
 func (r *rangeSeries) noneEmpty(outerBy []string) bool {
 	return r.row.level.asDerived() && r.row.labelsAsStored() &&
 		!slices.ContainsFunc(outerBy, func(name string) bool { return name != DetectedLevelLabel && !r.row.stream.holds(name) })
+}
+
+// labelSetWith is [labelSetOf] of the samples of e, with the empty labels that a
+// stage wrote where they can tell two series apart ([emptyTellsApart]). One that
+// the stream stores is no label.
+//
+// The names the stream stores empty are one array, which mapFilter copies for
+// each label of m. Reading the value of each label from the stream's map in the
+// predicate would copy that whole map instead, and take ten times as long.
+func labelSetWith(e *syntax.RangeAggregationExpr, row pipelineRow, m, level chplan.Expr, added []chplan.Expr) chplan.Expr {
+	if !emptyTellsApart(e) {
+		return labelSetOf(m, level, added)
+	}
+	if args := levelAndColumns(level, added); len(args) > 0 {
+		m = fnCall(chplan.FnMapUpdate, m, fnCall(chplan.FnMap, args...))
+	}
+	value, empty := &chplan.BareIdent{Name: projectionValueParam}, &chplan.LitString{V: ""}
+	stored := mapFilterExpr(&chplan.ColumnRef{Name: row.stream.column}, &chplan.Binary{Op: chplan.OpEq, Left: value, Right: empty})
+	storedEmpty := fnCall(chplan.FnArrayHas, fnCall(chplan.FnMapKeys, stored), &chplan.BareIdent{Name: projectionKeyParam})
+	return mapFilterExpr(m, &chplan.Binary{
+		Op:    chplan.OpOr,
+		Left:  &chplan.Binary{Op: chplan.OpNe, Left: value, Right: empty},
+		Right: fnCall(chplan.FnNot, storedEmpty),
+	})
+}
+
+// emptyTellsApart reports whether the stages of e can write a label empty on one
+// line and not at all on another, which are two series of the reference, and the
+// labels map holds no other empty label: one that a `| logfmt` finds is in the
+// map and no label. A parser of named keys and `| label_format` write their labels
+// on every line, and `| regexp` and `| pattern` on each they match, so that only
+// behind another parser a sample can lack them.
+//
+// Without an unwrap, the series are those of [labelSetOf] (#5023).
+func emptyTellsApart(e *syntax.RangeAggregationExpr) bool {
+	pipe, ok := e.Left.Left.(*syntax.PipelineExpr)
+	if !ok || e.Left.Unwrap == nil {
+		return false
+	}
+	apart, parsed := false, false
+	for _, stage := range pipe.MultiStages {
+		switch st := stage.(type) {
+		case *syntax.LogfmtParserExpr:
+			if !st.KeepEmpty {
+				return false
+			}
+			apart = true
+		case *syntax.LineParserExpr:
+			apart = apart || parsed || st.Op == syntax.OpParserTypeJSON || st.Op == syntax.OpParserTypeUnpack
+			parsed = true
+		case *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr:
+			parsed = true
+		}
+	}
+	return apart
 }
