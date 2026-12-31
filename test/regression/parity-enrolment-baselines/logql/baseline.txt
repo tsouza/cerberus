@@ -66,4 +66,6 @@ sum_rate.txtar
 topk.txtar
 topk_by_partition.txtar
 topk_range_per_step.txtar
+unpack_ungrouped_filters_line.txtar
+unpack_ungrouped_measures_line.txtar
 variants_grouped.txtar
