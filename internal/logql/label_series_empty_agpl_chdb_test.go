@@ -195,6 +195,17 @@ func TestUnwrappedSeriesWithoutAnEmptyLabel(t *testing.T) {
 	}
 }
 
+// TestUnwrappedSeriesOfALabelWrittenEmptyOverTheStreams: a label that a stage writes
+// empty is one for a stream that stores a value for it as for one that does not.
+func TestUnwrappedSeriesOfALabelWrittenEmptyOverTheStreams(t *testing.T) {
+	db, streams := emptyLabelTable(t, []emptyLabelRecord{
+		{fields: []string{"n=1", "p=a"}, stored: map[string]string{"zone": "z"}},
+		{fields: []string{"n=2", "p=a"}},
+	}, emptyLabelRecord.logfmt)
+	requireEmptyLabelAnswers(t, db, streams,
+		"{job=\"web\"} | logfmt n | regexp `p=(?P<p>[a-z]*)` | label_format zone=\"\"", emptyLabelForms)
+}
+
 // TestUnwrappedSeriesOfAMatchedColumnDifferInAnEmptyLabel is the same where the
 // selector matches a column, so that an aggregation keeps the hash of the labels.
 func TestUnwrappedSeriesOfAMatchedColumnDifferInAnEmptyLabel(t *testing.T) {
