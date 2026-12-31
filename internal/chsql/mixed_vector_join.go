@@ -40,7 +40,7 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 	if err := e.validateMixedVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, false, false)
+	collision := newManyCollision(j.Card, j.Match, j.Include, false, false)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(mixedVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 	cols := mixedVectorJoinFieldCols(j)

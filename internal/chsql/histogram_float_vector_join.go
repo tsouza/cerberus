@@ -54,7 +54,7 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	if err := e.validateHistogramFloatVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
+	collision := newManyCollision(j.Card, j.Match, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramFloatVectorJoinRoles(j))
 	leftGuard, rightGuard := histogramFloatVectorJoinGuardRoles(j, leftRole, rightRole)
 

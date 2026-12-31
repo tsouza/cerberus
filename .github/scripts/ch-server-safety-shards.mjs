@@ -98,6 +98,7 @@ export const RECORDED_SECONDS = {
   TestNativeQuantileRange_PeakBelowTheSort: 200,
   TestNativeKernelQuantile_EveryFixture: 150,
   TestClassicBucketRange_TsGridOverCapAcrossBuilds: 115,
+  TestVectorMatchCost_StaysWithTheReference: 110,
   TestNativeHistogramComputedArguments_ExactReference: 100,
   TestClassicBucketMerge_DisjointLayoutAcrossBuilds: 95,
   TestDistinctSpill_StampedShapesAnswer: 90,

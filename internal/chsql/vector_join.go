@@ -353,7 +353,7 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		if j.StepAligned {
 			groupFrags = append(groupFrags, Col(j.TimestampColumn))
 		}
-		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names)
+		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names, collision)
 		// argMax picks the representative label set of a match group by
 		// its latest sample (oneAttrsFrag).
 		groupAttrs := func(pick Frag) Frag {
@@ -742,14 +742,14 @@ func pairsDuplicates(leftGuard, rightGuard joinGuardRole) bool {
 // too: two series that differ only in it are two members of the group
 // (#4793).
 //
-// A "many" side under manyCollision counts its result-identity groups the
-// same way. Under the collision shortcut the rows of such a group that
-// carry no include label all hold the group key as their label set, one
-// series, and every row carrying one differs from the key in that label,
-// so the distinct label sets are the group's distinct series.
-func joinSeriesCountFrag(attrsCol string, names joinSideNames) Frag {
+// A "many" side under manyCollision groups by all but the include labels and
+// the name, so it counts by those alone (manyCollision.seriesFrag).
+func joinSeriesCountFrag(attrsCol string, names joinSideNames, collision *manyCollision) Frag {
 	identity := canonicalMatchKeyFrag(Col(attrsCol))
-	if names.varies {
+	switch {
+	case collision != nil:
+		identity = collision.seriesFrag(attrsCol, names)
+	case names.varies:
 		identity = Tuple(names.wire, identity)
 	}
 	return As(Parametric("uniqUpTo", []Frag{joinSingleSeries}, identity), joinSeriesCountAlias)
@@ -1075,13 +1075,12 @@ func manyArmKeys(armKey Frag, names joinSideNames) []Frag {
 	return []Frag{armKey}
 }
 
-// oneAttrsFrag is a roleOne side's representative label set: pick for a
-// match group, or any() of its rows' labels for a group under manyCollision
-// (manyCollision.attrsFrag), which holds one series wherever it survives
-// the guard and the join.
+// oneAttrsFrag is a roleOne side's label set: pick, a representative of a
+// match group, or the group key itself under manyCollision
+// (manyCollision.labelsFrag).
 func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 	if collision != nil {
-		return collision.attrsFrag(attrsCol)
+		return collision.labelsFrag(attrsCol)
 	}
 	return pick
 }
@@ -1100,97 +1099,62 @@ func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 // (joinSeriesCountFrag): a group holding one series is that series' own
 // row, and a group holding two is a collision the guard rejects wherever
 // the other operand pairs with it, which is where Prometheus rejects it.
+//
+// The side publishes the identity's labels as its label set. The include
+// labels it leaves out are read by nothing: the ON clause reads the match
+// key, which holds none of them, and the output takes them from the "one"
+// side. So the group key is the only label map the side holds per series
+// and step (#5195).
 type manyCollision struct {
-	// include are the group_x include labels other than `__name__`.
+	// include are the group_x include labels a match group's series can
+	// differ in: those the match key does not hold, other than `__name__`.
 	include []string
 	// nameInIdentity: the side's names vary and the result label set keeps
 	// each series' own name.
 	nameInIdentity bool
 }
 
-// shortcut reports whether the side's rows that carry none of the include
-// labels can skip the result-identity work: such a row's result identity
-// is its own label set (and name, where the result keeps it), so the rows
-// of one group lacking every include label are one series. A side whose
-// names vary under a result that drops them has no such rows: two of them
-// can differ in the name alone.
-func (c *manyCollision) shortcut(names joinSideNames) bool {
-	return len(c.include) > 0 && (c.nameInIdentity || !names.varies)
-}
-
-// carriesIncludeFrag holds for a row carrying an include label.
-func (c *manyCollision) carriesIncludeFrag(attrsCol string) Frag {
-	carries := make([]Frag, len(c.include))
-	for i, l := range c.include {
-		carries[i] = Call("mapContains", Col(attrsCol), Lit(l))
-	}
-	if len(carries) == 1 {
-		return carries[0]
-	}
-	return Paren(Or(carries...))
-}
-
-// reducedLabelsFrag is a row's labels but the include labels: computed for
-// the rows carrying one under the shortcut, the row's own canonical label
-// set for every other row.
-func (c *manyCollision) reducedLabelsFrag(attrsCol string, names joinSideNames) Frag {
+// labelsFrag is a row's result-identity label set: its labels but the
+// include labels, in canonical key order. A row carrying none of them, the
+// usual case, is read whole rather than filtered label by label.
+func (c *manyCollision) labelsFrag(attrsCol string) Frag {
 	labels := canonicalMatchKeyFrag(Col(attrsCol))
 	if len(c.include) == 0 {
 		return labels
 	}
-	reduced := canonicalMatchKeyFrag(func(b *Builder) { b.MapFilterExcept(attrsCol, c.include...) })
-	if !c.shortcut(names) {
-		return reduced
+	carries := make([]Frag, len(c.include))
+	for i, l := range c.include {
+		carries[i] = Call("mapContains", Col(attrsCol), Lit(l))
 	}
-	return Call("if", c.carriesIncludeFrag(attrsCol), reduced, labels)
+	carried := carries[0]
+	if len(carries) > 1 {
+		carried = Paren(Or(carries...))
+	}
+	return Call("if", carried, canonicalMatchKeyFrag(func(b *Builder) { b.MapFilterExcept(attrsCol, c.include...) }), labels)
 }
 
-// groupFrags are the GROUP BY keys of a side under the collision check:
-// its labels but the include labels (reducedLabelsFrag), its wire name
-// when the result keeps it, and its match key where those do not already
-// determine it.
+// groupFrags are the GROUP BY keys of a side under the collision check: its
+// result-identity labels (labelsFrag), which hold every label of the match
+// key, and its wire name where the result or the match key reads it.
 func (c *manyCollision) groupFrags(m chplan.VectorMatch, attrsCol string, names joinSideNames) []Frag {
-	keys := []Frag{c.reducedLabelsFrag(attrsCol, names)}
-	if c.nameInIdentity {
+	keys := []Frag{c.labelsFrag(attrsCol)}
+	if c.nameInIdentity || matchesOnName(m) {
 		keys = append(keys, names.wire)
 	}
-	if c.determinesMatchKey(m) {
-		return keys
-	}
-	return append(matchKeyGroupFrags(m, attrsCol, names.wire), keys...)
+	return keys
 }
 
-// attrsFrag is a group's representative label set: any() of its rows'
-// labels. Wherever the group holds more than one series, the guard rejects
-// it or the join drops it, so the label set any() picks is the one series'
-// own.
-func (c *manyCollision) attrsFrag(attrsCol string) Frag {
-	return Call("any", canonicalMatchKeyFrag(Col(attrsCol)))
-}
-
-// determinesMatchKey reports whether the result identity alone determines
-// the match key: on(labels) reads only labels the include list leaves in
-// place (and the wire name only where the identity holds it); ignoring
-// and default matching read every label outside a list the include list
-// stays within.
-func (c *manyCollision) determinesMatchKey(m chplan.VectorMatch) bool {
-	if matchesOnName(m) && !c.nameInIdentity {
-		return false
-	}
-	if m.On {
-		for _, l := range labelsWithoutName(m.Labels) {
-			if slices.Contains(c.include, l) {
-				return false
-			}
-		}
-		return true
+// seriesFrag tells the series of one result-identity group apart: by the
+// include labels they carry and, where the side's names vary, by name.
+func (c *manyCollision) seriesFrag(attrsCol string, names joinSideNames) Frag {
+	parts := make([]Frag, 0, 2*len(c.include)+1)
+	if names.varies {
+		parts = append(parts, names.wire)
 	}
 	for _, l := range c.include {
-		if !slices.Contains(m.Labels, l) {
-			return false
-		}
+		parts = append(parts, Call("mapContains", Col(attrsCol), Lit(l)), Subscript(Col(attrsCol), Lit(l)))
 	}
-	return true
+	return Tuple(parts...)
 }
 
 // oneGroupFrags are a roleOne side's GROUP BY keys: its result identity
@@ -1217,18 +1181,24 @@ func collisionRoles(card chplan.VectorCard, collision *manyCollision) func(left,
 	}
 }
 
-// newManyCollision returns the manyCollision of a group_x join with
-// include labels include, whose "many" side's names vary (manyVaries) and
-// whose result drops the "many" side's name (dropsName), or nil when no two
-// of its series can collide: their label sets differ in some label that is
-// neither an include label nor, when it is overwritten, the metric name.
-func newManyCollision(card chplan.VectorCard, include []string, manyVaries, dropsName bool) *manyCollision {
+// newManyCollision returns the manyCollision of a group_x join matching
+// under m with include labels include, whose "many" side's names vary
+// (manyVaries) and whose result drops the "many" side's name (dropsName), or
+// nil when no two of its series in one match group can collide: their label
+// sets differ in some label that is neither an include label nor, when it is
+// overwritten, the metric name. An include label the match key holds tells no
+// two series of a group apart.
+func newManyCollision(card chplan.VectorCard, m chplan.VectorMatch, include []string, manyVaries, dropsName bool) *manyCollision {
 	if card == chplan.CardOneToOne {
 		return nil
 	}
-	labels := labelsWithoutName(include)
-	nameOverwritten := len(labels) < len(include)
-	nameInIdentity := manyVaries && !dropsName && !nameOverwritten
+	labels := make([]string, 0, len(include))
+	for _, l := range labelsWithoutName(include) {
+		if slices.Contains(m.Labels, l) != m.On {
+			labels = append(labels, l)
+		}
+	}
+	nameInIdentity := manyVaries && !dropsName && !slices.Contains(include, metricNameLabel)
 	if len(labels) == 0 && (!manyVaries || nameInIdentity) {
 		return nil
 	}
@@ -1237,7 +1207,7 @@ func newManyCollision(card chplan.VectorCard, include []string, manyVaries, drop
 
 // vectorJoinCollision is j's manyCollision, nil where none applies.
 func vectorJoinCollision(j *chplan.VectorJoin) *manyCollision {
-	return newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), vectorJoinDropsName(j))
+	return newManyCollision(j.Card, j.Match, j.Include, manySideVaries(j.Match.Names, j.Card), vectorJoinDropsName(j))
 }
 
 // manySideVaries reports whether the series of a join's "many" side —

@@ -34,7 +34,7 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	if err := e.validateHistogramVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
+	collision := newManyCollision(j.Card, j.Match, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 
@@ -185,7 +185,7 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 			}
 			projs = append(projs, As(pick, joinAlias(col)))
 		}
-		inner.Select(append(projs, joinSeriesCountFrag(attrsCol, names))...).GroupBy(groupFrags...)
+		inner.Select(append(projs, joinSeriesCountFrag(attrsCol, names, collision))...).GroupBy(groupFrags...)
 	}
 	if matchesOnName(match) {
 		// A row's own wire name: a GROUP BY key of a roleOne side, whose
