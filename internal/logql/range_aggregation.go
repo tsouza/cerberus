@@ -62,7 +62,6 @@ func lowerRangeAggregation(e *syntax.RangeAggregationExpr, s schema.Logs, lc low
 	// have no equivalent pre-scan clamp. See lowerCtx.withMatcherWindowExtension.
 	innerLc := lc.withMatcherWindowExtension(e.Left.Interval + e.Left.Offset)
 	outerBy := innerLc.groupSamples(e, lc)
-	innerLc.emptyLabelsCount = keepsEmptyLabels(e, lc)
 	innerLc.labelsRead = labelsReadAfterPipeline(e, lc)
 	rows, prow, level, err := lowerLogRange(e.Left, s, innerLc)
 	if err != nil {
@@ -525,7 +524,7 @@ func errorBypassIdentityExpr(row pipelineRow, fullLabels, identity chplan.Expr, 
 		Fn: chplan.FnIf,
 		Args: []chplan.Expr{
 			markedError(fullLabels),
-			row.labelSetOf(row.stream.withoutMatched(fullLabels), levelValue(), row.groupedValues(row.stream.matchedNames(), levelValue)),
+			labelSetOf(row.stream.withoutMatched(fullLabels), levelValue(), row.groupedValues(row.stream.matchedNames(), levelValue)),
 			identity,
 		},
 	}
@@ -839,7 +838,7 @@ func rangeAggregationGroupBy(e *syntax.RangeAggregationExpr, row pipelineRow, id
 	}
 	if e.Grouping.Without {
 		return &chplan.MapWithoutKeys{
-			Map:  row.labelSetOf(identityBase, newLevelValue(), added),
+			Map:  labelSetWith(e, row, identityBase, newLevelValue(), added),
 			Keys: excludedKeys(e.Grouping.Groups, stagesTouchLevel(e.Left.Left)),
 		}, nil
 	}

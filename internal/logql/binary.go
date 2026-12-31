@@ -188,7 +188,6 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		return nil, err
 	}
 
-	match.EmptyIsAbsent = answersEmptyLabels(b)
 	return &chplan.VectorJoin{
 		Left:       leftShaped,
 		Right:      rightShaped,
@@ -303,22 +302,11 @@ func lowerVectorSetOp(b *syntax.BinOpExpr, s schema.Logs, lc lowerCtx) (chplan.N
 	// evaluation timestamp — so the match key is (signature, anchor).
 	// Instant mode carries one row per series with an arm-local
 	// timestamp, so it keys on the signature alone.
-	match.EmptyIsAbsent = answersEmptyLabels(b)
-	shape := func(operand syntax.SampleExpr, inner chplan.Node) (*chplan.Project, error) {
-		shaped, err := sampleShapeOverLogInner(inner, s)
-		if err == nil && match.EmptyIsAbsent && kind == chplan.VectorSetOr && !AnswersEmptyLabels(operand) {
-			// The answer names the empty labels of the other operand. One of
-			// this operand stands for no label.
-			attrs := &shaped.Projections[1]
-			attrs.Expr = withoutEmptyLabels(attrs.Expr)
-		}
-		return shaped, err
-	}
-	leftShaped, err := shape(b.SampleExpr, left)
+	leftShaped, err := sampleShapeOverLogInner(left, s)
 	if err != nil {
 		return nil, err
 	}
-	rightShaped, err := shape(b.RHS, right)
+	rightShaped, err := sampleShapeOverLogInner(right, s)
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +622,7 @@ func projectValueOverLogInner(inner chplan.Node, s schema.Logs, newValue chplan.
 // single timestamp — the per-side argMax dedup then collapsed the
 // matrix to one row per series and every range-mode LogQL join
 // returned an empty matrix.
-func sampleShapeOverLogInner(inner chplan.Node, s schema.Logs) (*chplan.Project, error) {
+func sampleShapeOverLogInner(inner chplan.Node, s schema.Logs) (chplan.Node, error) {
 	cols, err := logSampleColumns(inner, s)
 	if err != nil {
 		return nil, err

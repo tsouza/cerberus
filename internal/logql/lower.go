@@ -72,11 +72,6 @@ type lowerCtx struct {
 	// lowered are grouped by as they are extracted ([groupedLabels]).
 	groupedBy []string
 
-	// emptyLabelsCount is set where the series of the range aggregation being
-	// lowered tell a label with an empty value from no label
-	// ([keepsEmptyLabels]).
-	emptyLabelsCount bool
-
 	// TextIndexLineFilter is the resolved chopt text_index_line_filter
 	// verdict (cerberus issue #2773), threaded from [LowerOpts] down to
 	// [lineFilterPart] — the only reader. true opts an eligible LogQL line
@@ -557,32 +552,12 @@ func concatParsedLabels(prev, renamedParsed chplan.Expr) chplan.Expr {
 type parsedField struct {
 	name  string
 	value chplan.Expr
-	// found is the predicate that the line has the value, or nil for a parser
-	// that writes every field.
-	found chplan.Expr
 }
 
-// namedFieldMap is [parsedFieldMap] of a typed `| logfmt foo="..."` or
-// `| json foo="..."` stage, which writes an empty label for a name it does not
-// find. Under `<name>_extracted` it writes what it finds alone
-// (pkg/logql/log/parser.go::LogfmtExpressionParser.Process), so where
-// emptyLabelsCount is set ([lowerCtx.emptyLabelsCount]) such a field that is not
-// found goes under the empty name, which is that of no label.
-func namedFieldMap(stream streamLabels, fields []parsedField, emptyLabelsCount bool) chplan.Expr {
-	if !emptyLabelsCount {
-		return parsedFieldMap(stream, fields)
-	}
-	args := make([]chplan.Expr, 0, len(fields)*2)
-	for _, f := range fields {
-		extracted := fnCall(chplan.FnIf, f.found, &chplan.LitString{V: f.name + duplicateSuffix}, &chplan.LitString{V: ""})
-		name := extracted
-		if held := heldByStream(stream, f.name); held != nil {
-			name = fnCall(chplan.FnIf, held, extracted, &chplan.LitString{V: f.name})
-		}
-		args = append(args, name, f.value)
-	}
-	named := &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: projectionKeyParam}, Right: &chplan.LitString{V: ""}}
-	return mapFilterExpr(fnCall(chplan.FnMap, args...), named)
+// mergeParsedFields folds a typed `| logfmt foo="..."` stage's fields onto the
+// running labels map. A name the map holds takes the field's value.
+func mergeParsedFields(prev chplan.Expr, stream streamLabels, fields []parsedField) chplan.Expr {
+	return fnCall(chplan.FnMapMerge, prev, parsedFieldMap(stream, fields))
 }
 
 // parsedFieldMap is the map a parser stage extracts fields into, for the parser
@@ -614,7 +589,7 @@ func parsedFieldMap(stream streamLabels, fields []parsedField) chplan.Expr {
 // '<id>')` — same conflict-resolution contract as [logfmtMergeLabels],
 // applied at SQL-emit time for each user-chosen identifier since the
 // identifier set is known statically.
-func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr, emptyLabelsCount bool) (chplan.Expr, error) {
+func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| logfmt` form. Treat it as such so we don't drop the
@@ -641,10 +616,9 @@ func logfmtExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chp
 				Map: kvBase,
 				Key: &chplan.LitString{V: key},
 			},
-			found: fnCall(chplan.FnMapContainsKey, kvBase, &chplan.LitString{V: key}),
 		})
 	}
-	return fnCall(chplan.FnMapMerge, prev, namedFieldMap(stream, fields, emptyLabelsCount)), nil
+	return mergeParsedFields(prev, stream, fields), nil
 }
 
 // labelNamesType is the type of a list of label names, with plain String
@@ -705,19 +679,8 @@ func renameExtractedOnCollision(stream streamLabels, extracted chplan.Expr) chpl
 // elsewhere. A label the stream stores under a dotted spelling of id is one of
 // that name unless its value is empty.
 func renameIdentifierOnCollision(stream streamLabels, id string) chplan.Expr {
-	extracted := &chplan.LitString{V: id + duplicateSuffix}
-	held := heldByStream(stream, id)
-	if held == nil {
-		return extracted
-	}
-	return fnCall(chplan.FnIf, held, extracted, &chplan.LitString{V: id})
-}
-
-// heldByStream is the predicate that the stream has a label id, or nil where a
-// matcher tells that it does.
-func heldByStream(stream streamLabels, id string) chplan.Expr {
 	if _, matched := stream.find(id); matched {
-		return nil
+		return &chplan.LitString{V: id + duplicateSuffix}
 	}
 	column := &chplan.ColumnRef{Name: stream.column}
 	held := fnCall(chplan.FnMapContainsKey, column, &chplan.LitString{V: id})
@@ -726,7 +689,7 @@ func heldByStream(stream streamLabels, id string) chplan.Expr {
 			held = orExpr(held, isHeld(&chplan.MapAccess{Map: column, Key: &chplan.LitString{V: spelling}}))
 		}
 	}
-	return held
+	return fnCall(chplan.FnIf, held, &chplan.LitString{V: id + duplicateSuffix}, &chplan.LitString{V: id})
 }
 
 // extractKVPairs renders the CH built-in
@@ -1467,7 +1430,7 @@ func emptyLabelMap() chplan.Expr {
 // expects. Each destination identifier goes through [parsedFieldMap],
 // so one that collides with a stream label lands under
 // `<id>_extracted` and the stream label wins.
-func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr, emptyLabelsCount bool) (chplan.Expr, error) {
+func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chplan.Expr, exprs []syntax.LabelExtractionExpr) (chplan.Expr, error) {
 	if len(exprs) == 0 {
 		// Defensive: a parser-emitted empty list is shaped like the
 		// bare `| json` form. Treat it as such so we don't drop the
@@ -1496,9 +1459,9 @@ func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chpla
 		if err != nil {
 			return nil, err
 		}
-		fields = append(fields, parsedField{name: ext.Identifier, value: extract, found: fnCall(chplan.FnJSONHas, extract.Args...)})
+		fields = append(fields, parsedField{name: ext.Identifier, value: extract})
 	}
-	return fnCall(chplan.FnMapMerge, prev, fnCall(chplan.FnIf, startsJSON, namedFieldMap(stream, fields, emptyLabelsCount), emptyLabelMap())), nil
+	return fnCall(chplan.FnMapMerge, prev, fnCall(chplan.FnIf, startsJSON, parsedFieldMap(stream, fields), emptyLabelMap())), nil
 }
 
 // jsonExtractStringExpr renders `JSONExtractString(Body, segment1,
@@ -1506,7 +1469,7 @@ func jsonExpressionMergeLabels(prev chplan.Expr, stream streamLabels, line chpla
 // jsonPathParse as `[]any` — strings for object keys, ints
 // for array indexes. CH's JSONExtractString accepts that exact variadic
 // shape natively.
-func jsonExtractStringExpr(line chplan.Expr, path string) (*chplan.FuncCall, error) {
+func jsonExtractStringExpr(line chplan.Expr, path string) (chplan.Expr, error) {
 	segments, err := jsonPathParse(path)
 	if err != nil {
 		return nil, fmt.Errorf("logql: invalid `| json` path %q: %w", path, err)
