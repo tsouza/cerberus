@@ -12,7 +12,7 @@
 # (versions.yaml boot_floor_clickhouse), below the minimum supported version. TestIntegrationImagePinsMatchTheJustfile holds both against the literals in
 # the test sources.
 CH_TEST_IMAGE := "clickhouse/clickhouse-server:25.9-alpine"
-CH_SCHEMA_TEXT_INDEX_IMAGE := "clickhouse/clickhouse-server:26.8-alpine"
+CH_SCHEMA_TEXT_INDEX_IMAGE := "clickhouse/clickhouse-server:26.8.40.7-alpine"
 CH_TEST_IMAGE_PRIOR := "clickhouse/clickhouse-server:24.8-alpine"
 
 # CH_MIN_SUPPORTED_IMAGE is the build of the minimum supported ClickHouse line

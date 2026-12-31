@@ -97,6 +97,8 @@ export const mirroredImages = [
   // line.
   'clickhouse/clickhouse-server:26.8.36.3',
   'clickhouse/clickhouse-server:26.8-alpine',
+  // The schema/ddl integration tests' build (CH_SCHEMA_TEXT_INDEX_IMAGE).
+  'clickhouse/clickhouse-server:26.8.40.7-alpine',
   // perf-nightly's leg on the first analyzer-mandatory line
   // (CH_PERF_NIGHTLY_ANALYZER_MANDATORY_IMAGE).
   'clickhouse/clickhouse-server:26.9-alpine',
