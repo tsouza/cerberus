@@ -61,13 +61,9 @@ func TestEmit_HistogramQuantileNative_NoZeroThresholdColumn(t *testing.T) {
 	if strings.Contains(sql, "ZeroThreshold") {
 		t.Errorf("emitted SQL references ZeroThreshold despite the schema persisting none:\n%s", sql)
 	}
-	// Both one-sided clamp arms collapse onto the same constant-0 edge
-	// when there is no zero_threshold to clamp, so the band is a point
-	// at zero however the distribution is shaped — which is exactly why
-	// the clamp divergence (#1836) is invisible on the default DDL.
-	const constantZeroBand = "if(if(`_cerb_hq_nlen` = 0, `_cerb_hq_plen` > 0, 0), 0., -0.)" +
-		" + (if(if(`_cerb_hq_plen` = 0, `_cerb_hq_nlen` > 0, 0), 0., 0.)" +
-		" - if(if(`_cerb_hq_nlen` = 0, `_cerb_hq_plen` > 0, 0), 0., -0.)) *"
+	// Without a zero_threshold the band is the point 0 however the
+	// distribution is shaped, so no clamp of it is rendered.
+	const constantZeroBand = "multiIf(`_cerb_hq_idx` = `_cerb_hq_nlen` + 1, 0., "
 	if !strings.Contains(sql, constantZeroBand) {
 		t.Errorf("emitted SQL does not render the constant-0 zero-bucket interpolation:\n%s", sql)
 	}
@@ -169,7 +165,7 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// accumulated from the TOP rather than the forward cum-sum's
 		// complement.
 		"arrayReverse(arrayCumSum(arrayReverse(arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`))))",
-		"arrayLastIndex(c -> c >= ((1 - 0.95) * ",
+		"arrayLastIndex(c -> c >= (0.050000000000000044 * ",
 		"length(`NegativeBucketCounts`)",
 		// A literal phi settles the phi = 0 / phi = 1 saturation at emit
 		// time, so phi = 0.95 never reads the lowest / highest POPULATED
@@ -177,8 +173,8 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 		// TestEmit_HistogramQuantileNative_WalkDirection pins the runtime
 		// branches, and TestMutation_HQNativePopulatedEdges_RenderedOnlyWhereRead
 		// the plans that read them.
-		"0.95 < 0",
-		"0.95 > 1",
+		"if(if(`_cerb_hq_field_Count` = 0, 1, if(`_cerb_hq_field_Count` < 0, isNaN(`_cerb_hq_field_Sum`), 0)), nan, " +
+			"if(`_cerb_hq_idx` = 0, ",
 		// The zero band is one-sidedly clamped (#1836): a distribution
 		// with no negative buckets cannot have observed anything below
 		// 0, so its band starts at 0 rather than -ZeroThreshold, and
@@ -194,6 +190,13 @@ func TestEmit_HistogramQuantileNative_ShapeSanity(t *testing.T) {
 	// its reappearance means the clamp was lost.
 	if strings.Contains(sql, "2 * `_cerb_hq_field_ZeroThreshold`") {
 		t.Errorf("SQL renders the unclamped 2*ZeroThreshold zero band (#1836)\n--- sql ---\n%s", sql)
+	}
+	// The level settles its own comparisons, and an equality inside an OR
+	// makes ClickHouse hash every query beneath its column.
+	for _, tok := range []string{"0.95 < ", "0.95 > ", "0.95 != ", "1 - 0.95", "`_cerb_hq_field_Count` = 0 OR"} {
+		if strings.Contains(sql, tok) {
+			t.Errorf("SQL carries %q, which a literal level never needs\n--- sql ---\n%s", tok, sql)
+		}
 	}
 	for _, tok := range wantTokens {
 		if !strings.Contains(sql, tok) {
@@ -354,7 +357,7 @@ func TestEmit_HistogramQuantileNative_StagesOverBoundary(t *testing.T) {
 	// its key and scalars, and the stop index.
 	heads := func(alias, key string, rest ...string) []string {
 		return append([]string{
-			"SELECT `_cerb_hq_key_0` AS `" + alias + "`, if(0.25 < 0, ",
+			"SELECT `_cerb_hq_key_0` AS `" + alias + "`, if(if(`_cerb_hq_field_Count` = 0, 1, ",
 			"SELECT `_cerb_hq_row`.1 AS `_cerb_hq_key_0`, `_cerb_hq_row`.2 AS `_cerb_hq_field_Count`, ",
 			"SELECT arrayJoin([(" + key + ", ",
 			"SELECT *, arrayFirstIndex(c -> c >= (0.25 * ",
@@ -477,7 +480,7 @@ func TestEmit_HistogramQuantileNative_WalkDirection(t *testing.T) {
 		revWalk = "arrayLastIndex(c -> "
 		revCum  = "arrayReverse(arrayCumSum(arrayReverse(arrayConcat(arrayReverse(`NegativeBucketCounts`), [`ZeroCount`], `PositiveBucketCounts`))))"
 		fwdRank = "c >= ("
-		revRank = "c >= (("
+		revRank = "c >= ("
 	)
 	cases := []struct {
 		name    string
@@ -490,7 +493,7 @@ func TestEmit_HistogramQuantileNative_WalkDirection(t *testing.T) {
 			name:    "below-half-walks-forward",
 			phi:     0.25,
 			want:    []string{fwdWalk + fwdRank + "0.25 * "},
-			notWant: []string{"1 - 0.25", revWalk + revRank, revCum},
+			notWant: []string{"0.75 * ", revWalk + revRank, revCum},
 		},
 		{
 			// The exact boundary: reference flips AT 0.5, not above it —
@@ -502,7 +505,7 @@ func TestEmit_HistogramQuantileNative_WalkDirection(t *testing.T) {
 			name: "at-half-walks-backward",
 			phi:  0.5,
 			want: []string{
-				revWalk + revRank + "1 - 0.5) * ",
+				revWalk + revRank + "0.5 * ",
 				revCum,
 				"isNaN(`Sum`)",
 				fwdWalk + fwdRank + "0.5 * ",
@@ -512,7 +515,7 @@ func TestEmit_HistogramQuantileNative_WalkDirection(t *testing.T) {
 			name: "above-half-walks-backward",
 			phi:  0.95,
 			want: []string{
-				revWalk + revRank + "1 - 0.95) * ",
+				revWalk + revRank + "0.050000000000000044 * ",
 				revCum,
 				"isNaN(`Sum`)",
 				fwdWalk + fwdRank + "0.95 * ",

@@ -150,6 +150,10 @@ func (e *emitter) emitHistogramQuantileOutputs(h *chplan.HistogramQuantile, outp
 type hqClassicPrepared struct {
 	query   *QueryBuilder
 	carried []string
+	// shareLambdas binds literal fraction bounds as computed ones are, so
+	// that the rank walks of fractions between different bounds are one
+	// lambda, which the compact form writes once (literal_tables.go).
+	shareLambdas bool
 }
 
 // hqBinding is one quantity hqLet binds: the lambda parameter that names it
@@ -203,7 +207,7 @@ func (p hqClassicPrepared) bind(h *chplan.HistogramQuantile, helpers hqClassicHe
 			{h.Fraction.Lower, hqClassicLowerBoundParam, &helpers.lowerBound},
 			{h.Fraction.Upper, hqClassicUpperBoundParam, &helpers.upperBound},
 		} {
-			if render, _, isLit := hqScalar(bound.expr); !isLit {
+			if render, _, isLit := hqScalar(bound.expr); !isLit || p.shareLambdas {
 				bindings = append(bindings, hqBinding{bound.param, render()})
 				*bound.name = bound.param
 			}
@@ -273,7 +277,7 @@ func (e *emitter) classicLadderStages(owner string, h *chplan.HistogramQuantile)
 	resolved.ExplicitBoundsColumn = hqClassicExplicitBoundsCol
 	h = &resolved
 
-	prepared := hqClassicPrepared{}
+	prepared := hqClassicPrepared{shareLambdas: e.literals != nil}
 	coalesced := NewQuery()
 	for _, column := range h.Input.RowType().Columns {
 		if column.Name == counts || column.Name == bounds {

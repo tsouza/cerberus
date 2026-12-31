@@ -99,6 +99,9 @@ func TestEmitHistogramQuantileNative_ExhaustedWalkMatchesReferenceFallback(t *te
 		// total, so the walk stops on a bucket and the fallback must not
 		// fire at all.
 		notExhausted = exhaustedWalkRow{positive: []uint64{2, 3}, count: 5, sum: "toFloat64(3)"}
+		// The same buckets and Count under a NaN Sum: every observation has
+		// a bucket, so the walk for the whole Count ends on the last one.
+		nanSumReached = exhaustedWalkRow{positive: []uint64{2, 3}, count: 5, sum: "nan"}
 	)
 
 	cases := []struct {
@@ -151,6 +154,13 @@ func TestEmitHistogramQuantileNative_ExhaustedWalkMatchesReferenceFallback(t *te
 		// forces the forward arm there, and returns NaN from it.
 		{name: "nan_sum/forward", row: nanSum, phi: 0.2, wantNaN: true},
 		{name: "nan_sum/reverse_phi", row: nanSum, phi: 0.9, wantNaN: true},
+		// At phi 1 that forward walk looks for the whole Count, which it
+		// misses by the observations no bucket holds (#4956). Any other Sum
+		// reads the upper edge of the highest populated bucket.
+		{name: "nan_sum/phi_one", row: nanSum, phi: 1, wantNaN: true},
+		{name: "nan_sum/phi_one_reached", row: nanSumReached, phi: 1, want: 4},
+		{name: "finite_sum/phi_one", row: positiveOnly, phi: 1, want: 4},
+		{name: "inf_sum/phi_one", row: infSum, phi: 1, want: 4},
 
 		// Controls: the walk reaches the rank, so the answer comes from the
 		// stop bucket's interpolation and not from either array end.
