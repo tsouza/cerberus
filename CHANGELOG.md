@@ -254,6 +254,12 @@ All notable changes to cerberus will be documented in this file. The format roug
 - **A range `topk`, `bottomk` or `limitk` over a selector or a native range function orders its tied series at v1.25.0's cost (#4885, #4880).** Ordering tied series by their labels (#4511) made such a query hold each kept row as a generic tuple: `histogram_quantile(0.9, topk by (le) (1000, rate(x_bucket[5m])))` over 1,000 series × 11 bounds for 3 h at a 60 s step took 3.6–3.9× v1.25.0's ClickHouse CPU, and a literal K above 1000 took 2.2–2.9× its peak memory. The query now ranks each series once, before the grid expands it into steps, and orders ties by that rank. The same query runs in 15.4 s on 26.3 and 11.9 s on 26.8, against v1.25.0's 16.4 s and 12.9 s, with the same peak memory and rows read. The answers are unchanged.
 - **Native-histogram plans run under the query analyzer on the ClickHouse builds where it is faster.** The engine stamped `enable_analyzer=0` on a plan reaching the native-histogram machinery while a reachable node ran below 26.8. It now withholds the stamp once every reachable node runs 26.8 or later, or a build at or after 26.3.17.56, 26.4.5.143, 26.5.7.64, 26.6.8.7 or 26.7.38.18 in its line. Replaying the same SQL on those builds, no measured native-histogram shape runs faster with the stamp beyond run-to-run noise (`histogram_quantile` and `histogram_quantiles` over `rate()`, an `or` between a float and a native-histogram operand, a regex `__name__` selector reading native histograms), and most run 1.2 to 15.6 times faster without it. An earlier build of those lines keeps the stamp, as do the other lines and vendor builds below 26.8: 26.5.1.882, the early build measured, runs the same plans up to 26 times faster with it. `docs/performance.background.md` holds the measurements.
 
+## [v1.25.1] — 2026-12-31
+
+### Fixed
+
+- **chsql:** escape backslashes in quoted identifiers. We recommend this update for every deployment.
+
 ## [v1.25.0] — 2026-11-22
 
 ### Upgrade notes
