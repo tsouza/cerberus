@@ -3614,7 +3614,7 @@ precise boot-time finding:
         through `chplan` — the same shape as Logs' metadata endpoints. Each
         renders under the request's traces `SchemaStrategies`
         (`internal/api/tempo/attr_strategy.go`), threaded onto every
-        `chsql.QueryBuilder` it builds, reaching `chsql.Builder.MapAt` /
+        `chsql.QueryBuilder` it builds, reaching `chsql.Builder.MapAtString` /
         `Builder.MapContains` (the ad-hoc-query-builder equivalents of
         `chplan.MapAccess` / `FnMapContainsKey`) for per-key
         value/existence lookups, and `chsql.DistinctAttrKeys`'s
