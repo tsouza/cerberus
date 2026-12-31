@@ -276,7 +276,11 @@ func lowerHistogramQuantile(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chp
 		// bind their window's left bound and staleness lower bound from
 		// windowRange unconditionally, so a window that is not positive
 		// never reaches them.
-		return emptyVectorFold(s, ctx)
+		phi, err := lowerHistogramKernelScalars(c, s, ctx)
+		if err != nil {
+			return nil, err
+		}
+		return emptyKernelFold(phi, s, ctx)
 	}
 	if matched {
 		// The per-`le` rung fold is resolved here rather than in the
@@ -596,17 +600,42 @@ func histogramQuantileOverUnrecognisedArg(c *parser.Call, inner chplan.Node, phi
 		return lowerHistogramQuantileNativeOverProjection(partition, phi, s), nil
 	}
 	if planProvablyEmpty(inner) {
-		return emptyVectorFold(s, ctx)
+		return emptyKernelFold(phi, s, ctx)
 	}
 	if arg := histogramKernelVectorArg(c); !mayCarryBucketBound(arg) {
 		site, ok := storedBucketBoundGate(arg, inner, s)
 		if !ok || ctx.foldStoredBucketBounds {
-			return emptyVectorFold(s, ctx)
+			return emptyKernelFold(phi, s, ctx)
 		}
 		ctx.storedBucketBounds.record(site)
 		inner = gateLeafScans(inner, func() chplan.Expr { return site.predicate(s) })
 	}
 	return lowerHistogramQuantileClassicFloatOverPlan(inner, phi, floatLadderSigned, s, ctx), nil
+}
+
+// emptyKernelFold is [emptyVectorFold] for a kernel call whose scalar
+// arguments are phi. PromQL evaluates them whatever the vector holds, so the
+// query fails where one of them does: the fold's value reads each computed
+// one, though no row carries it.
+func emptyKernelFold(phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
+	fold, err := emptyVectorFold(s, ctx)
+	if err != nil || !phi.computed() {
+		return fold, err
+	}
+	value := phi.expr
+	if phi.fraction != nil {
+		value = hvAdd(phi.fraction.Lower, phi.fraction.Upper)
+	}
+	return &chplan.Project{
+		Roles: metricRoles(s),
+		Input: fold,
+		Projections: []chplan.Projection{
+			{Expr: &chplan.ColumnRef{Name: s.MetricNameColumn}, Alias: s.MetricNameColumn},
+			{Expr: &chplan.ColumnRef{Name: s.AttributesColumn}, Alias: s.AttributesColumn},
+			{Expr: &chplan.ColumnRef{Name: s.TimestampColumn}, Alias: s.TimestampColumn},
+			{Expr: value, Alias: s.ValueColumn},
+		},
+	}, nil
 }
 
 // histogramScalarArgCtx returns the context a computed scalar argument of

@@ -137,3 +137,26 @@ func TestSetServerStrategies_SearchDrainsFollowTheResolvedSet(t *testing.T) {
 		}
 	}
 }
+
+// TestSetServerStrategies_CurrentAnalyzerOnlyFollowsTheSettingsRules pins that
+// the heads leave out what the legacy analyzer needs exactly where the engine
+// stamps no native-histogram query with enable_analyzer=0: SettingsRules reads
+// the same two facts of the same set.
+func TestSetServerStrategies_CurrentAnalyzerOnlyFollowsTheSettingsRules(t *testing.T) {
+	set, _, err := chopt.Resolve(chopt.Config{Optimizations: "auto"}, chopt.Version{Major: 24, Minor: 8})
+	if err != nil {
+		t.Fatalf("chopt.Resolve: %v", err)
+	}
+	for _, tc := range []struct{ mandatory, faster, want bool }{
+		{false, false, false},
+		{false, true, true},
+		{true, false, true},
+	} {
+		cell := chsql.NewSchemaStrategiesCell(chsql.ResolvedSchemaStrategies{})
+		choptwire.SetServerStrategies(cell, set.WithAnalyzerMandatory(tc.mandatory).WithNativeHistogramAnalyzerFaster(tc.faster))
+		got := cell.Load()
+		if got.Metrics.CurrentAnalyzerOnly != tc.want || got.Logs.CurrentAnalyzerOnly != tc.want || got.Traces.CurrentAnalyzerOnly != tc.want {
+			t.Errorf("%+v: loaded strategies %+v; want CurrentAnalyzerOnly=%v on every signal", tc, got, tc.want)
+		}
+	}
+}
