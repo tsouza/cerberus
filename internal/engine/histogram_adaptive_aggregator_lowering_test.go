@@ -137,6 +137,47 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 	}
 }
 
+// TestManyGroupsAboveAWindowKeepTheAdaptiveAggregator lowers PromQL as
+// production does on 26.8 and requires a range query that keeps a group per
+// step of each series, or of each group another aggregate reads again, to
+// carry neither adaptive-aggregator setting: per-thread tables would hold a
+// copy of each group per thread (#5196). The same query at one instant, and a
+// query whose groups nothing reads again, switches the aggregator off.
+func TestManyGroupsAboveAWindowKeepTheAdaptiveAggregator(t *testing.T) {
+	lowerers, rules := adaptiveDispatch(t, adaptiveServer268)
+	const wide, narrow = true, false
+	for _, tc := range []struct {
+		query string
+		wide  bool
+	}{
+		{`count(count by (namespace, pod) (up))`, wide},
+		{`max by (node) (sum by (node, pod) (rate(http_requests_total[5m])))`, wide},
+		{`up * on(pod) group_left(node) kube_pod_info`, wide},
+		{`sum by (node) (up * on(pod) group_left(node) kube_pod_info)`, wide},
+		{`rate(a_total[5m]) / ignoring(code) rate(b_total[5m])`, wide},
+		{`sum by (namespace, pod) (up)`, narrow},
+		{`topk(5, sum by (pod) (rate(http_requests_total[5m])))`, narrow},
+		{`rate(a_total[5m]) / rate(b_total[5m])`, narrow},
+		{`sum by (job) (rate(a_total[5m])) / on(job) sum by (job) (rate(b_total[5m]))`, narrow},
+		{`histogram_quantile(0.95, sum by (http_route, le) (rate(` + adaptiveClassicMetric + `[5m])))`, narrow},
+	} {
+		for _, rangeQuery := range []bool{false, true} {
+			if !rangeQuery && strings.Contains(tc.query, adaptiveClassicMetric) {
+				continue // an instant classic window carries neither setting
+			}
+			got := engine.SharedQuerySettingsForTest(rules, lowerPromQLWith(t, lowerers, tc.query, rangeQuery), telemetry.QLPromQL)
+			var wantOff any = adaptiveAggregatorOff
+			if tc.wide && rangeQuery {
+				wantOff = nil
+			}
+			if off, limit := got[settingAdaptiveAggregator], got[settingFreezeThresholdBytes]; off != wantOff || limit != nil {
+				t.Errorf("%s (range %v): %s = %v, %s = %v; want %v and none", tc.query, rangeQuery,
+					settingAdaptiveAggregator, off, settingFreezeThresholdBytes, limit, wantOff)
+			}
+		}
+	}
+}
+
 // TestHistogramAdaptiveAggregatorOff_RealLoweringBelow268StampsNothing pins
 // the version gate end to end: on 26.6 the auto selection leaves the feature
 // out, so a counter window carries no setting a 26.6 server would reject.

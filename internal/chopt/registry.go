@@ -2305,6 +2305,11 @@ const (
 	// on; without the byte limit, a window of few series and many samples no
 	// longer freezes on the size of its samples.
 	//
+	// A PromQL or TraceQL range query that keeps a group per step of each
+	// series, or of each group another aggregate reads again, gets neither
+	// setting (#5196): its groups far outnumber the window's series, and
+	// per-thread tables hold several copies of them.
+	//
 	// It is RESULT-EQUIVALENT: the adaptive aggregator is an execution
 	// strategy, and either path emits the same groups with the same states.
 	//
@@ -3224,7 +3229,7 @@ var registry = []Feature{
 		AutoSelect: true,
 		Doc: "stamp enable_adaptive_aggregator=0 on a plan whose sample reductions are all per-series windows or sit " +
 			"above one, so the samples aggregate per thread instead of through the adaptive aggregator's backlogs; a LogQL plan keeps " +
-			"the aggregator and gets adaptive_aggregator_freeze_threshold_bytes=0 instead " +
+			"the aggregator and gets adaptive_aggregator_freeze_threshold_bytes=0 instead, and a plan that reduces its windows' output into many groups gets neither " +
 			"(result-equivalent, server >= 26.8, measured 541 -> 210 MiB on the classic by-route quantile over rate() -- #4934)",
 	},
 	{

@@ -149,8 +149,8 @@ func literalColumnValue(n chplan.Node, column string) (string, bool) {
 			if p.Alias != column {
 				continue
 			}
-			if lit, ok := p.Expr.(*chplan.LitString); ok {
-				return lit.V, true
+			if name, ok := constantName(p.Expr); ok {
+				return name, true
 			}
 			if sameColumn(p.Expr) {
 				return literalColumnValue(v.Input, column)

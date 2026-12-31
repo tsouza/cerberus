@@ -1127,10 +1127,13 @@ const adaptiveAggregatorNoByteLimit = 0
 // aggregator costs a per-series sample window: enable_adaptive_aggregator=0
 // on a PromQL or TraceQL plan, and
 // adaptive_aggregator_freeze_threshold_bytes=0 on a LogQL one, which keeps
-// the aggregator (see below). It stamps a plan whose every sample reduction is a sample window or sits above one:
-// the plan carries a sample window (planShapeFacts.sampleWindow, the nodes
-// sampleWindowNode matches) and no sample reduction without a window beneath
-// it (planShapeFacts.foreignSampleReduction). It applies only when the
+// the aggregator (see below). It stamps a plan whose every sample reduction is
+// a sample window or sits above one: the plan carries a sample window
+// (planShapeFacts.sampleWindow, the nodes sampleWindowNode matches) and no
+// sample reduction without a window beneath it
+// (planShapeFacts.foreignSampleReduction). A PromQL or TraceQL plan that
+// reduces its windows' output into many groups gets neither setting (see
+// below). It applies only when the
 // boot-resolved chopt.FeatureHistogramAdaptiveAggregatorOff verdict
 // (SettingsRules.HistogramAdaptiveAggregatorOff) is on.
 //
@@ -1177,6 +1180,38 @@ const adaptiveAggregatorNoByteLimit = 0
 // samples per series and PromQL's scrape interval makes one sample per series
 // the exception there.
 //
+// # Many groups above a window
+//
+// A range query's vector match on(...) some labels keeps a group per series
+// and step, and an aggregate another aggregate reads again one per inner group
+// and step (planShapeFacts.wideWindowReduction). Those groups outnumber the
+// window's series many times over: per-thread tables keep up to one copy per
+// thread of each, the adaptive aggregator one in all. The setting covers the
+// whole statement, so such a plan is left as the server runs it. Measured on
+// 26.8.48.11, query_range at a 60 s step over gauges scraped every 60 s into
+// several parts, 8 threads, with no hash-table statistics and exact
+// accounting, peak in MiB and CPU in seconds:
+//
+//	query, series, range                             unstamped    aggregator off
+//	count(count by (namespace, pod) (g)), 3k, 6 h    141 / 3.8    231 / 3.8
+//	max(sum by (instance) (g)), 20k, 1 h             185 / 4.5    269 / 4.7
+//	max(sum by (instance) (g)), 60k, 30 min          257 / 7.2    420 / 7.3
+//	sum by (job) (g * on(namespace) group_left()
+//	    sum by (namespace) (g)), 20k, 1 h            390 / 10.6   535 / 15.6
+//
+// The windows beneath such groups need no stamp where a LowCardinality column
+// is among their keys, which the adaptive aggregator does not take: a
+// latest-sample read groups by the metric name, whose constant keeps the
+// column's type for that reason (internal/promql's seriesNameExpr), and a
+// rate() by the service name. Over a String constant the second query's window
+// stages its rows and the query peaks at 318 MiB. No setting stands in for the
+// key: adaptive_aggregator_freeze_threshold_bytes=0 leaves the third query's
+// window staging, at 400 MiB, and a higher key limit keeps more copies of the
+// groups above.
+//
+// A classic histogram_quantile keeps the aggregator off: its lowering stacks
+// aggregates too, but over the merged buckets, whose groups are few.
+//
 // A cross-series merge above the window keeps the stamp, and at the guards'
 // admitted ceilings it costs nothing. Measured on 26.8.36.3 at the 1 GiB
 // default cap, `histogram_quantile(0.9, sum by (route) (rate(<exp>[5m])))`
@@ -1215,6 +1250,9 @@ func applyHistogramAdaptiveAggregatorOff(ctx context.Context, f planShapeFacts, 
 	}
 	if f.planLanguage == telemetry.QLLogQL {
 		return chclient.WithQuerySetting(ctx, settingAdaptiveAggregatorFreezeThresholdBytes, adaptiveAggregatorNoByteLimit)
+	}
+	if f.wideWindowReduction && !f.classicHistogramQuantile {
+		return ctx
 	}
 	return chclient.WithQuerySetting(ctx, settingEnableAdaptiveAggregator, histogramAdaptiveAggregatorDisabled)
 }
