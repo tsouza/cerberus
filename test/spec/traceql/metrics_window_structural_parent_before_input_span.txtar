@@ -49,24 +49,24 @@ reason: no-comparable-oracle
 detail: `{ } > { } | count_over_time()` answers with a time series rather than with a span set, so runTempoParity has no set of matched spans to compare
 -- args --
 [0] bool = true
-[1] int64 = 1704063600000000001
-[2] int64 = 1704070920000000000
+[1] int64 = 1704067200000000001
+[2] int64 = 1704067320000000000
 [3] bool = true
 [4] int64 = 1704063600000000001
 [5] int64 = 1704070920000000000
 [6] bool = true
-[7] int64 = 1704063600000000001
-[8] int64 = 1704070920000000000
+[7] int64 = 1704067200000000001
+[8] int64 = 1704067320000000000
 -- args_optimized --
 [0] bool = true
-[1] int64 = 1704063600000000001
-[2] int64 = 1704070920000000000
+[1] int64 = 1704067200000000001
+[2] int64 = 1704067320000000000
 [3] bool = true
 [4] int64 = 1704063600000000001
 [5] int64 = 1704070920000000000
 [6] bool = true
-[7] int64 = 1704063600000000001
-[8] int64 = 1704070920000000000
+[7] int64 = 1704067200000000001
+[8] int64 = 1704067320000000000
 -- chplan --
 RangeWindow func= range=1m0s step=1m0s ts=Timestamp start=2024-01-01T00:01:00Z end=2024-01-01T00:02:00Z
   MetricsAggregate op=count_over_time valueAlias=Value perTraceLookback=1h0m0s
@@ -84,6 +84,7 @@ max_bytes_before_external_join=536870912
 max_bytes_before_external_sort=536870912
 min_table_rows_to_use_projection_index=0
 query_cache_nondeterministic_function_handling=ignore
+query_cache_system_table_handling=ignore
 query_cache_ttl=300
 use_query_cache=1
 use_query_condition_cache=1

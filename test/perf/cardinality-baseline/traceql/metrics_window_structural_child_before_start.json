@@ -1,8 +1,8 @@
 {
   "fixture": "traceql/metrics_window_structural_child_before_start",
   "fan_factor": null,
-  "scan_rows": 9,
-  "peak_intermediate": 8,
+  "scan_rows": 8,
+  "peak_intermediate": 7,
   "has_cross_join": false,
   "has_array_join": true,
   "has_recursive_cte": true,
