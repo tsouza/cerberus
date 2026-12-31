@@ -68,7 +68,7 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 	t.Run("join_default_on_predicate", func(t *testing.T) {
 		t.Parallel()
 		sql := emitJoin(t, matchKeyJoin(chplan.VectorMatch{}))
-		wantOn := "mapSort(L.`Attributes`) = mapSort(R.`Attributes`)"
+		wantOn := "ON mapSort(L.`Attributes`) = mapSort(R.`Attributes`)"
 		if !strings.Contains(sql, wantOn) {
 			t.Errorf("default-matching join ON: missing %q; sql=%s", wantOn, sql)
 		}
@@ -165,52 +165,4 @@ func TestMatchKeyFrags_CanonicaliseMapKeys(t *testing.T) {
 			t.Errorf("on() join ON: wrapped a non-Map key in mapSort; on=%s", onClause)
 		}
 	})
-}
-
-// TestMatchKeyFrags_EmptyIsAbsent pins that a match whose operands can tell a
-// label with an empty value from no label compares neither, in every key, and
-// that the sides then count the series a key holds: two that differ in such a
-// label alone are duplicates. A side of a match by every label answers the key as
-// its labels, which the match reads as they are.
-func TestMatchKeyFrags_EmptyIsAbsent(t *testing.T) {
-	t.Parallel()
-
-	const guard = "uniqUpTo(1)(mapSort(`Attributes`)) AS `_join_n`"
-	if sql := emitJoin(t, matchKeyJoin(chplan.VectorMatch{})); strings.Contains(sql, guard) {
-		t.Fatalf("a default match of series that differ in their labels needs no guard; sql=%s", sql)
-	}
-	for name, c := range map[string]struct {
-		sql, want string
-	}{
-		"join": {
-			emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})),
-			"mapSort(L.`Attributes`) = mapSort(R.`Attributes`)",
-		},
-		"join labels": {
-			emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})),
-			"mapSort(mapFilter((k, v) -> v != ?, `Attributes`)) AS `_join_Attributes`",
-		},
-		"join group": {
-			emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})),
-			"GROUP BY mapSort(mapFilter((k, v) -> v != ?, `Attributes`))",
-		},
-		"join guard":          {emitJoin(t, matchKeyJoin(chplan.VectorMatch{EmptyIsAbsent: true})), "count() AS `_join_n`"},
-		"join guard ignoring": {emitJoin(t, matchKeyJoin(chplan.VectorMatch{Labels: []string{"env"}, EmptyIsAbsent: true})), guard},
-		"join ignoring": {
-			emitJoin(t, matchKeyJoin(chplan.VectorMatch{Labels: []string{"env"}, EmptyIsAbsent: true})),
-			"mapSort(mapFilter((k, v) -> v != ?, mapFilter((k, v) -> NOT (k IN (?)), L.`Attributes`)))",
-		},
-		"set op": {
-			emitSetOp(t, matchKeySetOp(chplan.VectorMatch{EmptyIsAbsent: true})),
-			"WHERE mapSort(mapFilter((k, v) -> v != ?, `Attributes`)) GLOBAL IN",
-		},
-		"set op on": {
-			emitSetOp(t, matchKeySetOp(chplan.VectorMatch{Labels: []string{"job"}, On: true, EmptyIsAbsent: true})),
-			"WHERE mapSort(mapFilter((k, v) -> k IN (?), mapFilter((k, v) -> v != ?, `Attributes`))) GLOBAL IN",
-		},
-	} {
-		if !strings.Contains(c.sql, c.want) {
-			t.Errorf("%s: missing %q; sql=%s", name, c.want, c.sql)
-		}
-	}
 }

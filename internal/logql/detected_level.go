@@ -550,31 +550,14 @@ func withDetectedLevelAndColumns(baseLabels, levelValue chplan.Expr, grouped []c
 	return fnCall(chplan.FnMapUpdate, baseLabels, withoutEmptyLabels(fnCall(chplan.FnMap, levelAndColumns(levelValue, grouped)...)))
 }
 
-// labelSetOf is baseLabels, the labels map of r, as the label set it stands for:
-// with the level and grouped, as in [withDetectedLevelAndColumns], each label
-// once, and none that the reference does not have. Two samples of one label set
-// have one such map.
-//
-// An empty value of the stream stands for no label, and so does one that is added
-// here. One that a stage wrote is a label ([writesEmptyLabel]).
-func (r pipelineRow) labelSetOf(baseLabels, levelValue chplan.Expr, grouped []chplan.Expr) chplan.Expr {
+// labelSetOf is baseLabels, a labels map, as the label set it stands for: with
+// the level and grouped, as in [withDetectedLevelAndColumns], each label once,
+// and none that is empty. Two samples of one label set have one such map.
+func labelSetOf(baseLabels, levelValue chplan.Expr, grouped []chplan.Expr) chplan.Expr {
 	if args := levelAndColumns(levelValue, grouped); len(args) > 0 {
-		added := fnCall(chplan.FnMap, args...)
-		if r.emptyIsWritten {
-			added = withoutEmptyLabels(added)
-		}
-		baseLabels = fnCall(chplan.FnMapUpdate, baseLabels, added)
+		baseLabels = fnCall(chplan.FnMapUpdate, baseLabels, fnCall(chplan.FnMap, args...))
 	}
-	return r.heldLabels(baseLabels)
-}
-
-// heldLabels is m, a labels map made of the one of r, without the empty labels of
-// the stream.
-func (r pipelineRow) heldLabels(m chplan.Expr) chplan.Expr {
-	if r.emptyIsWritten {
-		return m
-	}
-	return withoutEmptyLabels(m)
+	return withoutEmptyLabels(baseLabels)
 }
 
 func levelAndColumns(levelValue chplan.Expr, grouped []chplan.Expr) []chplan.Expr {

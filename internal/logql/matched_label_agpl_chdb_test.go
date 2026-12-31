@@ -527,17 +527,6 @@ func seriesKeyReferenceStreams(label string, metadata bool) []oracle.Stream {
 // seriesKeyAnswer is what ClickHouse answers q with.
 func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 	t.Helper()
-	out, err := clickHouseAnswer(t, db, q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-// clickHouseAnswer is what ClickHouse answers q with, or the error it or the
-// lowering refuses it with.
-func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result, error) {
-	t.Helper()
 	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: q.Start, End: q.End, Step: q.Step}
 	plan, meta, err := l.Parse(context.Background(), q.Expr)
 	if err != nil {
@@ -553,10 +542,9 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 	stmt = inlineOracleArgs(t, stmt, args)
 	rows, err := db.Query("SELECT toJSONString(`" + sampleAttributesCol + "`), toUnixTimestamp64Milli(toDateTime64(`" + sampleTimeUnixCol + "`, 9)), toFloat64(`" + sampleValueCol + "`) FROM (" + stmt + ")")
 	if err != nil {
-		return nil, fmt.Errorf("query: %w\nsql: %s", err, stmt)
+		t.Fatalf("query: %v\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
-	named := answersEmptyLabelsOf(t, q.Expr)
 	var out []oracle.Result
 	for rows.Next() {
 		var attrs string
@@ -567,19 +555,20 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
 			t.Fatalf("labels %q: %v", attrs, err)
 		}
-		if !named {
-			withoutEmpty(r.Labels)
-		}
+		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	return out
 }
 
 // compareSamples orders samples by their labels, which fmt prints in key order,
 // and time.
 func compareSamples(a, b oracle.Result) int {
-	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis), cmp.Compare(a.Value, b.Value))
+	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis))
 }
 
 // sampleTolerance is the relative difference that adding the same floats in

@@ -70,7 +70,6 @@ func lowerLabelReplace(e *syntax.LabelReplaceExpr, s schema.Logs, lc lowerCtx) (
 		Src:              e.Src,
 		Regex:            e.Regex,
 		EmptyReplacement: qlcommon.EmptyCapturesReplacement(e.Replacement),
-		KeepsUnmatched:   AnswersEmptyLabels(e.Left),
 	}
 	// Emit the full canonical Sample shape (mirrors
 	// projectValueOverLogInner): forwarding the inner's per-anchor
