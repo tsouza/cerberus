@@ -194,8 +194,8 @@ func TestLowerAbsentOverTimeOverSubquery_InstantModeKeepsExistingPin(t *testing.
 }
 
 // TestLowerSubqueryOverCall_UnsafeInstantTransformSkipsIdentityWrap kills
-// the INVERT_LOGICAL mutant at subquery.go:`if isInstantTransformCall(call) && subqueryInstantSafe(call)` — the `&&` in
-// `if isInstantTransformCall(call) && subqueryInstantSafe(call)`. abs() is
+// the INVERT_LOGICAL mutant at subquery.go:`if isInstantTransformCall(call) && subqueryInstantSafe(call, s, ctx)` — the `&&` in
+// `if isInstantTransformCall(call) && subqueryInstantSafe(call, s, ctx)`. abs() is
 // an instant-transform call, but its argument here is rate(...), which is
 // NOT sample-preserving, so subqueryInstantSafe must be false and the
 // conjunction must skip the Identity-wrap branch. Flipping `&&` to `||`
@@ -226,7 +226,7 @@ func TestLowerSubqueryOverCall_UnsafeInstantTransformSkipsIdentityWrap(t *testin
 		t.Fatalf("plan = *chplan.RangeWindow (the Identity wrap); want the per-anchor *chplan.Project " +
 			"fallback (subqueryInstantSafe must be false for abs(rate(...)), so the && must skip the " +
 			"Identity branch — mutant `&&`->`||` at " +
-			"subquery.go:`if isInstantTransformCall(call) && subqueryInstantSafe(call)` would take it anyway)")
+			"subquery.go:`if isInstantTransformCall(call) && subqueryInstantSafe(call, s, ctx)` would take it anyway)")
 	}
 	if _, isProj := plan.(*chplan.Project); !isProj {
 		t.Fatalf("plan = %T, want *chplan.Project (subqueryAnchorShape's per-anchor fallback)", plan)
@@ -276,11 +276,44 @@ func TestSubqueryInstantSafe_PiExceptionNotRejected(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *parser.Call")
 	}
-	if !subqueryInstantSafe(call) {
+	if !subqueryInstantSafe(call, schema.DefaultOTelMetrics(), lowerCtx{}) {
 		t.Fatalf("subqueryInstantSafe(clamp_min(demo_cpu, pi())) = false, want true — pi() is the " +
 			"documented exception (mutant `!=`->`==` at " +
 			"subquery.go:`if !isInstantTransformCall(v) && v.Func.Name != \"pi\"` would reject any call " +
 			"tree containing pi())")
+	}
+}
+
+// TestSubqueryInstantSafe_HistogramValueFn pins which native-histogram value
+// functions a subquery reads one row a stored sample from: those over a bare
+// selector that reads native histograms alone. Every other one answers its
+// evaluation instants, so the subquery has to evaluate it at its own steps.
+func TestSubqueryInstantSafe_HistogramValueFn(t *testing.T) {
+	t.Parallel()
+
+	for query, want := range map[string]bool{
+		`histogram_count(m)`:                                         true,
+		`histogram_sum((m offset 1m))`:                               true,
+		`histogram_fraction(0, 3, m)`:                                true,
+		`histogram_fraction(0, 3, m_exp_hist)`:                       true,
+		`abs(histogram_fraction(0, 3, m))`:                           true,
+		`histogram_fraction(0, 3, m_bucket)`:                         false,
+		`abs(histogram_fraction(0, 3, m_bucket))`:                    false,
+		`histogram_fraction(0, 3, {__name__=~"m.*"})`:                false,
+		`histogram_fraction(0, 3, {__name__=~"m_bucket|n_bucket"})`:  false,
+		`histogram_fraction(0, 3, m_bucket * 2)`:                     false,
+		`histogram_fraction(0, 3, m_exp_hist * 2)`:                   false,
+		`histogram_count(m_exp_hist * 2)`:                            false,
+		`abs(histogram_avg(-m_exp_hist))`:                            false,
+		`label_replace(histogram_stdvar(m * 2), "a", "b", "c", "d")`: false,
+	} {
+		call, ok := mustParse(t, query).(*parser.Call)
+		if !ok {
+			t.Fatalf("%s: expected *parser.Call", query)
+		}
+		if got := subqueryInstantSafe(call, schema.DefaultOTelMetrics(), lowerCtx{}); got != want {
+			t.Errorf("subqueryInstantSafe(%s) = %v, want %v", query, got, want)
+		}
 	}
 }
 

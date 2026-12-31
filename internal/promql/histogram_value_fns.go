@@ -113,6 +113,25 @@ func lowerHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chpl
 	return lowerNativeHistogramValueFn(c, s, ctx)
 }
 
+// histogramValueFnPerSample reports whether the native-histogram value
+// function c answers one row for each stored sample in a subquery's inner
+// position ([lowerHistogramValueFnPerSample]): its argument is a bare
+// selector, and, for histogram_fraction, one that reads no classic histogram
+// ([histogramFractionKinds]). Over any other argument, and over the bucket
+// arrays of a classic histogram, the function answers the evaluation instants
+// it is lowered for.
+func histogramValueFnPerSample(c *parser.Call, s schema.Metrics, ctx lowerCtx) bool {
+	vs, bare := unwrapVectorSelector(histogramKernelVectorArg(c))
+	if !bare {
+		return false
+	}
+	if c.Func.Name != histogramFractionFn {
+		return true
+	}
+	classic, _ := histogramFractionKinds(vs, s, ctx)
+	return !classic
+}
+
 // lowerNativeHistogramValueFn lowers a native-histogram value function over
 // the native-histogram half of its argument; see lowerHistogramValueFn.
 func lowerNativeHistogramValueFn(c *parser.Call, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {

@@ -446,24 +446,19 @@ func lowerHistogramKernelAggShape(c *parser.Call, arg parser.Expr, shape histogr
 // quantile (or, for a fraction, lowerNativeHistogramValueFn) over a native
 // histogram, the classic kernel over the selector's bucket arrays otherwise.
 //
-// A fraction over a selector of no one name reads both. Over one name it
-// reads the native histograms unless the name is a classic histogram's
-// `_bucket` series: no classic row answers any other name
-// ([histogramQuantileMatcherPredicate]), and a native histogram carries its
-// name whether or not it ends in the exponential-histogram suffix.
+// A fraction reads the kinds [histogramFractionKinds] names.
 func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	if phi.fraction != nil && expHistogramLoweringAvailable(s, ctx) && !ctx.unreadTable(s.ExpHistogramTable) {
-		if hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
-			return lowerHistogramFractionUnpinned(c, vs, phi, s, ctx)
-		}
-		if !strings.HasSuffix(metricNameFromMatchers(vs.LabelMatchers), bucketSuffix) {
+	if phi.fraction != nil {
+		classic, native := histogramFractionKinds(vs, s, ctx)
+		switch {
+		case classic && native:
+			return lowerHistogramFractionBothKinds(c, vs, phi, s, ctx)
+		case native:
 			return lowerNativeHistogramValueFn(c, s, ctx)
 		}
+		return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
 	}
 	if namesExpHistogram(vs, s) {
-		if phi.fraction != nil {
-			return lowerNativeHistogramValueFn(c, s, ctx)
-		}
 		// Range mode (ctx.step > 0): build a per-step plan that fans the
 		// exponential-histogram quantile interpolation across the
 		// request's step grid. Each anchor independently runs the LWR
@@ -489,38 +484,47 @@ func lowerHistogramKernelBare(c *parser.Call, vs *parser.VectorSelector, phi phi
 	return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
 }
 
-// lowerHistogramFractionUnpinned is histogram_fraction over a selector whose
-// `__name__` matchers pin no one name: the fraction of every classic
-// histogram and of every native one it selects, which the two tables hold
-// apart. Both drop their name, so a classic and a native histogram of one
-// label set are two series Prometheus refuses to answer in one vector.
+// histogramFractionKinds reports which histograms a histogram_fraction over
+// the bare selector vs reads: classic ones, native ones or both.
 //
-// A subquery's inner selection answers a row per stored sample here, not per
-// step, and the subquery picks each step's; there the union carries no such
-// check.
-//
-// A selector whose names are all known reads one kind alone where none of
-// them can name the other ([histogramKindsNamed]).
-func lowerHistogramFractionUnpinned(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
-	namesClassic, namesNative := histogramKindsNamed(vs.LabelMatchers)
-	if !namesNative {
-		return lowerHistogramKernelBareClassic(vs, phi, s, ctx)
+// One pinned name is a native histogram's unless it is a classic histogram's
+// `_bucket` series: no classic row answers any other name
+// ([histogramQuantileMatcherPredicate]), and a native histogram carries its
+// name whether or not it ends in the exponential-histogram suffix. A selector
+// of no one name reads both, less the kind its known names rule out
+// ([histogramKindsNamed]) and one whose table is not read. Where the native
+// histograms cannot be read, the suffix alone decides.
+func histogramFractionKinds(vs *parser.VectorSelector, s schema.Metrics, ctx lowerCtx) (classic, native bool) {
+	if !expHistogramLoweringAvailable(s, ctx) || ctx.unreadTable(s.ExpHistogramTable) {
+		native = namesExpHistogram(vs, s)
+		return !native, native
 	}
+	if !hasUnpinnedMetricNameMatcher(vs.LabelMatchers) {
+		classic = strings.HasSuffix(metricNameFromMatchers(vs.LabelMatchers), bucketSuffix)
+		return classic, !classic
+	}
+	classic, native = histogramKindsNamed(vs.LabelMatchers)
+	if native && ctx.unreadTable(s.HistogramTable) {
+		classic = false
+	}
+	return classic, native
+}
+
+// lowerHistogramFractionBothKinds is histogram_fraction over a selector of
+// classic and native histograms: the fraction of every one of either kind it
+// selects, which the two tables hold apart. Both drop their name, so a classic
+// and a native histogram of one label set are two series Prometheus refuses to
+// answer in one vector.
+func lowerHistogramFractionBothKinds(c *parser.Call, vs *parser.VectorSelector, phi phiArg, s schema.Metrics, ctx lowerCtx) (chplan.Node, error) {
 	native, err := lowerNativeHistogramValueFn(c, s, ctx)
 	if err != nil {
 		return nil, err
-	}
-	if !namesClassic || ctx.unreadTable(s.HistogramTable) {
-		return native, nil
 	}
 	classic, err := lowerHistogramKernelBareClassic(vs, phi, s, ctx)
 	if err != nil {
 		return nil, err
 	}
 	union := &chplan.UnionAll{Inputs: []chplan.Node{classic, native}}
-	if ctx.inRangeVector {
-		return union, nil
-	}
 	attributes, timestamp := &chplan.ColumnRef{Name: s.AttributesColumn}, &chplan.ColumnRef{Name: s.TimestampColumn}
 	guarded := &chplan.Aggregate{
 		Roles:          metricRoles(s),
