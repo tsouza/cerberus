@@ -293,15 +293,20 @@ func histogramFractionValue(lower, upper float64, h *nativeHistogram) float64 {
 	if lower >= upper {
 		return 0
 	}
-	count := h.Count
-	rl := math.Min(count, histogramRank(h, lower))
-	ru := math.Min(count, histogramRank(h, upper))
-	return (ru - rl) / count
+	// A NaN Sum marks observations that h.Count holds and no bucket does; the
+	// ranks then clamp to what the buckets hold.
+	accounted := h.Count
+	if math.IsNaN(h.Sum) {
+		accounted = sumHistogramBuckets(h.NegativeBucketCounts) + h.ZeroCount + sumHistogramBuckets(h.PositiveBucketCounts)
+	}
+	rl := math.Min(accounted, histogramRank(h, lower))
+	ru := math.Min(accounted, histogramRank(h, upper))
+	return (ru - rl) / h.Count
 }
 
 // histogramRank computes R(v): the count of samples in h at or below
-// value v, per internal/promql/histogram_value_fns.go's
-// histogramRankExpr. logIdx converts a magnitude into the histogram's
+// value v, the rank HistogramFraction (promql/quantile.go) reads off its
+// bucket walk. logIdx converts a magnitude into the histogram's
 // exponential bucket-index space (base^logIdx == |v|); the sPos/sNeg
 // helpers then interpolate within the positive/negative bucket arrays.
 func histogramRank(h *nativeHistogram, v float64) float64 {

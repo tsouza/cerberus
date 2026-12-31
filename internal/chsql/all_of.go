@@ -28,3 +28,17 @@ func allOf(conds ...Frag) Frag {
 	}
 	return all
 }
+
+// anyOf is the disjunction of conds as nested ifs, `if(a, 1, if(b, 1, c))`.
+//
+// An `a = 0 OR b` costs the analysis more than its nodes: ClickHouse looks in
+// every OR for a chain of equalities to turn into an IN, and hashes the
+// operand of each equality it finds with every query beneath the column.
+func anyOf(conds ...Frag) Frag {
+	last := len(conds) - 1
+	any := conds[last]
+	for i := last - 1; i >= 0; i-- {
+		any = If(conds[i], InlineLit(1), any)
+	}
+	return any
+}

@@ -435,7 +435,7 @@ func expHistogramWindowReshape(
 	}
 
 	projs := forwardedColumns(keyAliases...)
-	projs = append(projs, expHistogramValuedWindowScalars(effectiveFold, s)...)
+	projs = append(projs, expHistogramValuedWindowScalars(effectiveFold, expHistogramWindowSumFold(windowFn, hoistedIn, effectiveFold), s)...)
 	projs = append(
 		projs,
 		chplan.Projection{Expr: &chplan.ColumnRef{Name: hqAggMergedScaleAlias}, Alias: s.ScaleColumn},

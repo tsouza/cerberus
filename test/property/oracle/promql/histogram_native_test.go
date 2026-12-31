@@ -214,6 +214,19 @@ func TestNativeHistogramFraction(t *testing.T) {
 	})
 }
 
+// A NaN Sum marks observations Count holds and no bucket does: the ranks
+// clamp to the buckets' own total and the fraction is still of Count.
+func TestNativeHistogramFraction_NaNSumClampsToTheBuckets(t *testing.T) {
+	h := nativeHistogram{Count: 10, Sum: math.NaN(), PositiveBucketCounts: []float64{2, 3}}
+	if got, want := histogramFractionValue(0, math.Inf(1), &h), 0.5; got != want {
+		t.Errorf("fraction = %v, want %v", got, want)
+	}
+	h.Count = 4 // fewer than the buckets hold
+	if got, want := histogramFractionValue(0, math.Inf(1), &h), 1.25; got != want {
+		t.Errorf("fraction = %v, want %v", got, want)
+	}
+}
+
 func TestNativeHistogramFraction_NegativeBounds(t *testing.T) {
 	d := build(histSeries("latency_exp_hist", map[string]string{"service": "api"}, 60, property.NativeHistogram{
 		Count:                13,

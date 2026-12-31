@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func TestLower_HistogramValueFns_InstantLatestSample(t *testing.T) {
 				t.Fatalf("instant GroupBy len = %d, want 1 (series identity)", len(agg.GroupBy))
 			}
 			assertSelectorIdentityKey(t, s, "instant GroupBy[0]", agg.GroupBy[0])
-			assertArgMaxLatestAggs(t, s, agg.AggFuncs)
+			assertArgMaxLatestAggs(t, s, latestColumns(q, s), agg.AggFuncs)
 		})
 	}
 }
@@ -125,7 +126,13 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 				t.Fatalf("range GroupBy len = %d, want 1 (series identity)", len(fanout.GroupBy))
 			}
 			assertSelectorIdentityKey(t, s, "range GroupBy[0]", fanout.GroupBy[0])
-			assertArgMaxLatestAggs(t, s, fanout.AggFuncs)
+			want := latestColumns(q, s)
+			if strings.HasPrefix(q, "histogram_fraction") {
+				// Each sample serves several steps, so the fraction is
+				// computed below the fan-out.
+				want = []string{s.ValueColumn}
+			}
+			assertArgMaxLatestAggs(t, s, want, fanout.AggFuncs)
 			// The single-pass fan-out must NOT contain the old O(rows × N)
 			// StepGrid CROSS JOIN scaffold.
 			var sawStepGrid, sawCrossJoin bool
@@ -145,6 +152,85 @@ func TestLower_HistogramValueFns_RangeLatestSample(t *testing.T) {
 				t.Errorf("range fan-out must not contain a CrossJoin (single-pass invariant)")
 			}
 		})
+	}
+}
+
+// TestLower_HistogramFraction_ReadsTheHistogramsItsNamesAdmit checks which
+// histogram tables a histogram_fraction over a selector that pins no one name
+// reads: a regular expression matching a finite set of names leaves out the
+// classic histograms where it holds no `_bucket` name, and the native ones
+// where it holds no other.
+func TestLower_HistogramFraction_ReadsTheHistogramsItsNamesAdmit(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	s := schema.DefaultOTelMetrics()
+	for selector, want := range map[string]struct{ classic, native bool }{
+		`{__name__=~"h_exp_hist|f"}`:                         {native: true},
+		`{__name__=~"c_bucket|d_bucket"}`:                    {classic: true},
+		`{__name__=~"c_bucket|h_exp_hist"}`:                  {classic: true, native: true},
+		`{__name__=~"c_bucket|h_.*"}`:                        {classic: true, native: true},
+		`{__name__!~"c_bucket|d_bucket", job="x"}`:           {classic: true, native: true},
+		`{__name__=~"c_bucket|h", __name__=~"h_exp_hist|h"}`: {native: true},
+		`{job="x"}`: {classic: true, native: true},
+	} {
+		for _, step := range []time.Duration{0, time.Minute} {
+			sql, _ := emitRange(t, fmt.Sprintf(`histogram_fraction(0, 2, %s)`, selector), end.Add(-10*step), end, step)
+			for table, read := range map[string]bool{s.HistogramTable: want.classic, s.ExpHistogramTable: want.native} {
+				if strings.Contains(sql, "`"+table+"`") != read {
+					t.Errorf("%s at step %s reads %s: %v, want %v", selector, step, table, !read, read)
+				}
+			}
+		}
+	}
+}
+
+// TestLower_HistogramFraction_RefusesACollisionPerInstant checks what a
+// histogram_fraction over a classic and a native histogram of one label set is
+// refused by: the label set at each step of a range query, and the label set
+// alone in an instant one, whose halves stamp the server's clock each.
+func TestLower_HistogramFraction_RefusesACollisionPerInstant(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	const perStep = "GROUP BY `Attributes`, `TimeUnix` HAVING (throwIf("
+	for step, want := range map[time.Duration]bool{0: false, time.Minute: true} {
+		sql, _ := emitRange(t, `histogram_fraction(0, 2, {job="x"})`, end.Add(-10*step), end, step)
+		if got := strings.Contains(sql, perStep); got != want {
+			t.Errorf("at step %s the check is per step: %v, want %v; SQL:\n%s", step, got, want, sql)
+		}
+	}
+}
+
+// TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps checks where
+// a range histogram_fraction is computed: over the samples while each serves
+// perSampleFractionMinSteps steps or more, and over each step's newest one
+// past that, or where a step computes a bound.
+func TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps(t *testing.T) {
+	end := time.Unix(1_700_000_000, 0).UTC()
+	const lookback = 5 * time.Minute
+	for _, c := range []struct {
+		query     string
+		step      time.Duration
+		perSample bool
+	}{
+		{`histogram_fraction(0, 2, request_size_exp_hist)`, lookback / 3, true},
+		{`histogram_fraction(0, 2, request_size_exp_hist)`, lookback/3 + time.Second, false},
+		{`histogram_fraction(0, scalar(level), request_size_exp_hist)`, time.Minute, false},
+	} {
+		sampled := false
+		chplan.Walk(lowerRange(t, c.query, end.Add(-time.Hour), end, c.step), func(n chplan.Node) bool {
+			if fanout, ok := n.(*chplan.RangeBucketFanout); ok && slices.ContainsFunc(fanout.AggFuncs, func(a chplan.AggFunc) bool {
+				return a.Alias == schema.DefaultOTelMetrics().ValueColumn
+			}) {
+				sampled = true
+			}
+			return true
+		})
+		if sampled != c.perSample {
+			t.Errorf("%s at step %s: computed per sample = %v, want %v", c.query, c.step, sampled, c.perSample)
+		}
+		// The probe that counts the fan-out's rows reads no value.
+		sql, _ := emitRange(t, c.query, end.Add(-time.Hour), end, c.step)
+		if n := strings.Count(sql, "(_hf_v, _hf_pl, _hf_nl) ->"); n != 1 {
+			t.Errorf("%s at step %s: the statement locates the bounds %d times, want once", c.query, c.step, n)
+		}
 	}
 }
 
@@ -254,7 +340,7 @@ func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 		`histogram_quantiles(request_size_exp_hist, "q", -1, 0.5)`: true,
 		`histogram_quantile(0, request_size_exp_hist)`:             true,
 		`histogram_quantile(1, request_size_exp_hist)`:             true,
-		`histogram_quantile(NaN, request_size_exp_hist)`:           true,
+		`histogram_quantile(NaN, request_size_exp_hist)`:           false,
 	} {
 		if sql := statement(query, end.Add(-time.Hour), time.Minute); strings.Contains(sql, walk) != walks {
 			t.Errorf("%s: the statement walks the buckets: %v, want %v", query, !walks, walks)
@@ -308,21 +394,30 @@ func emitPlan(t *testing.T, query string, plan chplan.Node) (string, []any) {
 	return sql, args
 }
 
-// assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly
-// the eight argMax(<col>, TimeUnix) selections, one per exp-hist column
-// the value math reads, each aliased back to its source column.
-func assertArgMaxLatestAggs(t *testing.T, s schema.Metrics, aggs []chplan.AggFunc) {
-	t.Helper()
-	want := []string{
-		s.CountColumn,
-		s.SumColumn,
+// latestColumns are the exp-hist columns the value math of query reads off
+// each series' newest sample: histogram_fraction reads whether Sum is NaN as
+// the sign of Count.
+func latestColumns(query string, s schema.Metrics) []string {
+	columns := []string{s.CountColumn}
+	if !strings.HasPrefix(query, "histogram_fraction") {
+		columns = append(columns, s.SumColumn)
+	}
+	return append(
+		columns,
 		s.ScaleColumn,
 		s.ZeroCountColumn,
 		s.PositiveOffsetColumn,
 		s.PositiveBucketCountsColumn,
 		s.NegativeOffsetColumn,
 		s.NegativeBucketCountsColumn,
-	}
+	)
+}
+
+// assertArgMaxLatestAggs verifies the Aggregate's AggFuncs are exactly
+// the argMax(<col>, TimeUnix) selections of the columns want, each aliased
+// back to its source column.
+func assertArgMaxLatestAggs(t *testing.T, s schema.Metrics, want []string, aggs []chplan.AggFunc) {
+	t.Helper()
 	if len(aggs) != len(want) {
 		t.Fatalf("AggFuncs len = %d, want %d", len(aggs), len(want))
 	}
@@ -337,7 +432,11 @@ func assertArgMaxLatestAggs(t *testing.T, s schema.Metrics, aggs []chplan.AggFun
 		if len(a.Args) != 2 {
 			t.Fatalf("AggFuncs[%d] args len = %d, want 2", i, len(a.Args))
 		}
-		if got := colName(t, a.Args[0]); got != col {
+		if _, signed := a.Args[0].(*chplan.FuncCall); signed && col == s.CountColumn {
+			if !chplan.ReadsAnyColumn(a.Args[0], map[string]struct{}{s.SumColumn: {}}) {
+				t.Errorf("AggFuncs[%d]'s signed Count does not read %s", i, s.SumColumn)
+			}
+		} else if got := colName(t, a.Args[0]); got != col {
 			t.Errorf("AggFuncs[%d] argMax value col = %q, want %q", i, got, col)
 		}
 		if got := colName(t, a.Args[1]); got != s.TimestampColumn {

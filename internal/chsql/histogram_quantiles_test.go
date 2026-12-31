@@ -166,8 +166,8 @@ func TestEmitHistogramQuantiles_OneRowPerLevelWithLabelledAttributes(t *testing.
 // phi answers every level, so the quantile's stages and their analysis are
 // paid once whatever the level count. It is the single-phi quantile's
 // nesting plus the level expansion: the boundary, the expansion, the stop
-// index, the walk position, the row reduced to its scalars, the reduced row
-// unpacked beside the bounds, and the quantile's own SELECT. Each walk direction's rank search
+// index, the row reduced to its scalars, the reduced row unpacked beside the
+// bounds, and the quantile's own SELECT. Each walk direction's rank search
 // renders once, in the stop index's stage.
 func TestEmitHistogramQuantilesNative_OneQuantileForEveryLevel(t *testing.T) {
 	t.Parallel()
@@ -193,7 +193,7 @@ func TestEmitHistogramQuantilesNative_OneQuantileForEveryLevel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Emit input: %v", err)
 		}
-		const boundaryExpansionStagesAndQuantile = 7
+		const boundaryExpansionStagesAndQuantile = 6
 		if got, want := strings.Count(sql, "SELECT "), strings.Count(input, "SELECT ")+boundaryExpansionStagesAndQuantile; got != want {
 			t.Errorf("%d levels: plural native quantile renders %d SELECTs over an input of %d, want %d\n--- sql ---\n%s",
 				len(levels), got, strings.Count(input, "SELECT "), want, sql)
@@ -334,9 +334,9 @@ func TestEmitNativeQuantile_LevelsOutsideTheDomain(t *testing.T) {
 		return plan
 	}
 	for want, plan := range map[string]chplan.Node{
-		"if(-0.5 < 0, -inf, inf)": single(-0.5),
-		"if(1.5 < 0, -inf, inf)":  single(1.5),
-		".2 < 0, -inf, inf)": nativeQuantilesPlan(
+		"multiIf(-0.5 < 0, -inf, -0.5 > 1, inf, nan)": single(-0.5),
+		"multiIf(1.5 < 0, -inf, 1.5 > 1, inf, nan)":   single(1.5),
+		".2 < 0, -inf, ": nativeQuantilesPlan(
 			chplan.HistogramQuantileLevel{Phi: -1, Label: "-1"}, chplan.HistogramQuantileLevel{Phi: 2, Label: "2"},
 		),
 	} {

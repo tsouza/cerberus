@@ -238,7 +238,7 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 	}
 	var (
 		repeated     map[sharedSubplanKey]bool
-		hoistScalars map[scalarKey]bool
+		hoistScalars map[renderedKey]bool
 	)
 	for {
 		e := newEmitter(ctx)
@@ -246,14 +246,14 @@ func emitStatement(ctx context.Context, n chplan.Node, form statementForm) (*emi
 		e.mapCastFree = mapCastFree
 		e.shared = newSharedSubplans(repeated, hoistScalars)
 		if form != fullForm {
-			e.literals = newLiteralTables(form == compactUnprunedForm)
+			e.literals = newLiteralTables(n, form == compactUnprunedForm)
 		}
 		if err := e.emitBound(scope, n); err != nil || repeated != nil {
 			return e, err
 		}
 		hoistScalars = e.shared.repeatedScalars
 		if len(hoistScalars) > 0 && mayRunUnderLegacyAnalyzer(n) {
-			hoistScalars = map[scalarKey]bool{}
+			hoistScalars = map[renderedKey]bool{}
 		}
 		if len(e.shared.repeated) == 0 && len(hoistScalars) == 0 {
 			return e, nil
