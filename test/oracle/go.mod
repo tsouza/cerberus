@@ -12,7 +12,7 @@
 // The PromQL inventory uses the upstream Apache prometheus parser fork pin.
 module github.com/tsouza/cerberus/test/oracle
 
-go 1.26.7
+go 1.26.12
 
 require (
 	github.com/grafana/loki/v3 v3.7.1
