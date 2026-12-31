@@ -60,9 +60,6 @@ type pipelineRow struct {
 	// derivedLevel is what a sample is grouped by under `level` on a row that
 	// still has its derived level, or nil where that is the label itself.
 	derivedLevel chplan.Expr
-	// emptyIsWritten is set once labels holds no empty label of the stream, so
-	// that one it holds is a label a stage wrote ([pipelineRow.beforeEmptyLabels]).
-	emptyIsWritten bool
 }
 
 // patternCaptures is what a `| pattern` stage captured: the labels map
@@ -91,26 +88,6 @@ func (r pipelineRow) selectedBy(stream *syntax.MatchersExpr) pipelineRow {
 		r.stream.matched = matched
 		r.reads = storedReads(r.s, matched)
 	}
-	return r
-}
-
-// beforeEmptyLabels is r, the row before the first stage that can write a label
-// with an empty value, without the empty labels its stream stores, which are no
-// labels: a parser does not find one held, and an empty label that a later labels
-// map holds is one a stage wrote.
-func (r pipelineRow) beforeEmptyLabels(rows *rowLayers) pipelineRow {
-	stored := &chplan.ColumnRef{Name: r.stream.column}
-	held, ok := rows.defineWide(pipelineLabelsAliasPrefix+"held", withoutEmptyLabels(stored)).(*chplan.ColumnRef)
-	if !ok {
-		return r
-	}
-	if labels, ok := r.labels.(*chplan.ColumnRef); ok && labels.Name == stored.Name {
-		r.labels = held
-	} else {
-		r.labels = rows.defineWide(pipelineLabelsAliasPrefix+"left", withoutEmptyLabels(r.labels))
-	}
-	r.stream.column = held.Name
-	r.emptyIsWritten = true
 	return r
 }
 
@@ -181,9 +158,6 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
 	// or not, leave them.
 	row.reads.changed = len(stages) < len(e.MultiStages)
 	for i, stage := range stages {
-		if lc.emptyLabelsCount && !row.emptyIsWritten && writesEmptyLabel(stage) {
-			row = row.beforeEmptyLabels(rows)
-		}
 		define := func(part string, expr chplan.Expr) chplan.Expr {
 			return rows.defineWide(pipelineLabelsAlias(i)+"_"+part, expr)
 		}
@@ -284,7 +258,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 	switch stage.(type) {
 	case *syntax.LineParserExpr, *syntax.LogfmtParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr:
 		row.grouped.write("")
-		out, err := lowerParserStage(stage, row, lc, define)
+		out, err := lowerParserStage(stage, row, define)
 		level := row.level.parsed(levelMention(stage, row))
 		out.level, out.parsed = &level, true
 		if out.reads == nil {
@@ -349,7 +323,7 @@ func lowerStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define sta
 }
 
 // lowerParserStage lowers one parser stage against row.
-func lowerParserStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, define stageDefine) (stageResult, error) {
+func lowerParserStage(stage syntax.StageExpr, row pipelineRow, define stageDefine) (stageResult, error) {
 	switch st := stage.(type) {
 	case *syntax.LineParserExpr:
 		switch st.Op {
@@ -377,24 +351,19 @@ func lowerParserStage(stage syntax.StageExpr, row pipelineRow, lc lowerCtx, defi
 		// Bare `| logfmt` — extracts all `key=value` pairs from the
 		// line. CH's extractKeyValuePairs is lenient, as Loki is without
 		// `--strict`, and drops bare keys. It keeps a key with an empty
-		// value, which Loki does with `--keep-empty` alone. Where such a
-		// label is one of the series, it is left out without the flag.
-		parsed := logfmtParsedLabels(row.stream, row.line)
-		if lc.emptyLabelsCount && !st.KeepEmpty {
-			parsed = withoutEmptyLabels(parsed)
-		}
-		return stageResult{labels: concatParsedLabels(row.labels, parsed)}, nil
+		// value, which Loki does with `--keep-empty` alone.
+		return stageResult{labels: logfmtMergeLabels(row.labels, row.stream, row.line)}, nil
 	case *syntax.JSONExpressionParserExpr:
 		// Typed `| json foo="response.code", bar="status"` — maps
 		// caller-chosen local names to specific JSON paths. Resulting
 		// labels expose only the named fields (no implicit merge of all
 		// top-level keys).
-		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, lc.emptyLabelsCount)
+		merged, err := jsonExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	case *syntax.LogfmtExpressionParserExpr:
 		// Typed `| logfmt foo="bar", baz="qux"` — maps caller-chosen
 		// local names to specific logfmt keys.
-		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions, lc.emptyLabelsCount)
+		merged, err := logfmtExpressionMergeLabels(row.labels, row.stream, row.line, st.Expressions)
 		return stageResult{labels: merged}, err
 	}
 	return stageResult{}, fmt.Errorf("logql: pipeline stage %T is not yet supported", stage)
@@ -878,7 +847,7 @@ func patternNameCollides(row pipelineRow, n string) chplan.Expr {
 	if _, matched := row.stream.find(n); matched {
 		return &chplan.LitBool{V: true}
 	}
-	collides := fnCall(chplan.FnMapContainsKey, &chplan.ColumnRef{Name: row.stream.column}, &chplan.LitString{V: n})
+	collides := fnCall(chplan.FnMapContainsKey, &chplan.ColumnRef{Name: row.s.ResourceAttributesColumn}, &chplan.LitString{V: n})
 	if row.s.AttributesColumn != "" {
 		collides = &chplan.Binary{Op: chplan.OpOr, Left: collides, Right: structuredMetadataPresence(row.s, n)}
 	}

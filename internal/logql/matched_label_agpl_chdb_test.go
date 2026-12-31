@@ -310,80 +310,11 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 	if err != nil {
 		t.Fatalf("reference engine: %v", err)
 	}
+	for _, r := range want {
+		// The HTTP response names no empty label (#5023).
+		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
+	}
 	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), want)
-}
-
-// TestSeriesOfMatchedColumnTellEmptyValues requires the reference engine's own
-// answer where the column a selector matched is empty, or a label the stream
-// stores is: neither is a label, and an empty one a stage wrote is, which the
-// answer names. LABEL is the matched label, which a stream can store under a
-// dotted key.
-func TestSeriesOfMatchedColumnTellEmptyValues(t *testing.T) {
-	at := seriesKeyStart
-	records := []struct {
-		column, line string
-		stored       string
-		env          bool // whether the stream stores an empty one
-	}{
-		{column: "t1", line: `{"n":"1","p":""}`},
-		{column: "t1", line: `{"n":"1"}`, env: true},
-		{column: "t1", line: `{"n":"1","p":""}`, stored: "empty"},
-		{line: `{"n":"1","p":"","LABEL":""}`, stored: "t1"},
-		{line: `{"n":"1"}`, stored: "t1"},
-		{column: "t2", line: `{"n":"1","LABEL":""}`},
-		{column: "t2", line: `{"n":"1","p":"a"}`, stored: "t2", env: true},
-	}
-	for _, label := range []struct{ name, key, selector string }{
-		{"TraceId", "TraceId", `{TraceId="t1"}`},
-		{"TraceId", "TraceId", `{TraceId=~"t.+"}`},
-		{"service_name", "service.name", `{service_name=~"t.+"}`},
-	} {
-		var rows []string
-		var streams []oracle.Stream
-		for _, r := range records {
-			stored, value := map[string]string{}, r.column
-			switch r.stored {
-			case "":
-			case "empty":
-				stored[label.key] = ""
-			default:
-				stored[label.key], value = r.stored, r.stored
-			}
-			if r.env {
-				stored["env"] = ""
-			}
-			line := strings.ReplaceAll(r.line, "LABEL", label.name)
-			rows = append(rows, logRow(at, map[string]string{label.name: r.column}, "info", line, stored, nil))
-			lbls := map[string]string{DetectedLevelLabel: "info", label.name: value}
-			streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: line}}})
-		}
-		db := logsTable(t, rows)
-		ask := func(form, stages string) {
-			q := seriesKeyInstant
-			q.Expr = strings.ReplaceAll(strings.ReplaceAll(form, "SEL", label.selector+" "+stages), "LABEL", label.name)
-			t.Run(q.Expr, func(t *testing.T) { requireReferenceAnswer(t, db, streams, q) })
-		}
-		for _, stages := range []string{
-			``, `| json`, `| json n, p`, `| json n, LABEL`, `| drop LABEL`, `| json | drop LABEL`,
-			`| json | label_format env=""`, `| label_format LABEL=p`, `| json | label_format q=LABEL`, `| json | keep p, LABEL`,
-		} {
-			for _, form := range []string{
-				`count_over_time(SEL [5m])`,
-				`count(count_over_time(SEL [5m]))`,
-				`count without (env) (count_over_time(SEL [5m]))`,
-				`count by (LABEL) (count_over_time(SEL [5m]))`,
-				`max without (LABEL) (count_over_time(SEL [5m]))`,
-				`sum(count_over_time(SEL [5m]))`,
-				`max_over_time(SEL | label_format v="2" | unwrap v [5m]) without (env)`,
-			} {
-				ask(form, stages)
-			}
-		}
-		// The stage writes the label that a stream stores empty.
-		for _, form := range []string{`count_over_time(SEL [5m])`, `count(count_over_time(SEL [5m]))`, `max without (env) (count_over_time(SEL [5m]))`} {
-			ask(form, `| json | label_format LABEL=""`)
-		}
-	}
 }
 
 // TestSeriesHoldMatchedColumnOnce: the label a selector matched in the ServiceName
@@ -796,7 +727,6 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		return nil, fmt.Errorf("query: %w\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
-	named := answersEmptyLabelsOf(t, q.Expr)
 	var out []oracle.Result
 	for rows.Next() {
 		var attrs string
@@ -807,9 +737,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
 			return nil, fmt.Errorf("labels %q: %w", attrs, err)
 		}
-		if !named {
-			withoutEmpty(r.Labels)
-		}
+		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}
@@ -817,7 +745,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 }
 
 // compareSamples orders samples by their labels, which fmt prints in key order,
-// and time.
+// time and value.
 func compareSamples(a, b oracle.Result) int {
 	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis), cmp.Compare(a.Value, b.Value))
 }

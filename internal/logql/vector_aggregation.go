@@ -97,15 +97,10 @@ func vectorAggregationGroupBy(e *syntax.VectorAggregationExpr, s schema.Logs, at
 	}
 	if e.Grouping.Without {
 		// `without (k1, k2)`: group by the full label map
-		// minus every key the excluded labels can be held under, and minus the
-		// empty labels where the labels of e.Left name none.
-		var labels chplan.Expr = &chplan.ColumnRef{Name: attrsCol}
-		if answersEmptyLabels(e.Left) && !AnswersEmptyLabels(e.Left) {
-			labels = withoutEmptyLabels(labels)
-		}
+		// minus every key the excluded labels can be held under.
 		return []chplan.Expr{
 				&chplan.MapWithoutKeys{
-					Map:  labels,
+					Map:  &chplan.ColumnRef{Name: attrsCol},
 					Keys: excludedKeys(e.Grouping.Groups, holdsLevelLabel(e.Left)),
 				},
 			},

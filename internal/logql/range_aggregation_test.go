@@ -821,10 +821,10 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 	}
 
 	// The stripped map MUST be the label set of identityBase with the level
-	// ([pipelineRow.labelSetOf]), so the parser-extracted labels survive into the series
+	// ([labelSetOf]), so the parser-extracted labels survive into the series
 	// identity and an enclosing `by (level)` still resolves the severity
 	// dimension.
-	if want := newPipelineRow(s).labelSetOf(identityBase, levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)), nil); !mwk.Map.Equal(want) {
+	if want := labelSetOf(identityBase, levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)), nil); !mwk.Map.Equal(want) {
 		t.Errorf("MapWithoutKeys.Map = %v, want the label set of identityBase", mwk.Map)
 	}
 }

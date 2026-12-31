@@ -1620,8 +1620,7 @@ func (b *Builder) exprMapWithoutEmptyValues(m *chplan.MapWithoutEmptyValues) err
 // anchoring rule (`promql/functions.go`:
 // `"^(?s:" + regexStr + ")$"`). The outer mapFilter drops the dst label
 // when the substituted replacement is the empty string — Prom's "labels
-// set to empty values are dropped" rule. Under
-// [chplan.LabelReplace.KeepsUnmatched] it wraps the updated map alone.
+// set to empty values are dropped" rule.
 //
 // The inner `if(empty(src), emptyReplacement, replaceRegexpOne(…))`
 // short-circuit patches CH ≤ 24.8's divergent behaviour where
@@ -1646,20 +1645,19 @@ func (b *Builder) exprLabelReplace(l *chplan.LabelReplace) error {
 	src := labelReplaceSource(l)
 	readsInvalid := pats.readInvalidUTF8()
 	m := func(fb *Builder) { _ = fb.Expr(l.Map) }
-	matches := goRegexMatch(src, Lit(pats.anchored), readsInvalid, readingOf(l.Map))
-	replaced := Call("mapUpdate", m, Call("map", Lit(l.Dst), If(
-		Call("empty", src),
-		Lit(l.EmptyReplacement),
-		labelReplaceValue(l, src, pats, readsInvalid),
-	)))
-	withoutEmpty := func(labels Frag) Frag {
-		return Call("mapFilter", Lambda2("k", "v", Neq(BareIdent("v"), InlineLit(""))), labels)
-	}
-	if l.KeepsUnmatched {
-		If(matches, withoutEmpty(replaced), m)(b)
-	} else {
-		withoutEmpty(If(matches, replaced, m))(b)
-	}
+	Call(
+		"mapFilter",
+		Lambda2("k", "v", Neq(BareIdent("v"), InlineLit(""))),
+		If(
+			goRegexMatch(src, Lit(pats.anchored), readsInvalid, readingOf(l.Map)),
+			Call("mapUpdate", m, Call("map", Lit(l.Dst), If(
+				Call("empty", src),
+				Lit(l.EmptyReplacement),
+				labelReplaceValue(l, src, pats, readsInvalid),
+			))),
+			m,
+		),
+	)(b)
 	return b.err
 }
 
