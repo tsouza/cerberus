@@ -42,6 +42,9 @@ func lowerVectorAggregation(e *syntax.VectorAggregationExpr, s schema.Logs, lc l
 	// to surface, they only strip keys from the existing identity.
 	// See [lowerCtx.OuterByLabels] and [withDetectedLevelAndColumns]
 	// for the consumer side.
+	if inner, ok := innerExpr.(*syntax.RangeAggregationExpr); ok && sumsAllSeries(e) {
+		innerExpr = withoutIdleUnpack(inner, lc)
+	}
 	input, err := lower(innerExpr, s, lc.withOuterGrouping(e))
 	if err != nil {
 		return nil, err
