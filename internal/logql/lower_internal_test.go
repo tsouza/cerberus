@@ -280,8 +280,8 @@ func TestWithMatcherWindowExtension(t *testing.T) {
 // TestIsMatrixRangeWindowBoundary pins the `v.OuterRange > 0` boundary
 // in [bottomsOutAtMatrixRangeWindow]. A CONDITIONALS_BOUNDARY mutant flips `> 0`
 // to `>= 0`, which would classify a zero-OuterRange instant RangeWindow
-// as a matrix node. The caller — vector-aggregation lowering — would
-// then add a non-existent `anchor_ts` column to the GROUP BY and the
+// as a matrix node. Vector-aggregation lowering, through
+// [logSampleColumns], would then add a non-existent `anchor_ts` column to the GROUP BY and the
 // emitter would fail at SQL build time.
 //
 // Pin the boundary explicitly: OuterRange == 0 must report false,

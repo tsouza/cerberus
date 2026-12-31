@@ -222,8 +222,8 @@ func seriesKeyMetadataQueries() []string {
 	return queries
 }
 
-// seriesKeyScaledQueries aggregate the series times a number, or another
-// function of their value. In them LABEL and SEL are as in [seriesKeyQueries].
+// seriesKeyScaledQueries aggregate something else than the series: their value
+// times a number, a join, another aggregation or a label_replace. In them LABEL and SEL are as in [seriesKeyQueries].
 func seriesKeyScaledQueries() []string {
 	const count = `count_over_time(SEL[5m])`
 	return []string{
@@ -232,6 +232,12 @@ func seriesKeyScaledQueries() []string {
 		`sum(rate(SEL[5m]) * 60)`,
 		`sum(2 * (` + count + ` / 4))`,
 		`sum(2 / ` + count + `)`,
+		`sum by (LABEL) (` + count + ` * 2)`,
+		`max without (LABEL) (2 * ` + count + `)`,
+		`max(` + count + ` / ` + count + `)`,
+		`sum by (job) (max by (job, LABEL) (` + count + `))`,
+		`count by (LABEL) (sort(` + count + `))`,
+		`sum by (x) (label_replace(` + count + `, "x", "$1", "LABEL", "(.*)"))`,
 	}
 }
 
@@ -289,10 +295,6 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 		ask(sel.label, sel.selector, template, i >= len(plain), sel.query)
 	}
 	for _, sel := range seriesKeySelectors {
-		if sel.query.IsRange() {
-			// A range query of these answers an error (#5126).
-			continue
-		}
 		for _, template := range seriesKeyScaledQueries() {
 			ask(sel.label, sel.selector, template, false, sel.query)
 		}
@@ -311,18 +313,7 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 		// The HTTP response names no empty label (#5023).
 		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
 	}
-	got := seriesKeyAnswer(t, db, q)
-	if !q.IsRange() {
-		// The HTTP response stamps an instant query's samples.
-		for i := range got {
-			got[i].TMillis = q.End.UnixMilli()
-		}
-	}
-	slices.SortFunc(got, compareSamples)
-	slices.SortFunc(want, compareSamples)
-	if !slices.EqualFunc(got, want, sameSample) {
-		t.Errorf("answers differ from the reference\n got  %v\n want %v", got, want)
-	}
+	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), want)
 }
 
 // TestSeriesHoldMatchedColumnOnce: the label a selector matched in the ServiceName
@@ -531,22 +522,33 @@ func seriesKeyReferenceStreams(label string, metadata bool) []oracle.Stream {
 // seriesKeyAnswer is what ClickHouse answers q with.
 func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 	t.Helper()
+	out, err := clickHouseAnswer(t, db, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// clickHouseAnswer is what ClickHouse answers q with, or the error it or the
+// lowering refuses it with.
+func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result, error) {
+	t.Helper()
 	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: q.Start, End: q.End, Step: q.Step}
 	plan, meta, err := l.Parse(context.Background(), q.Expr)
 	if err != nil {
-		t.Fatalf("lower: %v", err)
+		return nil, fmt.Errorf("lower: %w", err)
 	}
 	if plan, err = l.ProjectSamples(plan, meta); err != nil {
-		t.Fatalf("project: %v", err)
+		return nil, fmt.Errorf("project: %w", err)
 	}
 	stmt, args, err := chsql.Emit(context.Background(), plan)
 	if err != nil {
-		t.Fatalf("emit: %v", err)
+		return nil, fmt.Errorf("emit: %w", err)
 	}
 	stmt = inlineOracleArgs(t, stmt, args)
 	rows, err := db.Query("SELECT toJSONString(`" + sampleAttributesCol + "`), toUnixTimestamp64Milli(toDateTime64(`" + sampleTimeUnixCol + "`, 9)), toFloat64(`" + sampleValueCol + "`) FROM (" + stmt + ")")
 	if err != nil {
-		t.Fatalf("query: %v\nsql: %s", err, stmt)
+		return nil, fmt.Errorf("query: %w\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []oracle.Result
@@ -554,19 +556,16 @@ func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 		var attrs string
 		var r oracle.Result
 		if err := rows.Scan(&attrs, &r.TMillis, &r.Value); err != nil {
-			t.Fatalf("scan: %v", err)
+			return nil, fmt.Errorf("scan: %w", err)
 		}
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
-			t.Fatalf("labels %q: %v", attrs, err)
+			return nil, fmt.Errorf("labels %q: %w", attrs, err)
 		}
 		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("rows: %v", err)
-	}
-	return out
+	return out, rows.Err()
 }
 
 // compareSamples orders samples by their labels, which fmt prints in key order,

@@ -59,8 +59,7 @@ type outerGrouping struct {
 	named bool
 }
 
-// outerGroupings are the readers that name labels. A grouping of anything but a
-// range aggregation answers an error (#5059, #5126).
+// outerGroupings are the readers that name labels.
 var outerGroupings = []outerGrouping{
 	{text: `IN`},
 	{text: `max by (LABEL) (IN)`, named: true},
@@ -83,6 +82,15 @@ var outerGroupings = []outerGrouping{
 	{text: `IN / ignoring (method, status, n) group_left () max without (method, status, n) (IN)`},
 	{text: `IN and on (LABEL) (max by (LABEL) (IN) > 5)`, named: true},
 	{text: `IN unless ignoring (method, status) (max without (method, status) (IN) > 5)`},
+	{text: `sum by (LABEL) (IN * 2)`, named: true},
+	{text: `max without (LABEL) (2 / IN)`},
+	{text: `max by (LABEL, env) (topk(3, IN))`, named: true},
+	{text: `count by (LABEL) (sort(IN))`, named: true},
+	{text: `max by (LABEL) (sum by (LABEL, method) (IN))`, named: true},
+	{text: `sum without (LABEL) (max without (method) (IN))`},
+	{text: `sum by (x, LABEL) (label_replace(IN, "x", "$1", "LABEL", "(.*)"))`, named: true},
+	{text: `max by (LABEL) (IN / on (LABEL, method, status, env) IN)`, named: true},
+	{text: `sum by (LABEL) (IN and on (LABEL) (max by (LABEL) (IN) > 5))`, named: true},
 }
 
 // engineSeries is the answer of the reference engine for q over rows, the
