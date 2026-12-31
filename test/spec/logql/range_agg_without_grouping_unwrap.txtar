@@ -23,7 +23,7 @@ INSERT INTO otel_logs (Timestamp, Body, ResourceAttributes) VALUES
   ["", {"tier": "silver"}, "2026-01-01T00:00:01Z", 30.0]
 ]
 -- sql --
-SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, max(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, if(length(window_vals) > 0, arrayAvg(window_vals), nan) AS `Value` FROM (SELECT `ResourceAttributes`, arrayMap(p -> tupleElement(p, 2), window_pairs) AS `window_vals`, arraySum(arrayMap((p, c) -> if(c < p, c, c - p), arrayPopBack(arrayMap(x -> tupleElement(x, 2), window_pairs)), arrayPopFront(arrayMap(x -> tupleElement(x, 2), window_pairs)))) AS `counter_delta` FROM (SELECT `ResourceAttributes`, arrayFilter(p -> tupleElement(p, 1) > now64(9) - toIntervalNanosecond(300000000000) AND tupleElement(p, 1) <= now64(9), series_array) AS `window_pairs` FROM (SELECT `ResourceAttributes`, arraySort(groupArray((`Timestamp`, `Value`))) AS `series_array` FROM (SELECT mapSort(if(mapContains(`_logql_unwrap_labels`, ?), mapFilter((k, v) -> (v != ?), mapUpdate(`_logql_unwrap_labels`, map(?, `_logql_projected_level`))), mapFilter((k, v) -> NOT (k IN (?)), mapFilter((k, v) -> (v != ?), mapUpdate(mapUpdate(mapFilter((k, v) -> NOT (k IN (?)), `_logql_unwrap_labels`), map(?, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], `_logql_unwrap_labels`[?]))), map(?, `_logql_projected_level`)))))) AS `ResourceAttributes`, `Timestamp`, toFloat64OrZero(`_logql_unwrap_source`) AS `Value` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_unwrap_labels`, `_logql_unwrap_source`, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], `_logql_detected_level`) AS `_logql_projected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_detected_level`, `_logql_unwrap_source`, mapConcat(`_logql_labels_0`, if(if(not(mapContains(`_logql_labels_0`, ?)), not(match(`_logql_unwrap_source`, ?)), ?), map(?, ?, ?, concat(?, `_logql_unwrap_source`, ?)), map())) AS `_logql_unwrap_labels` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_labels_0`, `_logql_unwrap_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, mapConcat(`ResourceAttributes`, mapApply((k, v) -> tuple(if(mapContains(`ResourceAttributes`, k), concat(k, ?), k), v), CAST(arrayReverse(arrayFold((__json_seen, __json_entry) -> if(has(arrayMap(__json_seen_entry -> tupleElement(__json_seen_entry, ?), __json_seen), tupleElement(__json_entry, ?)), __json_seen, arrayPushBack(__json_seen, __json_entry)), arrayReverse(CAST(extractKeyValuePairs(`Body`, ?, ?, ?), ?)), CAST(array(), ?))), ?))) AS `_logql_labels_0`, if(mapContains(`_logql_labels_0`, ?), `_logql_labels_0`[?], `LogAttributes`[?]) AS `_logql_unwrap_source` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (`_logql_unwrap_source` != ?)))))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`))) WHERE length(`window_vals`) >= 1) GROUP BY `gkey_0`)
+SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, max(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, if(length(window_vals) > 0, arrayAvg(window_vals), nan) AS `Value` FROM (SELECT `ResourceAttributes`, arrayMap(p -> tupleElement(p, 2), window_pairs) AS `window_vals`, arraySum(arrayMap((p, c) -> if(c < p, c, c - p), arrayPopBack(arrayMap(x -> tupleElement(x, 2), window_pairs)), arrayPopFront(arrayMap(x -> tupleElement(x, 2), window_pairs)))) AS `counter_delta` FROM (SELECT `ResourceAttributes`, arrayFilter(p -> tupleElement(p, 1) > now64(9) - toIntervalNanosecond(300000000000) AND tupleElement(p, 1) <= now64(9), series_array) AS `window_pairs` FROM (SELECT `ResourceAttributes`, arraySort(groupArray((`Timestamp`, `Value`))) AS `series_array` FROM (SELECT mapSort(if(mapContains(`_logql_unwrap_labels`, ?), mapFilter((k, v) -> (v != ?), mapUpdate(`_logql_unwrap_labels`, map(?, `_logql_detected_level`))), mapFilter((k, v) -> NOT (k IN (?)), mapFilter((k, v) -> (v != ?), mapUpdate(mapFilter((k, v) -> NOT (k IN (?)), `_logql_unwrap_labels`), map(?, `_logql_detected_level`, ?, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], `_logql_unwrap_labels`[?]))))))) AS `ResourceAttributes`, `Timestamp`, toFloat64OrZero(`_logql_unwrap_source`) AS `Value` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_detected_level`, `_logql_unwrap_source`, mapConcat(`_logql_labels_0`, if(if(not(mapContains(`_logql_labels_0`, ?)), not(match(`_logql_unwrap_source`, ?)), ?), map(?, ?, ?, concat(?, `_logql_unwrap_source`, ?)), map())) AS `_logql_unwrap_labels` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_labels_0`, `_logql_unwrap_source`, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`)) AS `_logql_detected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, mapConcat(`ResourceAttributes`, mapApply((k, v) -> tuple(if(has(CAST(mapKeys(`ResourceAttributes`), ?), k), concat(k, ?), k), v), CAST(arrayReverse(arrayFold((__json_seen, __json_entry) -> if(has(arrayMap(__json_seen_entry -> tupleElement(__json_seen_entry, ?), __json_seen), tupleElement(__json_entry, ?)), __json_seen, arrayPushBack(__json_seen, __json_entry)), arrayReverse(CAST(extractKeyValuePairs(`Body`, ?, ?, ?), ?)), CAST(array(), ?))), ?))) AS `_logql_labels_0`, if(mapContains(`_logql_labels_0`, ?), `_logql_labels_0`[?], `LogAttributes`[?]) AS `_logql_unwrap_source` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND identity((`_logql_unwrap_source` != ?)))))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`))) WHERE length(`window_vals`) >= 1) GROUP BY `gkey_0`)
 -- args --
 [0] string = ""
 [1] string = ""
@@ -36,32 +36,32 @@ SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `At
 [8] string = "pod"
 [9] string = ""
 [10] string = "latency"
-[11] string = "tier"
+[11] string = "detected_level"
 [12] string = "tier"
-[13] string = ""
-[14] string = "tier"
+[13] string = "tier"
+[14] string = ""
 [15] string = "tier"
-[16] string = ""
-[17] string = "tier"
+[16] string = "tier"
+[17] string = ""
 [18] string = "tier"
-[19] string = "detected_level"
-[20] string = "detected_level"
-[21] string = ""
-[22] string = "detected_level"
-[23] string = "detected.level"
-[24] string = ""
-[25] string = "detected.level"
-[26] string = "detected/level"
-[27] string = ""
-[28] string = "detected/level"
-[29] string = "__error__"
-[30] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
-[31] bool = false
-[32] string = "__error__"
-[33] string = "SampleExtractionErr"
-[34] string = "__error_details__"
-[35] string = "strconv.ParseFloat: parsing \""
-[36] string = "\": invalid syntax"
+[19] string = "tier"
+[20] string = "__error__"
+[21] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[22] bool = false
+[23] string = "__error__"
+[24] string = "SampleExtractionErr"
+[25] string = "__error_details__"
+[26] string = "strconv.ParseFloat: parsing \""
+[27] string = "\": invalid syntax"
+[28] string = "detected_level"
+[29] string = ""
+[30] string = "detected_level"
+[31] string = "detected.level"
+[32] string = ""
+[33] string = "detected.level"
+[34] string = "detected/level"
+[35] string = ""
+[36] string = "detected/level"
 [37] string = ""
 [38] string = "unknown"
 [39] string = "trace"
@@ -116,35 +116,35 @@ SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `At
 [88] int64 = 24
 [89] string = "fatal"
 [90] string = ""
-[91] string = "_extracted"
-[92] int64 = 1
+[91] string = "Array(String)"
+[92] string = "_extracted"
 [93] int64 = 1
-[94] string = "="
-[95] string = " "
-[96] string = "\""
-[97] string = "Array(Tuple(String,String))"
+[94] int64 = 1
+[95] string = "="
+[96] string = " "
+[97] string = "\""
 [98] string = "Array(Tuple(String,String))"
-[99] string = "Map(String,String)"
-[100] string = "latency"
+[99] string = "Array(Tuple(String,String))"
+[100] string = "Map(String,String)"
 [101] string = "latency"
 [102] string = "latency"
-[103] string = "job"
-[104] string = "api"
-[105] string = ""
+[103] string = "latency"
+[104] string = "job"
+[105] string = "api"
+[106] string = ""
 -- chplan --
 Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("tier", gkey_0)) AS Attributes, FnNow64(9) AS TimeUnix, Value AS Value]
   Aggregate groupBy=[ResourceAttributes["tier"] AS gkey_0] funcs=[FnMax(Value) AS Value] dropEmptyOnNoGroup
     RangeWindow func=avg_over_time range=5m0s step=0s ts=Timestamp value=Value groupBy=[ResourceAttributes]
-      Project [FnMapSort(FnIf(FnMapContainsKey(_logql_unwrap_labels, "__error__"), FnMapFilter((k, v) -> (v != ""), FnMapUpdate(_logql_unwrap_labels, FnMap("detected_level", _logql_projected_level))), mapWithout(FnMapFilter((k, v) -> (v != ""), FnMapUpdate(FnMapUpdate(mapWithout(_logql_unwrap_labels, [latency]), FnMap("tier", FnMultiIf((ResourceAttributes["tier"] != ""), ResourceAttributes["tier"], (LogAttributes["tier"] != ""), LogAttributes["tier"], _logql_unwrap_labels["tier"]))), FnMap("detected_level", _logql_projected_level))), [pod]))) AS ResourceAttributes, Timestamp, FnToFloat64OrZero(_logql_unwrap_source) AS Value]
-        Project [LogAttributes, ResourceAttributes, Timestamp, _logql_unwrap_labels, _logql_unwrap_source, FnMultiIf((ResourceAttributes["detected_level"] != ""), ResourceAttributes["detected_level"], (ResourceAttributes["detected.level"] != ""), ResourceAttributes["detected.level"], (ResourceAttributes["detected/level"] != ""), ResourceAttributes["detected/level"], _logql_detected_level) AS _logql_projected_level]
-          Project [LogAttributes, ResourceAttributes, Timestamp, _logql_detected_level, _logql_unwrap_source, FnMapMerge(_logql_labels_0, FnIf(FnIf(FnNot(FnMapContainsKey(_logql_labels_0, "__error__")), FnNot(FnRegexMatch(_logql_unwrap_source, "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), false), FnMap("__error__", "SampleExtractionErr", "__error_details__", FnConcat("strconv.ParseFloat: parsing \"", _logql_unwrap_source, "\": invalid syntax")), FnMap())) AS _logql_unwrap_labels]
-            Project [LogAttributes, ResourceAttributes, Timestamp, _logql_labels_0, _logql_unwrap_source, FnMultiIf((FnLower(_logql_level_source) = ""), "unknown", ((FnLower(_logql_level_source) = "trace") OR (FnLower(_logql_level_source) = "trc")), "trace", ((FnLower(_logql_level_source) = "debug") OR (FnLower(_logql_level_source) = "dbg")), "debug", (((FnLower(_logql_level_source) = "info") OR (FnLower(_logql_level_source) = "inf")) OR (FnLower(_logql_level_source) = "information")), "info", (((FnLower(_logql_level_source) = "warn") OR (FnLower(_logql_level_source) = "wrn")) OR (FnLower(_logql_level_source) = "warning")), "warn", ((FnLower(_logql_level_source) = "error") OR (FnLower(_logql_level_source) = "err")), "error", (FnLower(_logql_level_source) = "critical"), "critical", (FnLower(_logql_level_source) = "fatal"), "fatal", _logql_level_source) AS _logql_detected_level] oneScopeRows
-              Filter predicate=(_logql_unwrap_source != "")
-                Project [LogAttributes, ResourceAttributes, Timestamp, _logql_labels_0, _logql_level_source, FnIf(FnMapContainsKey(_logql_labels_0, "latency"), _logql_labels_0["latency"], LogAttributes["latency"]) AS _logql_unwrap_source]
-                  Project [LogAttributes, ResourceAttributes, Timestamp, _logql_level_source, FnMapMerge(ResourceAttributes, FnMapApply((k, v) -> FnTuple(FnIf(FnMapContainsKey(ResourceAttributes, k), FnConcat(k, "_extracted"), k), v), FnCast(FnArrayReverse(FnArrayFold((__json_seen, __json_entry) -> FnIf(FnArrayHas(FnArrayMap(__json_seen_entry -> FnTupleElement(__json_seen_entry, 1), __json_seen), FnTupleElement(__json_entry, 1)), __json_seen, FnArrayPushBack(__json_seen, __json_entry)), FnArrayReverse(FnCast(FnExtractKeyValuePairs(Body, "=", " ", "\""), "Array(Tuple(String,String))")), FnCast(FnArray(), "Array(Tuple(String,String))"))), "Map(String,String)"))) AS _logql_labels_0]
-                    Project [Body, LogAttributes, ResourceAttributes, Timestamp, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
-                      Filter predicate=(ResourceAttributes["job"] = "api")
-                        Scan(otel_logs)
+      Project [FnMapSort(FnIf(FnMapContainsKey(_logql_unwrap_labels, "__error__"), FnMapFilter((k, v) -> (v != ""), FnMapUpdate(_logql_unwrap_labels, FnMap("detected_level", _logql_detected_level))), mapWithout(FnMapFilter((k, v) -> (v != ""), FnMapUpdate(mapWithout(_logql_unwrap_labels, [latency]), FnMap("detected_level", _logql_detected_level, "tier", FnMultiIf((ResourceAttributes["tier"] != ""), ResourceAttributes["tier"], (LogAttributes["tier"] != ""), LogAttributes["tier"], _logql_unwrap_labels["tier"])))), [pod]))) AS ResourceAttributes, Timestamp, FnToFloat64OrZero(_logql_unwrap_source) AS Value]
+        Project [LogAttributes, ResourceAttributes, Timestamp, _logql_detected_level, _logql_unwrap_source, FnMapMerge(_logql_labels_0, FnIf(FnIf(FnNot(FnMapContainsKey(_logql_labels_0, "__error__")), FnNot(FnRegexMatch(_logql_unwrap_source, "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), false), FnMap("__error__", "SampleExtractionErr", "__error_details__", FnConcat("strconv.ParseFloat: parsing \"", _logql_unwrap_source, "\": invalid syntax")), FnMap())) AS _logql_unwrap_labels]
+          Project [LogAttributes, ResourceAttributes, Timestamp, _logql_labels_0, _logql_unwrap_source, FnMultiIf((ResourceAttributes["detected_level"] != ""), ResourceAttributes["detected_level"], (ResourceAttributes["detected.level"] != ""), ResourceAttributes["detected.level"], (ResourceAttributes["detected/level"] != ""), ResourceAttributes["detected/level"], FnMultiIf((FnLower(_logql_level_source) = ""), "unknown", ((FnLower(_logql_level_source) = "trace") OR (FnLower(_logql_level_source) = "trc")), "trace", ((FnLower(_logql_level_source) = "debug") OR (FnLower(_logql_level_source) = "dbg")), "debug", (((FnLower(_logql_level_source) = "info") OR (FnLower(_logql_level_source) = "inf")) OR (FnLower(_logql_level_source) = "information")), "info", (((FnLower(_logql_level_source) = "warn") OR (FnLower(_logql_level_source) = "wrn")) OR (FnLower(_logql_level_source) = "warning")), "warn", ((FnLower(_logql_level_source) = "error") OR (FnLower(_logql_level_source) = "err")), "error", (FnLower(_logql_level_source) = "critical"), "critical", (FnLower(_logql_level_source) = "fatal"), "fatal", _logql_level_source)) AS _logql_detected_level] oneScopeRows
+            Filter predicate=FnIdentity((_logql_unwrap_source != ""))
+              Project [LogAttributes, ResourceAttributes, Timestamp, _logql_labels_0, _logql_level_source, FnIf(FnMapContainsKey(_logql_labels_0, "latency"), _logql_labels_0["latency"], LogAttributes["latency"]) AS _logql_unwrap_source]
+                Project [LogAttributes, ResourceAttributes, Timestamp, _logql_level_source, FnMapMerge(ResourceAttributes, FnMapApply((k, v) -> FnTuple(FnIf(FnArrayHas(FnCast(FnMapKeys(ResourceAttributes), "Array(String)"), k), FnConcat(k, "_extracted"), k), v), FnCast(FnArrayReverse(FnArrayFold((__json_seen, __json_entry) -> FnIf(FnArrayHas(FnArrayMap(__json_seen_entry -> FnTupleElement(__json_seen_entry, 1), __json_seen), FnTupleElement(__json_entry, 1)), __json_seen, FnArrayPushBack(__json_seen, __json_entry)), FnArrayReverse(FnCast(FnExtractKeyValuePairs(Body, "=", " ", "\""), "Array(Tuple(String,String))")), FnCast(FnArray(), "Array(Tuple(String,String))"))), "Map(String,String)"))) AS _logql_labels_0]
+                  Project [Body, LogAttributes, ResourceAttributes, Timestamp, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
+                    Filter predicate=(ResourceAttributes["job"] = "api")
+                      Scan(otel_logs)
 -- args_optimized --
 [0] string = ""
 [1] string = ""
@@ -157,32 +157,32 @@ Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("tier", gkey_0
 [8] string = "pod"
 [9] string = ""
 [10] string = "latency"
-[11] string = "tier"
+[11] string = "detected_level"
 [12] string = "tier"
-[13] string = ""
-[14] string = "tier"
+[13] string = "tier"
+[14] string = ""
 [15] string = "tier"
-[16] string = ""
-[17] string = "tier"
+[16] string = "tier"
+[17] string = ""
 [18] string = "tier"
-[19] string = "detected_level"
-[20] string = "detected_level"
-[21] string = ""
-[22] string = "detected_level"
-[23] string = "detected.level"
-[24] string = ""
-[25] string = "detected.level"
-[26] string = "detected/level"
-[27] string = ""
-[28] string = "detected/level"
-[29] string = "__error__"
-[30] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
-[31] bool = false
-[32] string = "__error__"
-[33] string = "SampleExtractionErr"
-[34] string = "__error_details__"
-[35] string = "strconv.ParseFloat: parsing \""
-[36] string = "\": invalid syntax"
+[19] string = "tier"
+[20] string = "__error__"
+[21] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[22] bool = false
+[23] string = "__error__"
+[24] string = "SampleExtractionErr"
+[25] string = "__error_details__"
+[26] string = "strconv.ParseFloat: parsing \""
+[27] string = "\": invalid syntax"
+[28] string = "detected_level"
+[29] string = ""
+[30] string = "detected_level"
+[31] string = "detected.level"
+[32] string = ""
+[33] string = "detected.level"
+[34] string = "detected/level"
+[35] string = ""
+[36] string = "detected/level"
 [37] string = ""
 [38] string = "unknown"
 [39] string = "trace"
@@ -237,21 +237,22 @@ Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("tier", gkey_0
 [88] int64 = 24
 [89] string = "fatal"
 [90] string = ""
-[91] string = "_extracted"
-[92] int64 = 1
+[91] string = "Array(String)"
+[92] string = "_extracted"
 [93] int64 = 1
-[94] string = "="
-[95] string = " "
-[96] string = "\""
-[97] string = "Array(Tuple(String,String))"
+[94] int64 = 1
+[95] string = "="
+[96] string = " "
+[97] string = "\""
 [98] string = "Array(Tuple(String,String))"
-[99] string = "Map(String,String)"
-[100] string = "latency"
+[99] string = "Array(Tuple(String,String))"
+[100] string = "Map(String,String)"
 [101] string = "latency"
 [102] string = "latency"
-[103] string = "job"
-[104] string = "api"
-[105] string = ""
+[103] string = "latency"
+[104] string = "job"
+[105] string = "api"
+[106] string = ""
 -- settings --
 enable_analyzer=1
 enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
@@ -260,4 +261,4 @@ max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 use_query_condition_cache=1
 -- sql_optimized --
-SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, max(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, if(length(window_vals) > 0, arrayAvg(window_vals), nan) AS `Value` FROM (SELECT `ResourceAttributes`, arrayMap(p -> tupleElement(p, 2), window_pairs) AS `window_vals`, arraySum(arrayMap((p, c) -> if(c < p, c, c - p), arrayPopBack(arrayMap(x -> tupleElement(x, 2), window_pairs)), arrayPopFront(arrayMap(x -> tupleElement(x, 2), window_pairs)))) AS `counter_delta` FROM (SELECT `ResourceAttributes`, arrayFilter(p -> tupleElement(p, 1) > now64(9) - toIntervalNanosecond(300000000000) AND tupleElement(p, 1) <= now64(9), series_array) AS `window_pairs` FROM (SELECT `ResourceAttributes`, arraySort(groupArray((`Timestamp`, `Value`))) AS `series_array` FROM (SELECT mapSort(if(mapContains(`_logql_unwrap_labels`, ?), mapFilter((k, v) -> (v != ?), mapUpdate(`_logql_unwrap_labels`, map(?, `_logql_projected_level`))), mapFilter((k, v) -> NOT (k IN (?)), mapFilter((k, v) -> (v != ?), mapUpdate(mapUpdate(mapFilter((k, v) -> NOT (k IN (?)), `_logql_unwrap_labels`), map(?, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], `_logql_unwrap_labels`[?]))), map(?, `_logql_projected_level`)))))) AS `ResourceAttributes`, `Timestamp`, toFloat64OrZero(`_logql_unwrap_source`) AS `Value` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_unwrap_labels`, `_logql_unwrap_source`, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], `_logql_detected_level`) AS `_logql_projected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_detected_level`, `_logql_unwrap_source`, mapConcat(`_logql_labels_0`, if(if(not(mapContains(`_logql_labels_0`, ?)), not(match(`_logql_unwrap_source`, ?)), ?), map(?, ?, ?, concat(?, `_logql_unwrap_source`, ?)), map())) AS `_logql_unwrap_labels` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_labels_0`, `_logql_unwrap_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, mapConcat(`ResourceAttributes`, mapApply((k, v) -> tuple(if(mapContains(`ResourceAttributes`, k), concat(k, ?), k), v), CAST(arrayReverse(arrayFold((__json_seen, __json_entry) -> if(has(arrayMap(__json_seen_entry -> tupleElement(__json_seen_entry, ?), __json_seen), tupleElement(__json_entry, ?)), __json_seen, arrayPushBack(__json_seen, __json_entry)), arrayReverse(CAST(extractKeyValuePairs(`Body`, ?, ?, ?), ?)), CAST(array(), ?))), ?))) AS `_logql_labels_0`, if(mapContains(`_logql_labels_0`, ?), `_logql_labels_0`[?], `LogAttributes`[?]) AS `_logql_unwrap_source` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND (`_logql_unwrap_source` != ?)))))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`))) WHERE length(`window_vals`) >= 1) GROUP BY `gkey_0`)
+SELECT ? AS `MetricName`, mapFilter((k, v) -> (v != ?), map(?, `gkey_0`)) AS `Attributes`, now64(?) AS `TimeUnix`, `Value` AS `Value` FROM (SELECT `ResourceAttributes`[?] AS `gkey_0`, max(`Value`) AS `Value` FROM (SELECT `ResourceAttributes`, if(length(window_vals) > 0, arrayAvg(window_vals), nan) AS `Value` FROM (SELECT `ResourceAttributes`, arrayMap(p -> tupleElement(p, 2), window_pairs) AS `window_vals`, arraySum(arrayMap((p, c) -> if(c < p, c, c - p), arrayPopBack(arrayMap(x -> tupleElement(x, 2), window_pairs)), arrayPopFront(arrayMap(x -> tupleElement(x, 2), window_pairs)))) AS `counter_delta` FROM (SELECT `ResourceAttributes`, arrayFilter(p -> tupleElement(p, 1) > now64(9) - toIntervalNanosecond(300000000000) AND tupleElement(p, 1) <= now64(9), series_array) AS `window_pairs` FROM (SELECT `ResourceAttributes`, arraySort(groupArray((`Timestamp`, `Value`))) AS `series_array` FROM (SELECT mapSort(if(mapContains(`_logql_unwrap_labels`, ?), mapFilter((k, v) -> (v != ?), mapUpdate(`_logql_unwrap_labels`, map(?, `_logql_detected_level`))), mapFilter((k, v) -> NOT (k IN (?)), mapFilter((k, v) -> (v != ?), mapUpdate(mapFilter((k, v) -> NOT (k IN (?)), `_logql_unwrap_labels`), map(?, `_logql_detected_level`, ?, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], `_logql_unwrap_labels`[?]))))))) AS `ResourceAttributes`, `Timestamp`, toFloat64OrZero(`_logql_unwrap_source`) AS `Value` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_detected_level`, `_logql_unwrap_source`, mapConcat(`_logql_labels_0`, if(if(not(mapContains(`_logql_labels_0`, ?)), not(match(`_logql_unwrap_source`, ?)), ?), map(?, ?, ?, concat(?, `_logql_unwrap_source`, ?)), map())) AS `_logql_unwrap_labels` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, `_logql_labels_0`, `_logql_unwrap_source`, multiIf((`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], (`ResourceAttributes`[?] != ?), `ResourceAttributes`[?], multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`)) AS `_logql_detected_level` FROM (SELECT `LogAttributes`, `ResourceAttributes`, `Timestamp`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, mapConcat(`ResourceAttributes`, mapApply((k, v) -> tuple(if(has(CAST(mapKeys(`ResourceAttributes`), ?), k), concat(k, ?), k), v), CAST(arrayReverse(arrayFold((__json_seen, __json_entry) -> if(has(arrayMap(__json_seen_entry -> tupleElement(__json_seen_entry, ?), __json_seen), tupleElement(__json_entry, ?)), __json_seen, arrayPushBack(__json_seen, __json_entry)), arrayReverse(CAST(extractKeyValuePairs(`Body`, ?, ?, ?), ?)), CAST(array(), ?))), ?))) AS `_logql_labels_0`, if(mapContains(`_logql_labels_0`, ?), `_logql_labels_0`[?], `LogAttributes`[?]) AS `_logql_unwrap_source` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND identity((`_logql_unwrap_source` != ?)))))) WHERE `Timestamp` > now64(9) - toIntervalNanosecond(300000000000) AND `Timestamp` <= now64(9) GROUP BY `ResourceAttributes`))) WHERE length(`window_vals`) >= 1) GROUP BY `gkey_0`)
