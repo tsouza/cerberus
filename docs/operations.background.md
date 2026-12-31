@@ -1615,12 +1615,9 @@ judgement call: the oldest LTS line upstream still supports is the oldest line
 whose defects can still be fixed, and it moves on upstream's schedule instead
 of when someone remembers to move it.
 
-cerberus warns rather than refuses so an operator still on an older server gets
-notice — a WARN, a gauge to alert on, and an `/info` field — before a later
-release refuses to start (#4451). Behaviour below the minimum is otherwise
-unchanged: the boot check still accepts down to 24.8 and the SQL
-still resolves against the server's own version, so the upgrade notice is the
-only thing an operator on an older server sees change.
+cerberus refuses to start below the minimum (#4451). v1.25.0 only warned, with a
+WARN, a gauge to alert on, and an `/info` field, so that an operator on an older
+server had notice one release before the refusal.
 
 ## Why the `MetricName` check retypes so little
 

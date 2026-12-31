@@ -390,9 +390,10 @@ like `auto`.
 
 ## Why a gate's setting is stamped on a mixed fleet
 
-cerberus starts against servers down to 24.8, so a fleet can mix a node too old to know a gate's
-setting with a node inside a defect's range — a rolling upgrade from 24.8
-straight onto a 26.x LTS line is the common case. Cerberus sends every
+cerberus refuses at startup a server older than 26.3, but a fleet can still mix
+a node too old to know a gate's setting with a node inside a defect's range: an
+older address can appear after startup, and `CERBERUS_REQUIREMENTS_CHECK=false`
+turns the refusal into a warning. Cerberus sends every
 per-query setting through clickhouse-go's settings path over the native
 protocol, and clickhouse-go v2 marks each such setting important; a server
 that does not know an important setting rejects the whole query. Sent that way
