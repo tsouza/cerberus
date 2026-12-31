@@ -1589,7 +1589,7 @@ func (b *Builder) exprMapWithoutKeys(m *chplan.MapWithoutKeys) error {
 		b.Arg(k)
 	}
 	b.sb.WriteString(")), ")
-	if err := b.Expr(m.Map); err != nil {
+	if err := b.Expr(wholeMapOperand(b, m.Map)); err != nil {
 		return err
 	}
 	b.sb.WriteByte(')')

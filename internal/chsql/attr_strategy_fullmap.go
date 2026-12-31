@@ -2,6 +2,7 @@ package chsql
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -118,6 +119,19 @@ const jsonObjectPrefix = "{"
 // chplan.ProjectionOutputName's equivalence of {X, ""} and {X, "X"} holds
 // for the output name only, not for a JSON-strategy column's type.
 func projectedExpr(b *Builder, expr chplan.Expr) chplan.Expr {
+	return wholeMapOperand(b, expr)
+}
+
+// wholeMapOperand returns the expression to render where a ClickHouse
+// function reads expr as a whole Map: jsonFullMapReconstruction(col) for a
+// bare JSON-strategy ColumnRef, and expr unchanged otherwise. It serves the
+// renderings a logs or traces attribute column reaches bare: the Map functions
+// (substituteJSONFullMapArgs), an aliased projection (projectedExpr) and
+// [chplan.MapWithoutKeys] (exprMapWithoutKeys). [chplan.MapWithoutEmptyValues],
+// [chplan.LabelReplace], [chplan.LabelJoin] and the vector-join match keys
+// render their operand as it is: they read a metrics attribute column, which
+// is never JSON, or a map an inner query already built.
+func wholeMapOperand(b *Builder, expr chplan.Expr) chplan.Expr {
 	if col, ok := jsonAttrColumn(b, expr); ok {
 		return jsonFullMapReconstruction(col)
 	}
@@ -160,10 +174,8 @@ func renamedJSONAttrMap(b *Builder, af chplan.AggFunc) (chplan.Expr, bool) {
 // exprFunc substitutes any bare JSON-strategy ColumnRef argument to one of
 // these with jsonFullMapReconstruction(col) before the normal name
 // resolution / argument rendering runs — see substituteJSONFullMapArgs.
-// FnMapSort is deliberately excluded: cerberus issue #2777's own doc notes
-// metrics attribute maps never carry AttrStrategyJSON (preflight FATALs on
-// anything but Map there), and FnMapSort (CanonicalMapFunc) is a
-// metrics-only series-identity concern.
+// FnMapSort is not among them: it sorts a metrics attribute column, which is
+// never JSON (preflight refuses one), or the result of another Map function.
 var jsonFullMapFns = map[chplan.Fn]bool{
 	chplan.FnMapKeys:   true,
 	chplan.FnMapValues: true,
@@ -184,12 +196,11 @@ var jsonFullMapFns = map[chplan.Fn]bool{
 func (b *Builder) substituteJSONFullMapArgs(f *chplan.FuncCall) *chplan.FuncCall {
 	var out []chplan.Expr
 	for i, arg := range f.Args {
-		if col, ok := jsonAttrColumn(b, arg); ok {
+		if whole := wholeMapOperand(b, arg); whole != arg {
 			if out == nil {
-				out = make([]chplan.Expr, len(f.Args))
-				copy(out, f.Args)
+				out = slices.Clone(f.Args)
 			}
-			out[i] = jsonFullMapReconstruction(col)
+			out[i] = whole
 		}
 	}
 	if out == nil {

@@ -265,12 +265,9 @@ func logsTable(t *testing.T, rows []string) *sql.DB {
 	return db
 }
 
-// TestAggregationOverMatchedColumnMatchesReference requires the reference
-// engine's own answer of every aggregation over the series of a selector that
-// matched a top-level column. What the aggregation reads of the series decides
-// their key: series merge under a `sum` alone, and each aggregation that would
-// answer otherwise for merged series is among the queries.
-func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
+// seriesKeyTable is a [logsTable] of seriesKeyStreams.
+func seriesKeyTable(t *testing.T) *sql.DB {
+	t.Helper()
 	var rows []string
 	for _, s := range seriesKeyStreams {
 		for i := range s.lines {
@@ -278,7 +275,16 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 			rows = append(rows, logRow(at, s.columns, s.level, line, s.stored, map[string]string{"tenant": s.tenant}))
 		}
 	}
-	db := logsTable(t, rows)
+	return logsTable(t, rows)
+}
+
+// TestAggregationOverMatchedColumnMatchesReference requires the reference
+// engine's own answer of every aggregation over the series of a selector that
+// matched a top-level column. What the aggregation reads of the series decides
+// their key: series merge under a `sum` alone, and each aggregation that would
+// answer otherwise for merged series is among the queries.
+func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
+	db := seriesKeyTable(t)
 
 	ask := func(label, selector, template string, metadata bool, q oracle.Query) {
 		q.Expr = strings.NewReplacer("SEL", selector, "LABEL", label).Replace(template)
@@ -305,6 +311,13 @@ func TestAggregationOverMatchedColumnMatchesReference(t *testing.T) {
 // engine answers q with over streams.
 func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q oracle.Query) {
 	t.Helper()
+	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), referenceAnswer(t, streams, q))
+}
+
+// referenceAnswer is what the reference's engine answers q with over streams,
+// less the empty labels.
+func referenceAnswer(t *testing.T, streams []oracle.Stream, q oracle.Query) []oracle.Result {
+	t.Helper()
 	want, err := oracle.Evaluate(t, streams, q)
 	if err != nil {
 		t.Fatalf("reference engine: %v", err)
@@ -313,7 +326,7 @@ func requireReferenceAnswer(t *testing.T, db *sql.DB, streams []oracle.Stream, q
 		// The HTTP response names no empty label (#5023).
 		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
 	}
-	requireSameSamples(t, q.Expr, q, seriesKeyAnswer(t, db, q), want)
+	return want
 }
 
 // TestSeriesHoldMatchedColumnOnce: the label a selector matched in the ServiceName
@@ -533,15 +546,22 @@ func seriesKeyAnswer(t *testing.T, db *sql.DB, q oracle.Query) []oracle.Result {
 // lowering refuses it with.
 func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result, error) {
 	t.Helper()
-	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: q.Start, End: q.End, Step: q.Step}
-	plan, meta, err := l.Parse(context.Background(), q.Expr)
+	return clickHouseAnswerOver(context.Background(), t, db, schema.DefaultOTelLogs(), q)
+}
+
+// clickHouseAnswerOver is [clickHouseAnswer] over the logs table of s, whose
+// columns are stored as the strategies on ctx say.
+func clickHouseAnswerOver(ctx context.Context, t *testing.T, db *sql.DB, s schema.Logs, q oracle.Query) ([]oracle.Result, error) {
+	t.Helper()
+	l := &Lang{Schema: s, Start: q.Start, End: q.End, Step: q.Step}
+	plan, meta, err := l.Parse(ctx, q.Expr)
 	if err != nil {
 		return nil, fmt.Errorf("lower: %w", err)
 	}
 	if plan, err = l.ProjectSamples(plan, meta); err != nil {
 		return nil, fmt.Errorf("project: %w", err)
 	}
-	stmt, args, err := chsql.Emit(context.Background(), plan)
+	stmt, args, err := chsql.Emit(ctx, plan)
 	if err != nil {
 		return nil, fmt.Errorf("emit: %w", err)
 	}
