@@ -547,7 +547,6 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		return nil, fmt.Errorf("query: %w\nsql: %s", err, stmt)
 	}
 	defer func() { _ = rows.Close() }()
-	named := answersEmptyLabelsOf(t, q.Expr)
 	var out []oracle.Result
 	for rows.Next() {
 		var attrs string
@@ -558,9 +557,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 		if err := json.Unmarshal([]byte(attrs), &r.Labels); err != nil {
 			return nil, fmt.Errorf("labels %q: %w", attrs, err)
 		}
-		if !named {
-			withoutEmpty(r.Labels)
-		}
+		maps.DeleteFunc(r.Labels, func(_, v string) bool { return v == "" })
 		r.Labels = format.NormalizeLabelMap(r.Labels)
 		out = append(out, r)
 	}
@@ -570,7 +567,7 @@ func clickHouseAnswer(t *testing.T, db *sql.DB, q oracle.Query) ([]oracle.Result
 // compareSamples orders samples by their labels, which fmt prints in key order,
 // and time.
 func compareSamples(a, b oracle.Result) int {
-	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis), cmp.Compare(a.Value, b.Value))
+	return cmp.Or(strings.Compare(fmt.Sprint(a.Labels), fmt.Sprint(b.Labels)), cmp.Compare(a.TMillis, b.TMillis))
 }
 
 // sampleTolerance is the relative difference that adding the same floats in

@@ -90,78 +90,6 @@ func keepsSeries(op string) bool {
 
 func excludesLabels(g *syntax.Grouping) bool { return g != nil && g.Without }
 
-// keepsEmptyLabels reports whether a series of e, a range aggregation in lc, can
-// have a label with an empty value, which tells it from the series without that
-// label. The identity of series that are merged or grouped has no such label.
-func keepsEmptyLabels(e *syntax.RangeAggregationExpr, lc lowerCtx) bool {
-	return !lc.mergesSeries() && (e.Grouping == nil || e.Grouping.Without) && writesEmptyLabels(e.Left.Left)
-}
-
-// writesEmptyLabels reports whether a stage of sel can write a label with an empty
-// value.
-func writesEmptyLabels(sel syntax.LogSelectorExpr) bool {
-	pipe, ok := sel.(*syntax.PipelineExpr)
-	return ok && slices.ContainsFunc(pipe.MultiStages, writesEmptyLabel)
-}
-
-// writesEmptyLabel reports whether stage can write a label with an empty value.
-// The reference keeps such a label (pkg/logql/log/labels.go::LabelsBuilder.Set): of
-// its stages that write labels, only a `| logfmt` without `--keep-empty` skips an
-// empty value.
-func writesEmptyLabel(stage syntax.StageExpr) bool {
-	switch st := stage.(type) {
-	case *syntax.LogfmtParserExpr:
-		return st.KeepEmpty
-	case *syntax.LineParserExpr, *syntax.JSONExpressionParserExpr, *syntax.LogfmtExpressionParserExpr, *syntax.LabelFmtExpr:
-		return true
-	}
-	return false
-}
-
-// answersEmptyLabels reports whether two series that e answers can differ in a
-// label with an empty value alone. It is so of the groups of a `without (...)`,
-// too, whose labels do not name the label ([AnswersEmptyLabels]).
-func answersEmptyLabels(e syntax.SampleExpr) bool {
-	switch e := e.(type) {
-	case *syntax.RangeAggregationExpr:
-		return e.Operation != syntax.OpRangeTypeAbsent && (e.Grouping == nil || e.Grouping.Without) && writesEmptyLabels(e.Left.Left)
-	case *syntax.VectorAggregationExpr:
-		return (keepsSeries(e.Operation) || excludesLabels(e.Grouping)) && answersEmptyLabels(e.Left)
-	case *syntax.LabelReplaceExpr:
-		return answersEmptyLabels(e.Left)
-	case *syntax.BinOpExpr:
-		return answersEmptyLabels(e.SampleExpr) || answersEmptyLabels(e.RHS)
-	}
-	return false
-}
-
-// AnswersEmptyLabels reports whether the answer to e names a label with an empty
-// value that a stage wrote. The reference builds the labels of a `without (...)`
-// and of a pair of matched series without such a label. In an answer that names
-// none, an empty value stands for no label.
-func AnswersEmptyLabels(e syntax.Expr) bool {
-	switch e := e.(type) {
-	case *syntax.RangeAggregationExpr:
-		return answersEmptyLabels(e)
-	case *syntax.VectorAggregationExpr:
-		return keepsSeries(e.Operation) && AnswersEmptyLabels(e.Left)
-	case *syntax.LabelReplaceExpr:
-		return AnswersEmptyLabels(e.Left)
-	case *syntax.BinOpExpr:
-		left, right := AnswersEmptyLabels(e.SampleExpr), AnswersEmptyLabels(e.RHS)
-		if e.Op == syntax.OpTypeOr || isLiteral(e.SampleExpr) || isLiteral(e.RHS) {
-			return left || right
-		}
-		return left && (e.Op == syntax.OpTypeAnd || e.Op == syntax.OpTypeUnless)
-	}
-	return false
-}
-
-func isLiteral(e syntax.SampleExpr) bool {
-	_, ok := e.(*syntax.LiteralExpr)
-	return ok
-}
-
 // seriesHashKey is the entry of a [hashedIdentity] that holds the hash. No
 // label has an empty name.
 const seriesHashKey = ""
@@ -657,19 +585,19 @@ func (r *rangeSeries) ungroupedIdentity(outerBy []string, added []chplan.Expr, l
 		if newLevel != nil && slices.Contains(r.lc.OuterByLabels, DetectedLevelLabel) {
 			grouped = append(slices.Clip(grouped), &chplan.LitString{V: DetectedLevelLabel}, newLevel)
 		}
-		return hashedIdentity(r.row.labelSetOf(r.base, newLevel, added), grouped)
+		return hashedIdentity(labelSetOf(r.base, newLevel, added), grouped)
 	case r.streamLevel:
 		under := fnCall(chplan.FnMap, levelAndColumns(newLevel, r.beside)...)
 		if len(r.beside) > 0 {
 			under = withoutEmptyLabels(under)
 		}
-		return fnCall(chplan.FnMapUpdate, under, r.row.heldLabels(r.base))
-	case r.raw && r.merged && newLevel != nil && r.noneEmpty(outerBy):
+		return fnCall(chplan.FnMapUpdate, under, withoutEmptyLabels(r.base))
+	case r.raw && newLevel != nil && r.noneEmpty(outerBy):
 		return fnCall(chplan.FnMapUpdate, r.base, fnCall(chplan.FnMap, levelAndColumns(newLevel, added)...))
-	case r.raw && r.merged:
+	case r.raw:
 		return withDetectedLevelAndColumns(r.base, newLevel, added)
 	}
-	return r.row.labelSetOf(r.base, newLevel, added)
+	return labelSetOf(r.base, newLevel, added)
 }
 
 // inStreamMap reports whether every record the selector selects has a value for

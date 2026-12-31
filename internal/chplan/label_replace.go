@@ -76,10 +76,6 @@ type LabelReplace struct {
 	// Segments, when non-empty, replaces Replacement as the description
 	// of the substituted value. See LabelReplaceSegment.
 	Segments []LabelReplaceSegment
-	// KeepsUnmatched is set where Map can hold a label with an empty value and
-	// a map that the regex does not match keeps it, as reference Loki's does.
-	// Unset, no result holds such a label.
-	KeepsUnmatched bool
 }
 
 // NoCaptureGroup marks a [LabelReplaceSegment] that carries literal text
@@ -191,6 +187,5 @@ func (l *LabelReplace) Equal(other Expr) bool {
 		l.Regex == o.Regex &&
 		l.ProbedRegex == o.ProbedRegex &&
 		l.EmptyReplacement == o.EmptyReplacement &&
-		l.KeepsUnmatched == o.KeepsUnmatched &&
 		l.Map.Equal(o.Map)
 }
