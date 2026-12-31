@@ -126,6 +126,9 @@ All notable changes to cerberus will be documented in this file. The format roug
   - `rate` of a delta histogram adds its samples in time order, so the last digit of its sum no longer varies (#5088, #5096).
   - Wrong arguments answer 422 with Prometheus's text (#4799): `label_replace(x, "d", "$1", "s", "(")` answered 502, and an empty or invalid label name in `label_replace`, `label_join` and `count_values` was accepted.
   - Parse errors read `invalid parameter "query": …`, as in Prometheus (#4835).
+  - A PromQL `unless` no longer makes later queries lose series on ClickHouse 26.5 to 26.11 (#5198). After `node_load1 unless on(instance) up{job="node"}`, a plain `up` could answer nothing in v1.25.0, for every user of that server. After upgrading, run `SYSTEM DROP QUERY CONDITION CACHE` once on each of those servers.
+  - `histogram_count`, `histogram_sum`, `histogram_avg`, `histogram_stddev`, `histogram_stdvar` and `histogram_fraction` inside a subquery are evaluated at the subquery's own steps (#5222). `sum_over_time(histogram_count(x_exp_hist * 2)[1m:20s])` answered nothing or a wrong sum in v1.25.0. A classic and a native histogram with the same labels are refused there with 422, as in Prometheus.
+  - `limit` on an instant query keeps the same series on every run, the first ones in Prometheus's order for a selector, a function over one, a sort and an ungrouped `topk` or `bottomk` (#5197). v1.25.0 ignored `limit`.
 - **TraceQL queries answer what Tempo answers.**
   - Search over a time window finds a trace whose matching spans, or whose parents of them, lie outside the window, as long as the trace overlaps it (#4310, #4685, #4728). v1.25.0 left out such traces.
   - The root name, root service and duration of a search result are those of the whole trace (#4315, #4632).
@@ -142,6 +145,7 @@ All notable changes to cerberus will be documented in this file. The format roug
   - 500: a division by zero in a filter (`division by zero`), a structural operator over a `by()` (`spanset operators are not supported for multiple spansets per trace. consider using coalesce()`), and `by(!span.flag)` where the attribute is missing or not a boolean.
   - 400: `compare()` with a top of 0 or an end before its start.
   - The text, line and column of other parse errors are Tempo's.
+- **An ungrouped TraceQL metrics query over a past window answers (#5187).** `{ } | rate()` over a window that ended more than about five minutes ago answered 502 in v1.25.0.
 
 ### Known issues
 
@@ -162,6 +166,13 @@ These answers differ from Loki's, Prometheus's or Tempo's. "Changed" marks those
 
 ### Known costs
 
+- **Recursive TraceQL searches and metrics (`>>`, `<<`) cost more CPU than in v1.25.0 on some shapes (#5190).** They answer with whole traces and with the spans outside the window, as Tempo does. Over 2M spans and a 15-minute window, on 26.8:
+  - A search that finds fewer traces than its limit: `{ name = "op7" } >> { name = "op0" }` 3.4 → 10.3 s, a chain of three 10.8 → 17.7 s, a chain of four 13.1 → 31.9 s, and one that matches nothing 0.4 → 3.0 s. The peak is at most about 300 MB. A search that fills its limit costs what it did.
+  - Metrics over a recursive relation: 1.9–2.4 times the CPU over 15 minutes and 1.0–1.4 times over 60 minutes, at about the same memory.
+- **PromQL vector matches take 9–25% more CPU than in v1.25.0 (#5194, #5195).** They check every match group for duplicates, as Prometheus does. Peak memory is level.
+- **A repeated PromQL `unless` no longer profits from ClickHouse's query condition cache on 26.5 to 26.11 (#5198).** The cache answered wrongly there. An `unless` takes 5–12% more CPU when repeated over data it matches, and one whose selectors match nothing 0.08 → 2.45 s over 5.6M rows.
+- **`histogram_fraction` over a native histogram takes more CPU at an instant and in a subquery.** At an instant 2.0–2.5 times over 50 series (146 → 362 ms on 26.3) and 1.15–1.21 times over 3,000. In a subquery about twice: 1.5 → 3.0 s over 300 series. A range query takes 0.6–0.7 times the CPU.
+- **A LogQL regular expression over a JSON-typed attribute column takes 11–30% more CPU on 26.8 (#5221).** `{zone=~"z1|z2"}` reads 2.5 MB more over 400,000 rows, because it now matches numbers and booleans too. This does not concern the default `Map` columns.
 - **`| drop detected_level="info"` in a range aggregation takes more CPU than in v1.25.0 over a small table (#5153).** `count_over_time({job="api"} | drop detected_level="info" [5m])`: 17.6 → 24.0 ms on 26.3, 12.9 → 16.4 ms on 26.8, and 1.4 → 1.75 MB of peak memory. It reads the same rows.
 - **A histogram function over values that are not histograms evaluates its `scalar()` argument (#5138, #5178).** `histogram_fraction(0, scalar(…), up * 2)` over 8 series on 26.8 takes 39 → 133 ms at an instant and 46 → 172 ms over a range, and 0.7 → 2.1 and 2.7 MiB of peak memory.
 - **Native-histogram range queries of a few series, and `histogram_fraction` with computed bounds over many, cost more than in v1.25.0 on some shapes (#5098).** CPU is ClickHouse's, memory is counted exactly:
