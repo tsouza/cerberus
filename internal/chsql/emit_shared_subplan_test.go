@@ -143,3 +143,65 @@ func TestMayRunUnderLegacyAnalyzer(t *testing.T) {
 		t.Error("a plan with no hazard node may run under the legacy analyzer")
 	}
 }
+
+// TestEmit_KeepsAFailingScalarRead pins the condition that reads a scalar
+// argument the plan's own rows may never carry: the outermost statement
+// evaluates each one that can fail once, where the plan may run under the
+// legacy analyzer, and carries no condition anywhere else.
+func TestEmit_KeepsAFailingScalarRead(t *testing.T) {
+	t.Parallel()
+
+	gauge := &chplan.Scan{Table: "otel_metrics_gauge"}
+	throwingOver := func(input chplan.Node, message string) chplan.Expr {
+		return &chplan.ScalarSubquery{Input: &chplan.Project{Input: input, Projections: []chplan.Projection{{
+			Expr:  &chplan.FuncCall{Fn: chplan.FnThrowIf, Args: []chplan.Expr{&chplan.LitBool{V: true}, &chplan.LitString{V: message}}},
+			Alias: "v",
+		}}}}
+	}
+	throwing := func(message string) chplan.Expr { return throwingOver(gauge, message) }
+	steady := &chplan.ScalarSubquery{Input: gauge}
+	project := func(input chplan.Node, exprs ...chplan.Expr) chplan.Node {
+		projections := make([]chplan.Projection, len(exprs))
+		for i, e := range exprs {
+			projections[i] = chplan.Projection{Expr: e, Alias: "s" + strconv.Itoa(i)}
+		}
+		return &chplan.Project{Input: input, Projections: projections}
+	}
+	native := histogramProjectionPlan(nil, nil)
+	repeated, _ := sharedSubplanScan(t, minSharedSubplanHoistBytes)
+	for _, tc := range []struct {
+		name       string
+		plan       chplan.Node
+		strategies SchemaStrategies
+		reads      int
+	}{
+		{name: "one that can fail", plan: project(native, throwing("a")), reads: 1},
+		{name: "two that can fail, and one read twice", plan: project(native, throwing("a"), throwing("b"), throwing("a")), reads: 2},
+		{name: "one that cannot fail beside one that can", plan: project(native, steady, throwing("a")), reads: 1},
+		{name: "none that can fail", plan: project(native, steady)},
+		{name: "a plan the legacy analyzer never runs", plan: project(gauge, throwing("a"))},
+		{name: "a server with the current analyzer only", plan: project(native, throwing("a")), strategies: SchemaStrategies{CurrentAnalyzerOnly: true}},
+		{name: "a statement that declares a shared subplan", reads: 1, plan: project(native, throwingOver(&chplan.SetOperation{
+			Left: repeated, Right: repeated, Op: chplan.SetUnion, TraceIDColumn: "TraceId", SpanIDColumn: "SpanId",
+		}, "a"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sql, args, err := Emit(WithSchemaStrategies(context.Background(), tc.strategies), tc.plan)
+			if err != nil {
+				t.Fatalf("Emit: %v", err)
+			}
+			if got := strings.Count(sql, "?"); got != len(args) {
+				t.Errorf("%d placeholders and %d arguments in\n%s", got, len(args), sql)
+			}
+			const condition = ") WHERE NOT ignore("
+			plan, read, found := strings.Cut(sql, condition)
+			if found != (tc.reads > 0) || strings.Count(read, "throwIf(") != tc.reads {
+				t.Errorf("the outermost condition reads %d scalars that can fail; want %d in\n%s", strings.Count(read, "throwIf("), tc.reads, sql)
+			}
+			if found && (!strings.Contains(plan, "throwIf(") || !strings.HasSuffix(read, "))")) {
+				t.Errorf("the condition is not the outermost statement's in\n%s", sql)
+			}
+		})
+	}
+}

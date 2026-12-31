@@ -762,7 +762,9 @@ func (b *Builder) exprScalarSubquery(s *chplan.ScalarSubquery) error {
 	if err := e.emitNode(s.Input); err != nil {
 		return err
 	}
-	b.scalar(PreRenderedSQL{SQL: e.b.String(), Args: e.args, PhysicalScans: e.physicalScans})
+	r := PreRenderedSQL{SQL: e.b.String(), Args: e.args, PhysicalScans: e.physicalScans}
+	e.shared.keepRaisingScalar(r)
+	b.scalar(r)
 	return nil
 }
 

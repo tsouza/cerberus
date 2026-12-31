@@ -109,6 +109,10 @@ type SchemaStrategiesCell struct {
 	// searchDrainTraceBounds is stamped on every signal's strategies at Load
 	// (SetSearchDrainTraceBounds), the same way prewhereByServer is.
 	searchDrainTraceBounds atomic.Bool
+
+	// currentAnalyzerOnly is stamped on every signal's strategies at Load
+	// (SetCurrentAnalyzerOnly), the same way prewhereByServer is.
+	currentAnalyzerOnly atomic.Bool
 }
 
 // NewSchemaStrategiesCell returns a cell holding r.
@@ -120,7 +124,7 @@ func NewSchemaStrategiesCell(r ResolvedSchemaStrategies) *SchemaStrategiesCell {
 
 // Load returns the strategies the cell holds, each signal's carrying the
 // cell's PrewhereByServer, CanonicalMapTypeCast, PrewhereInWhereOrder,
-// SearchDrainScalarTraces and SearchDrainTraceBounds.
+// SearchDrainScalarTraces, SearchDrainTraceBounds and CurrentAnalyzerOnly.
 func (c *SchemaStrategiesCell) Load() ResolvedSchemaStrategies {
 	if c == nil {
 		return ResolvedSchemaStrategies{}
@@ -149,6 +153,10 @@ func (c *SchemaStrategiesCell) Load() ResolvedSchemaStrategies {
 	r.Metrics.SearchDrainTraceBounds = traceBounds
 	r.Logs.SearchDrainTraceBounds = traceBounds
 	r.Traces.SearchDrainTraceBounds = traceBounds
+	currentOnly := c.currentAnalyzerOnly.Load()
+	r.Metrics.CurrentAnalyzerOnly = currentOnly
+	r.Logs.CurrentAnalyzerOnly = currentOnly
+	r.Traces.CurrentAnalyzerOnly = currentOnly
 	return r
 }
 
@@ -190,6 +198,15 @@ func (c *SchemaStrategiesCell) SetSearchDrainScalarTraces(scalarTraces bool) {
 // (chopt.FeatureSearchDrainTraceBounds) before the heads serve.
 func (c *SchemaStrategiesCell) SetSearchDrainTraceBounds(traceBounds bool) {
 	c.searchDrainTraceBounds.Store(traceBounds)
+}
+
+// SetCurrentAnalyzerOnly sets the CurrentAnalyzerOnly every signal's
+// strategies load with, whatever strategies the cell holds now or is stored
+// later. cmd/cerberus sets it from the resolved optimizations
+// (chopt.EnabledSet.AnalyzerMandatory and NativeHistogramAnalyzerFaster)
+// before the heads serve.
+func (c *SchemaStrategiesCell) SetCurrentAnalyzerOnly(currentOnly bool) {
+	c.currentAnalyzerOnly.Store(currentOnly)
 }
 
 // Store replaces the strategies the cell holds. r's AttrStrategies maps are

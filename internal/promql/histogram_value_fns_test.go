@@ -236,8 +236,9 @@ func TestLower_HistogramFractionRange_ComputedPerSampleOnShortSteps(t *testing.T
 
 // TestLower_HistogramFractionRange_ComputedBoundWrittenOnce checks that a range
 // histogram_fraction writes each bound a step computes into the statement once,
-// however many times the fraction reads it: ClickHouse analyses an expression
-// at every place it is written.
+// however many times the fraction reads it, and once more in the condition that
+// keeps it read under the legacy analyzer: ClickHouse analyses an expression at
+// every place it is written.
 func TestLower_HistogramFractionRange_ComputedBoundWrittenOnce(t *testing.T) {
 	const lowerMetric, upperMetric = "lower_bound", "upper_bound"
 	query := fmt.Sprintf(`histogram_fraction(scalar(%s), scalar(%s), request_size_exp_hist)`, lowerMetric, upperMetric)
@@ -245,9 +246,10 @@ func TestLower_HistogramFractionRange_ComputedBoundWrittenOnce(t *testing.T) {
 	for _, metric := range []string{lowerMetric, upperMetric} {
 		// One read of a bound names its metric as often as the same scalar()
 		// does on its own.
-		got, want := metricArgsOf(t, query, metric, end), metricArgsOf(t, fmt.Sprintf(`scalar(%s)`, metric), metric, end)
-		if got != want {
-			t.Errorf("the statement names %s %d times; one read of the bound names it %d times", metric, got, want)
+		const reads = 2
+		got, read := metricArgsOf(t, query, metric, end), metricArgsOf(t, fmt.Sprintf(`scalar(%s)`, metric), metric, end)
+		if got != reads*read {
+			t.Errorf("the statement names %s %d times; %d reads of the bound name it %d times", metric, got, reads, reads*read)
 		}
 	}
 }
@@ -345,6 +347,35 @@ func TestLower_NativeHistogramValue_ComputedOnlyWhereRead(t *testing.T) {
 		if sql := statement(query, end.Add(-time.Hour), time.Minute); strings.Contains(sql, walk) != walks {
 			t.Errorf("%s: the statement walks the buckets: %v, want %v", query, !walks, walks)
 		}
+	}
+}
+
+// TestLower_HistogramKernelOverFloats_EvaluatesItsScalars checks that a
+// quantile or fraction of an operand that holds no histogram, which answers no
+// series, still reads a level or bound the query computes, on which it can
+// fail, and reads nothing for a literal one.
+func TestLower_HistogramKernelOverFloats_EvaluatesItsScalars(t *testing.T) {
+	const failing = "many-to-many matching not allowed"
+	end := time.Unix(1_700_000_000, 0).UTC()
+	for _, call := range []string{
+		`histogram_quantile(%s, up * 2)`,
+		`histogram_fraction(%s, 2, up * 2)`,
+		`histogram_fraction(0, %s, vector(1))`,
+		`histogram_fraction(0, %s, rate(req_bucket[1ms/2]))`,
+		`histogram_quantile(%s, rate(req_exp_hist[1ms/2]))`,
+		// max_over_time() has no answer over native histograms.
+		`histogram_quantile(%s, max_over_time(req_exp_hist[5m]))`,
+		`histogram_fraction(0, %s, max_over_time(req_exp_hist[5m]))`,
+	} {
+		t.Run(call, func(t *testing.T) {
+			sql, _ := emitRange(t, fmt.Sprintf(call, `scalar(up / on () up)`), end.Add(-time.Hour), end, time.Minute)
+			if !strings.Contains(sql, failing) {
+				t.Errorf("the statement leaves the computed scalar out:\n%s", sql)
+			}
+			if sql, _ := emitRange(t, fmt.Sprintf(call, `1`), end.Add(-time.Hour), end, time.Minute); strings.Contains(sql, "otel_metrics") {
+				t.Errorf("the statement with a literal reads a table:\n%s", sql)
+			}
+		})
 	}
 }
 
