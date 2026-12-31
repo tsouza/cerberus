@@ -57,7 +57,7 @@ func lowerLabelReplace(e *syntax.LabelReplaceExpr, s schema.Logs, lc lowerCtx) (
 		return nil, fmt.Errorf("logql: label_replace: %w", err)
 	}
 
-	cols, err := logSampleColumns(inner, s)
+	cols, err := logSampleColumns(inner, s, lc.End)
 	if err != nil {
 		return nil, err
 	}

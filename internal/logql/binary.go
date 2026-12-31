@@ -3,6 +3,7 @@ package logql
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	syntax "github.com/tsouza/cerberus/internal/logql/lsyntax"
 
@@ -136,7 +137,7 @@ func lowerVectorScalar(vec syntax.Expr, s schema.Logs, op chplan.BinaryOp, scala
 		return &chplan.Filter{Input: inner, Predicate: opExpr}, nil
 	}
 
-	return projectValueOverLogInner(inner, s, newValue)
+	return projectValueOverLogInner(inner, s, newValue, lc.End)
 }
 
 // lowerVectorVector handles vector-vector binops. Both legs lower to a
@@ -183,11 +184,11 @@ func lowerVectorVector(b *syntax.BinOpExpr, s schema.Logs, op chplan.BinaryOp, r
 		return nil, err
 	}
 
-	leftShaped, err := sampleShapeOverLogInner(left, s)
+	leftShaped, err := sampleShapeOverLogInner(left, s, lc.End)
 	if err != nil {
 		return nil, err
 	}
-	rightShaped, err := sampleShapeOverLogInner(right, s)
+	rightShaped, err := sampleShapeOverLogInner(right, s, lc.End)
 	if err != nil {
 		return nil, err
 	}
@@ -312,11 +313,11 @@ func lowerVectorSetOp(b *syntax.BinOpExpr, s schema.Logs, lc lowerCtx) (chplan.N
 	// evaluation timestamp — so the match key is (signature, anchor).
 	// Instant mode carries one row per series with an arm-local
 	// timestamp, so it keys on the signature alone.
-	leftShaped, err := sampleShapeOverLogInner(left, s)
+	leftShaped, err := sampleShapeOverLogInner(left, s, lc.End)
 	if err != nil {
 		return nil, err
 	}
-	rightShaped, err := sampleShapeOverLogInner(right, s)
+	rightShaped, err := sampleShapeOverLogInner(right, s, lc.End)
 	if err != nil {
 		return nil, err
 	}
@@ -479,8 +480,13 @@ func isComparison(op chplan.BinaryOp) bool {
 //     collapsed the step grid.
 //   - Everything else (instant RangeWindow, the synthetic literal, an
 //     instant `vector(n)`): only (ResourceAttributes, Value)
-//     are in scope; synthesise `now64(9)` like the instant pipeline
-//     always has.
+//     are in scope; anchor the synthesised timestamp at the request End
+//     when one is known (mirroring [Lang.ProjectSamples] and
+//     [wrapVectorAggregateForSample]) and fall back to `now64(9)` for a
+//     bare lowering with no window. A zero-width range query
+//     (start == end) relies on that anchoring: `now64(9)` lands outside
+//     the request window and toMatrixStepGrid's [start, end] clip drops
+//     the only sample (issue #5174).
 type logSampleShape struct {
 	metricName chplan.Expr
 	attrsCol   string
@@ -489,13 +495,13 @@ type logSampleShape struct {
 	// hasNativeTime reports whether timeExpr forwards a real per-row
 	// timestamp column the inner plan exposes (a vector-aggregate
 	// `TimeUnix` or a matrix `anchor_ts`) rather than a synthesised
-	// `now64(9)`. Callers that anchor instant samples at the request
-	// window (e.g. the variant lowering) gate on this so they only
-	// override the synthetic-now case.
+	// request-End / `now64(9)` timestamp. Callers that anchor instant
+	// samples at the request window (e.g. the variant lowering) gate on
+	// this so they only override the synthetic-now case.
 	hasNativeTime bool
 }
 
-func logSampleColumns(inner chplan.Node, s schema.Logs) (logSampleShape, error) {
+func logSampleColumns(inner chplan.Node, s schema.Logs, end time.Time) (logSampleShape, error) {
 	if shape, matched, err := resolveLogSampleShape(inner.RowType()); err != nil {
 		return logSampleShape{}, err
 	} else if matched {
@@ -510,11 +516,20 @@ func logSampleColumns(inner chplan.Node, s schema.Logs) (logSampleShape, error) 
 			hasNativeTime: true,
 		}, nil
 	}
+	// Anchor the synthesised instant sample at the request End when one is
+	// known, mirroring [Lang.ProjectSamples] and [wrapVectorAggregateForSample].
+	// A zero-width range query (start == end) has no per-anchor column to
+	// forward, and a wall-clock `now64(9)` lands outside the request window,
+	// where toMatrixStepGrid's [start, end] clip drops it (issue #5174).
+	tsExpr := chplan.Expr(chplan.NowNano())
+	if !end.IsZero() {
+		tsExpr = timeLiteralExpr(end)
+	}
 	return logSampleShape{
 		metricName: &chplan.LitString{V: ""},
 		attrsCol:   s.ResourceAttributesColumn,
 		valueCol:   rangeAggSynthValueColumn,
-		timeExpr:   chplan.NowNano(),
+		timeExpr:   tsExpr,
 	}, nil
 }
 
@@ -571,8 +586,8 @@ func resolveLogSampleShape(row chplan.Schema) (logSampleShape, bool, error) {
 // `(ResourceAttributes, Value)` form) means [Lang.ProjectSamples] and
 // any enclosing binop see a Sample-shaped scope regardless of how
 // deeply wraps nest.
-func projectValueOverLogInner(inner chplan.Node, s schema.Logs, newValue chplan.Expr) (chplan.Node, error) {
-	cols, err := logSampleColumns(inner, s)
+func projectValueOverLogInner(inner chplan.Node, s schema.Logs, newValue chplan.Expr, end time.Time) (chplan.Node, error) {
+	cols, err := logSampleColumns(inner, s, end)
 	if err != nil {
 		return nil, err
 	}
@@ -608,8 +623,8 @@ func projectValueOverLogInner(inner chplan.Node, s schema.Logs, newValue chplan.
 // single timestamp — the per-side argMax dedup then collapsed the
 // matrix to one row per series and every range-mode LogQL join
 // returned an empty matrix.
-func sampleShapeOverLogInner(inner chplan.Node, s schema.Logs) (chplan.Node, error) {
-	cols, err := logSampleColumns(inner, s)
+func sampleShapeOverLogInner(inner chplan.Node, s schema.Logs, end time.Time) (chplan.Node, error) {
+	cols, err := logSampleColumns(inner, s, end)
 	if err != nil {
 		return nil, err
 	}

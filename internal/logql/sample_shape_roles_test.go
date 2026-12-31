@@ -2,6 +2,7 @@ package logql
 
 import (
 	"testing"
+	"time"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 	"github.com/tsouza/cerberus/internal/engine"
@@ -33,7 +34,7 @@ func customRoleSamplePlan() chplan.Node {
 func TestLogSampleRolesSurviveUnlistedWrapper(t *testing.T) {
 	t.Parallel()
 	plan := customRoleSamplePlan()
-	cols, err := logSampleColumns(plan, schema.DefaultOTelLogs())
+	cols, err := logSampleColumns(plan, schema.DefaultOTelLogs(), time.Time{})
 	if err != nil {
 		t.Fatalf("logSampleColumns: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestLogSampleRolesTakePrecedenceOverMatrixFallback(t *testing.T) {
 		OuterRange: 1,
 	}
 
-	cols, err := logSampleColumns(plan, schema.DefaultOTelLogs())
+	cols, err := logSampleColumns(plan, schema.DefaultOTelLogs(), time.Time{})
 	if err != nil {
 		t.Fatalf("logSampleColumns: %v", err)
 	}

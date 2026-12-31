@@ -535,7 +535,7 @@ func windowsAgreeModuloFunc(windows []*chplan.RangeWindow) bool {
 // (CH evaluates now64 at execution time, which is load-sensitive); a
 // bare lowering with no window falls back to `now64(9)`.
 func variantSampleArm(inner chplan.Node, s schema.Logs, lc lowerCtx, index int) (chplan.Node, error) {
-	cols, err := logSampleColumns(inner, s)
+	cols, err := logSampleColumns(inner, s, lc.End)
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +579,7 @@ func variantSampleArm(inner chplan.Node, s schema.Logs, lc lowerCtx, index int) 
 // contract, folding the fused window's own variant COLUMN into Attributes
 // where [variantSampleArm] stamps a per-arm literal.
 func variantFusedSampleShape(top chplan.Node, s schema.Logs, lc lowerCtx) (chplan.Node, error) {
-	cols, err := logSampleColumns(top, s)
+	cols, err := logSampleColumns(top, s, lc.End)
 	if err != nil {
 		return nil, err
 	}
