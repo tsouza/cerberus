@@ -259,6 +259,9 @@ func TestQueryRange_ChDB_JSONResourceAttributesGroupedRangeAggregation(t *testin
 		`sum by (job) (count_over_time({job="api"}[1m]))`,
 		`sum by (detected_level) (count_over_time({job="api"}[1m]))`,
 		`sum by (n) (count_over_time({job="api"} | regexp "api-(?P<n>\\d)" [1m]))`,
+		// The key of an unwrapped series reads the labels the stream stores empty.
+		`max_over_time({job="api"} | regexp "api-(?P<n>\\d)" | pattern "<p>-<_>" | unwrap n [1m])`,
+		`sum by (job) (max_over_time({job="api"} | regexp "api-(?P<n>\\d)" | pattern "<p>-<_>" | unwrap n [1m]))`,
 	}
 	answer := func(t *testing.T, srv *httptest.Server, query string) string {
 		t.Helper()

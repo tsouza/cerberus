@@ -294,8 +294,7 @@ func TestLabelFilterAfterStagesMatrixMatchesReference(t *testing.T) {
 
 // TestLabelValueAfterStagesMatrixMatchesReference compares the value each
 // record's label has after a stage that names it, by grouping on it, with the
-// one the reference has. It leaves out a stream that has the label empty
-// (#5023), and a `detected_level` that no matcher compares (#4918, #5134).
+// one the reference has. It leaves out a stream that has the label empty (#5023).
 func TestLabelValueAfterStagesMatrixMatchesReference(t *testing.T) {
 	db := labelStateTable(t)
 	for _, l := range matrixLabels {
@@ -303,9 +302,7 @@ func TestLabelValueAfterStagesMatrixMatchesReference(t *testing.T) {
 		insertLabelStateRows(t, db, stored(rows))
 		for _, stage := range l.stages() {
 			_, args, _ := strings.Cut(strings.TrimPrefix(stage, "| "), " ")
-			compares := strings.HasPrefix(args, l.name+`="`) && !strings.Contains(stage, "label_format")
-			if !strings.HasPrefix(args, l.name) && !strings.HasPrefix(args, matrixCopy) || strings.Contains(stage, "logfmt") || strings.Contains(stage, "json") ||
-				l.name == DetectedLevelLabel && !compares {
+			if !strings.HasPrefix(args, l.name) && !strings.HasPrefix(args, matrixCopy) || strings.Contains(stage, "logfmt") || strings.Contains(stage, "json") {
 				continue
 			}
 			q := fmt.Sprintf(`sum by (%s, %s, %s) (count_over_time({job="%s"} %s [5m]))`, matrixRecord, l.name, matrixCopy, l.name,
@@ -398,8 +395,15 @@ func lineDifference(got, want []string) string {
 // labelStateStatement is the statement q runs as, its arguments inlined.
 func labelStateStatement(t *testing.T, q string) string {
 	t.Helper()
+	return labelStateStatementAt(t, q, 0)
+}
+
+// labelStateStatementAt is [labelStateStatement] of a range query of two
+// points, step apart, or of an instant one for no step.
+func labelStateStatementAt(t *testing.T, q string, step time.Duration) string {
+	t.Helper()
 	end := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
-	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end, End: end}
+	l := &Lang{Schema: schema.DefaultOTelLogs(), Start: end.Add(-step), End: end, Step: step}
 	if strings.HasPrefix(q, "{") {
 		l.Start, l.LogLineLimit, l.LogLineBackward = end.Add(-5*time.Minute), 1000, true
 	}

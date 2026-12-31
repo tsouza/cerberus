@@ -44,12 +44,14 @@ func TestUnreadLabelFormatsAreNotComputed(t *testing.T) {
 		`sum(` + count + ` | label_format m=a [5m]))`:                                                    {0, 0},
 		`sum by (n) (` + count + ` | label_format m=a | drop b="1" | json x="y" [5m]))`:                  {0, 0},
 		`sum by (n) (` + count + ` | label_format m=a | drop b="1" | json n="y" [5m]))`:                  {0, 0},
-		`count_over_time({job="j"} | logfmt | label_format m=a [5m])`:                                    {0, 0},
-		`count_over_time({job="j"} | logfmt | label_format m=a | regexp "(?P<x>.)" | x!="3" [5m])`:       {0, 0},
+		`count_over_time({job="j"} | logfmt | label_format m=a [5m])`:                                    {1, 1},
+		`count_over_time({job="j"} | logfmt | label_format m=a | regexp "(?P<x>.)" | x!="3" [5m])`:       {1, 1},
 		`count_over_time({job="j"} | logfmt | label_format m=a | regexp "(?P<m>.)" | m!="3" [5m])`:       {1, 1},
 		`count_over_time({job="j"} | logfmt | label_format m=a | regexp "(?P<a>.)" | a!="3" [5m])`:       {1, 1},
-		`count_over_time({job="j"} | logfmt | label_format m=a | logfmt x="m" | x!="3" [5m])`:            {0, 0},
-		`count_over_time({job="j"} | logfmt | label_format m=a | logfmt | n!="3" [5m])`:                  {0, 0},
+		`count_over_time({job="j"} | logfmt | label_format m=a | logfmt x="m" | x!="3" [5m])`:            {1, 1},
+		`count_over_time({job="j"} | logfmt | label_format m=a | logfmt | n!="3" [5m])`:                  {1, 1},
+		`max by (n) (` + count + ` | label_format m=a [5m]))`:                                            {1, 1},
+		`sum without (n) (` + count + ` | label_format m=a [5m]))`:                                       {1, 1},
 		`sum by (m) (` + count + ` | label_format m=a [5m]))`:                                            {1, 1},
 		`sum by (m) (` + count + ` | label_format m=a | logfmt [5m]))`:                                   {1, 1},
 		`sum by (a) (` + count + ` | label_format m=a [5m]))`:                                            {1, 0},
@@ -71,7 +73,7 @@ func TestUnreadLabelFormatsAreNotComputed(t *testing.T) {
 		`sum by (a_extracted) (` + count + ` | label_format m=a | logfmt [5m]))`:                         {1, 1},
 		`sum by (n) (` + count + ` | label_format m="{{ substr 1 .a .b }}" | logfmt | n!="3" [5m]))`:     {1, 1},
 		`sum by (n) (` + count + ` | label_format m=detected_level | logfmt | n!="3" [5m]))`:             {1, 1},
-		`sum by (n) (` + count + ` | label_format detected_level=a [5m]))`:                               {1, 1},
+		`sum by (n) (` + count + ` | label_format detected_level=a [5m]))`:                               {1, 0},
 		`sum by (n) (` + count + ` | label_format m=__error__ | logfmt | n!="3" [5m]))`:                  {1, 1},
 		`sum by (n) (sum_over_time({job="j"} | logfmt | label_format m=a | unwrap b [5m]))`:              {1, 1},
 		`sum by (n) (count_over_time({job="j"} | label_format m=a | logfmt | n!="3" [5m]))`:              {1, 1},
@@ -83,12 +85,14 @@ func TestUnreadLabelFormatsAreNotComputed(t *testing.T) {
 			if kept := keptFormats(t, query); kept != want.kept {
 				t.Errorf("the lowering keeps %d of the label_format stages, want %d", kept, want.kept)
 			}
-			// The labels maps a label_format writes.
+			// The labels maps a label_format writes, but for the identity of the
+			// series, which adds the level to one.
+			identity := schema.DefaultOTelLogs().ResourceAttributesColumn
 			got := map[string]bool{}
 			chplan.Walk(logPlan(t, query, LowerOpts{LogLineLimit: 100}), func(n chplan.Node) bool {
 				if p, ok := n.(*chplan.Project); ok {
 					for _, column := range p.Projections {
-						if column.Alias != "" && formatWrites(column.Expr, "m", "k", DetectedLevelLabel) {
+						if column.Alias != "" && column.Alias != identity && formatWrites(column.Expr, "m", "k", DetectedLevelLabel) {
 							got[column.Alias] = true
 						}
 					}
@@ -121,7 +125,7 @@ func keptFormats(t *testing.T, query string) int {
 		expr, _ = e.Variants()[0].(syntax.Expr)
 	}
 	if by, ok := expr.(*syntax.VectorAggregationExpr); ok {
-		lc.OuterByLabels = by.Grouping.Groups
+		lc.OuterByLabels, lc.enclosing = by.Grouping.Groups, by
 		expr, _ = by.Left.(syntax.Expr)
 	}
 	if e, ok := expr.(*syntax.RangeAggregationExpr); ok {
