@@ -109,7 +109,7 @@ Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("SeverityText"
               Scan(otel_logs)
 -- parity_exempt --
 reason: structured-metadata-unobservable
-detail: seed populates SeverityText (INFO), which upstream's in-process querier discards before the pipeline runs, so `sum by (SeverityText) (rate({job="api"}[5m]))` would be answered over different data on the two sides
+detail: `sum by (SeverityText) (rate({job="api"}[5m]))` groups by the SeverityText column, whose value Loki's OTLP ingestion stores in structured metadata as `severity_text`: the reference has no label `SeverityText`, and would have none with the metadata in front of it either
 -- args_optimized --
 [0] string = ""
 [1] string = ""

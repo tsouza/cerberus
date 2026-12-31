@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -325,7 +326,7 @@ func TestSeriesHoldMatchedColumnOnce(t *testing.T) {
 		logRow(at, columns, "info", "api", map[string]string{"job": "web"}, nil),
 		logRow(at, columns, "info", "b", map[string]string{"job": "web", "service.name": "api"}, nil),
 	})
-	entries := []oracle.Entry{{TMillis: at.UnixMilli(), Line: "api"}, {TMillis: at.UnixMilli(), Line: "b"}}
+	entries := []oracle.Entry{{TNanos: at.UnixNano(), Line: "api"}, {TNanos: at.UnixNano(), Line: "b"}}
 	streams := []oracle.Stream{{Labels: map[string]string{"job": "web", "service_name": "api", DetectedLevelLabel: "info"}, Entries: entries}}
 	for _, q := range []string{
 		`count_over_time({service_name="api"}[5m])`,
@@ -363,7 +364,7 @@ func TestSeriesDropMatchedLabel(t *testing.T) {
 	for id, line := range map[string]string{"7": "a", "8": "b"} {
 		streams = append(streams, oracle.Stream{
 			Labels:  map[string]string{"job": "web", "TraceId": id, DetectedLevelLabel: "info"},
-			Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: line}},
+			Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: line}},
 		})
 	}
 	for _, q := range []string{
@@ -410,9 +411,9 @@ func TestLogQueryReadsMatchedLabel(t *testing.T) {
 		logRow(at, map[string]string{"TraceId": "stream", "service_name": "other"}, "info", json, map[string]string{"job": "web"}, nil),
 	})
 	streams := []oracle.Stream{
-		{Labels: map[string]string{"job": "web", "TraceId": "stream", "service_name": "other"}, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: text}, {TMillis: at.UnixMilli(), Line: json}}},
-		{Labels: map[string]string{"job": "web", "TraceId": "abc", "service_name": "api"}, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: "a"}}},
-		{Labels: map[string]string{"job": "web", "TraceId": "abd", "service_name": "api"}, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: "b"}}},
+		{Labels: map[string]string{"job": "web", "TraceId": "stream", "service_name": "other"}, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: text}, {TNanos: at.UnixNano(), Line: json}}},
+		{Labels: map[string]string{"job": "web", "TraceId": "abc", "service_name": "api"}, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: "a"}}},
+		{Labels: map[string]string{"job": "web", "TraceId": "abd", "service_name": "api"}, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: "b"}}},
 	}
 	for q, want := range map[string][]string{
 		`{TraceId="abc"} | TraceId="abc"`:                                           {"a"},
@@ -464,6 +465,181 @@ func TestLogQueryReadsMatchedLabel(t *testing.T) {
 	}
 }
 
+// TestLogQueryAnswersStreamsWithMatchedLabel requires the streams the reference
+// answers of a log query whose selector matches a label that a record holds in its
+// column, in its stored labels, or in both.
+func TestLogQueryAnswersStreamsWithMatchedLabel(t *testing.T) {
+	at := seriesKeyStart
+	const parsed = `TraceId=p service_name=q n=1`
+	records := []struct {
+		traceID, service, line string
+		stored                 map[string]string
+	}{
+		{"t1", "api", parsed, map[string]string{"job": "web"}},
+		{"t1", "api", "b", map[string]string{"job": "web", "TraceId": "t1", "service.name": "api"}},
+		{"", "", "c", map[string]string{"job": "web", "TraceId": "t1", "service_name": "api"}},
+		{"t1", "api", `{"TraceId":"p","n":"1"}`, map[string]string{"job": "web"}},
+		{"t2", "other", "e", map[string]string{"job": "batch"}},
+		{"", "", "f", map[string]string{"job": "web"}},
+		{"", "", "g", map[string]string{"job": "web", "TraceId": "t1", "service.name": "api"}},
+		{"", "", "h", map[string]string{"job": "web", "TraceId": "t3", "service/name": "other"}},
+		{"t1", "api", "i", map[string]string{"job": "web", "TraceId": "inner", "service.name": "inner"}},
+		{"t1", "api", "j", map[string]string{"job": "web", "service_name": "inner", "service.name": "other"}},
+	}
+	var rows []string
+	for _, r := range records {
+		rows = append(rows, logRow(at, map[string]string{"TraceId": r.traceID, "service_name": r.service}, "info", r.line, r.stored, nil))
+	}
+	db := logsTable(t, rows)
+
+	for _, sel := range []struct {
+		selector string
+		labels   []string // that it matches through a column
+	}{
+		{`{TraceId="t1"}`, []string{"TraceId"}},
+		{`{TraceId=~"t.+"}`, []string{"TraceId"}},
+		{`{job="web", TraceId!=""}`, []string{"TraceId"}},
+		{`{service_name="api"}`, []string{"service_name"}},
+		{`{service_name=~"api|other"}`, []string{"service_name"}},
+		{`{TraceId=~"t.+", service_name="api"}`, []string{"TraceId", "service_name"}},
+	} {
+		var streams []oracle.Stream
+		for _, r := range records {
+			lbls := format.NormalizeLabelMap(r.stored)
+			lbls[DetectedLevelLabel] = "info"
+			for _, name := range sel.labels {
+				if value := map[string]string{"TraceId": r.traceID, "service_name": r.service}[name]; value != "" {
+					lbls[name] = value
+				}
+			}
+			streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: r.line}}})
+		}
+		for _, stages := range []string{
+			``,
+			` | TraceId="t1"`,
+			` | drop TraceId`,
+			` | drop TraceId="t1"`,
+			` | drop service_name, job`,
+			` | keep job`,
+			` | keep TraceId=~".*2", job`,
+			` | keep service_name`,
+			` | label_format TraceId="x"`,
+			` | label_format was=TraceId`,
+			` | label_format TraceId=job, service_name="{{.TraceId}}"`,
+			` | drop TraceId | label_format TraceId="x"`,
+			` | logfmt`,
+			` |= "{" | json`,
+			` |= "{" | json TraceId="n"`,
+			` |= "n=1" | logfmt TraceId, service_name`,
+			` | regexp "TraceId=(?P<TraceId>.)" | drop TraceId`,
+			` | drop detected_level`,
+			` | drop detected_level, TraceId | logfmt`,
+		} {
+			q := sel.selector + stages
+			t.Run(q, func(t *testing.T) { requireReferenceStreams(t, db, streams, q) })
+		}
+	}
+}
+
+// TestLogQueryAnswersStreamsWithMatchedNumber requires the streams the reference
+// answers of a log query whose selector matches a label in a column of numbers,
+// where 0 stands for none. ClickHouse refuses to compare such a column with a text.
+func TestLogQueryAnswersStreamsWithMatchedNumber(t *testing.T) {
+	db := logsTable(t, []string{logRow(seriesKeyStart, nil, "", "unselected", nil, nil)})
+	if _, err := db.Exec("ALTER TABLE otel_logs ADD COLUMN TraceFlags UInt8"); err != nil {
+		t.Fatalf("add the column: %v", err)
+	}
+	records := []struct {
+		severity, flags int
+		line            string
+		stored          map[string]string
+	}{
+		{9, 1, "SeverityNumber=5 a=1", nil},
+		{17, 0, "b", nil},
+		{17, 1, "c", map[string]string{"SeverityNumber": "17", "TraceFlags": "1"}},
+		{0, 0, "d", map[string]string{"SeverityNumber": "9", "TraceFlags": "1"}},
+		{5, 0, "e", nil},
+	}
+	for _, r := range records {
+		if _, err := db.Exec(fmt.Sprintf("INSERT INTO otel_logs (Timestamp, SeverityText, SeverityNumber, TraceFlags, Body, ResourceAttributes) VALUES ('%s', 'INFO', %d, %d, '%s', %s)",
+			seriesKeyStart.Format(time.DateTime), r.severity, r.flags, r.line, mapLiteral(r.stored))); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	for _, sel := range []struct {
+		selector, label string
+		column          func(severity, flags int) int
+	}{
+		{`{SeverityNumber=~"9|17"}`, "SeverityNumber", func(severity, _ int) int { return severity }},
+		{`{SeverityNumber!=""}`, "SeverityNumber", func(severity, _ int) int { return severity }},
+		{`{TraceFlags!=""}`, "TraceFlags", func(_, flags int) int { return flags }},
+	} {
+		var streams []oracle.Stream
+		for _, r := range records {
+			lbls := map[string]string{DetectedLevelLabel: "info"}
+			maps.Copy(lbls, r.stored)
+			if value := sel.column(r.severity, r.flags); value != 0 {
+				lbls[sel.label] = strconv.Itoa(value)
+			}
+			streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: seriesKeyStart.UnixNano(), Line: r.line}}})
+		}
+		for _, stages := range []string{``, ` | logfmt`, ` | SeverityNumber="17"`, ` | drop SeverityNumber`, ` | keep TraceFlags`, ` | label_format x=SeverityNumber`} {
+			requireReferenceStreams(t, db, streams, sel.selector+stages)
+		}
+	}
+}
+
+// requireReferenceStreams requires of ClickHouse the lines, each with the labels
+// of its stream, that the reference answers the log query q with over streams.
+func requireReferenceStreams(t *testing.T, db *sql.DB, streams []oracle.Stream, q string) {
+	t.Helper()
+	want, err := oracle.EvaluateLogs(t, streams, oracle.LogQuery{Expr: q, Start: seriesKeyStart, End: seriesKeyStart.Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("%s: reference engine: %v", q, err)
+	}
+	if len(want) == 0 {
+		t.Fatalf("%s: the reference answers no line", q)
+	}
+	var wanted []string
+	for _, s := range want {
+		for _, e := range s.Entries {
+			wanted = append(wanted, fmt.Sprint(s.Labels, e.Line))
+		}
+	}
+	slices.Sort(wanted)
+	if got := answeredLines(t, db, q); !slices.Equal(got, wanted) {
+		t.Errorf("%s answers\n got  %q\n want %q", q, got, wanted)
+	}
+}
+
+// answeredLines is each line that ClickHouse answers the log query q with, behind
+// the labels of its stream as the HTTP response names them, in order.
+func answeredLines(t *testing.T, db *sql.DB, q string) []string {
+	t.Helper()
+	rows, err := db.Query("SELECT `" + LogLineColumn + "`, toJSONString(`" + sampleAttributesCol + "`) FROM (" + labelStateStatement(t, q) + ")")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var line, attrs string
+		if err := rows.Scan(&line, &attrs); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		var lbls map[string]string
+		if err := json.Unmarshal([]byte(attrs), &lbls); err != nil {
+			t.Fatalf("labels %q: %v", attrs, err)
+		}
+		out = append(out, fmt.Sprint(format.NormalizeLabelMap(lbls), line))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // TestSeriesHashTellsLabelsApart pins that label sets hash alike only when they
 // are the same, also where a name or value holds what [hashedIdentity] writes
 // between them.
@@ -512,7 +688,7 @@ func seriesKeyReferenceStreams(label string, metadata bool) []oracle.Stream {
 		stream := oracle.Stream{Labels: lbls}
 		for i := range s.lines {
 			line, at := s.line(i)
-			stream.Entries = append(stream.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line})
+			stream.Entries = append(stream.Entries, oracle.Entry{TNanos: at.UnixNano(), Line: line})
 		}
 		out = append(out, stream)
 	}

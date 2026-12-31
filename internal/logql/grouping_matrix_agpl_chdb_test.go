@@ -103,7 +103,7 @@ func engineSeries(t *testing.T, q string, rows []labelStateRow) ([]string, error
 	for _, r := range rows {
 		lbls := r.stream().Map()
 		maps.Copy(lbls, r.structured().Map())
-		streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TMillis: at.UnixMilli(), Line: r.line}}})
+		streams = append(streams, oracle.Stream{Labels: lbls, Entries: []oracle.Entry{{TNanos: at.UnixNano(), Line: r.line}}})
 	}
 	answer, err := oracle.Evaluate(t, streams, oracle.Query{Expr: q, Start: end, End: end})
 	if err != nil {

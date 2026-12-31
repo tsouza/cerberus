@@ -1,0 +1,511 @@
+-- query.logql --
+{job="api"} | logfmt | status >= 400 | status < 500 | tries > 1 | tries <= 3
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
+-- seed --
+-- A line on each side of every limit, and one on it.
+CREATE TABLE otel_logs (
+    LogAttributes Map(String, String) MATERIALIZED map(),
+    Body String,
+    ResourceAttributes Map(String, String) MATERIALIZED map('job', 'api'),
+    Timestamp DateTime64(9) DEFAULT 0,
+    SeverityText LowCardinality(String) DEFAULT '',
+    SeverityNumber UInt8 DEFAULT 0
+) ENGINE = Memory;
+INSERT INTO otel_logs (Body) VALUES
+    ('ts=2026-01-01 status=399 tries=2'),
+    ('ts=2026-01-01 status=400 tries=2'),
+    ('ts=2026-01-01 status=499 tries=2'),
+    ('ts=2026-01-01 status=500 tries=2'),
+    ('ts=2026-01-01 status=450 tries=1'),
+    ('ts=2026-01-01 status=450 tries=3'),
+    ('ts=2026-01-01 status=450 tries=4');
+-- expected_rows --
+[
+  ["ts=2026-01-01 status=400 tries=2", {"detected_level": "unknown", "job": "api", "status": "400", "tries": "2", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}],
+  ["ts=2026-01-01 status=450 tries=3", {"detected_level": "unknown", "job": "api", "status": "450", "tries": "3", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}],
+  ["ts=2026-01-01 status=499 tries=2", {"detected_level": "unknown", "job": "api", "status": "499", "tries": "2", "ts": "2026-01-01"}, "1970-01-01T00:00:00Z", {}]
+]
+-- args --
+[0] string = ""
+[1] string = "detected_level"
+[2] string = ""
+[3] string = "status"
+[4] string = "status"
+[5] bool = false
+[6] string = "status"
+[7] string = "status"
+[8] string = "status"
+[9] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[10] bool = true
+[11] string = "status"
+[12] string = "status"
+[13] string = "status"
+[14] float64 = 400
+[15] string = "Array(String)"
+[16] string = "_extracted"
+[17] int64 = 1
+[18] int64 = 1
+[19] string = "="
+[20] string = " "
+[21] string = "\""
+[22] string = "Array(Tuple(String,String))"
+[23] string = "Array(Tuple(String,String))"
+[24] string = "Map(String,String)"
+[25] int64 = 1
+[26] string = "Map(String,String)"
+[27] string = "Map(String,String)"
+[28] int64 = 1
+[29] int64 = 2
+[30] string = "status"
+[31] string = "status"
+[32] bool = false
+[33] string = "status"
+[34] string = "status"
+[35] string = "status"
+[36] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[37] bool = true
+[38] string = "status"
+[39] string = "status"
+[40] string = "status"
+[41] float64 = 500
+[42] int64 = 1
+[43] int64 = 1
+[44] string = "__error__"
+[45] int64 = 1
+[46] string = "status"
+[47] string = "status"
+[48] int64 = 1
+[49] string = "status"
+[50] int64 = 1
+[51] string = "status"
+[52] string = "status"
+[53] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[54] bool = false
+[55] bool = false
+[56] string = "__error__"
+[57] string = "LabelFilterErr"
+[58] string = "__error_details__"
+[59] string = "strconv.ParseFloat: parsing \""
+[60] int64 = 1
+[61] string = "status"
+[62] int64 = 1
+[63] string = "status"
+[64] string = "status"
+[65] string = "\": invalid syntax"
+[66] int64 = 1
+[67] string = "Map(String,String)"
+[68] int64 = 1
+[69] int64 = 2
+[70] string = "tries"
+[71] string = "tries"
+[72] bool = false
+[73] string = "tries"
+[74] string = "tries"
+[75] string = "tries"
+[76] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[77] bool = true
+[78] string = "tries"
+[79] string = "tries"
+[80] string = "tries"
+[81] float64 = 1
+[82] int64 = 1
+[83] int64 = 1
+[84] string = "__error__"
+[85] int64 = 1
+[86] string = "status"
+[87] string = "status"
+[88] int64 = 1
+[89] string = "status"
+[90] int64 = 1
+[91] string = "status"
+[92] string = "status"
+[93] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[94] bool = false
+[95] bool = false
+[96] string = "__error__"
+[97] string = "LabelFilterErr"
+[98] string = "__error_details__"
+[99] string = "strconv.ParseFloat: parsing \""
+[100] int64 = 1
+[101] string = "status"
+[102] int64 = 1
+[103] string = "status"
+[104] string = "status"
+[105] string = "\": invalid syntax"
+[106] int64 = 1
+[107] string = "Map(String,String)"
+[108] int64 = 1
+[109] int64 = 2
+[110] string = "tries"
+[111] string = "tries"
+[112] bool = false
+[113] string = "tries"
+[114] string = "tries"
+[115] string = "tries"
+[116] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[117] bool = true
+[118] string = "tries"
+[119] string = "tries"
+[120] string = "tries"
+[121] float64 = 3
+[122] int64 = 1
+[123] int64 = 1
+[124] string = "__error__"
+[125] int64 = 1
+[126] string = "tries"
+[127] string = "tries"
+[128] int64 = 1
+[129] string = "tries"
+[130] int64 = 1
+[131] string = "tries"
+[132] string = "tries"
+[133] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[134] bool = false
+[135] bool = false
+[136] string = "__error__"
+[137] string = "LabelFilterErr"
+[138] string = "__error_details__"
+[139] string = "strconv.ParseFloat: parsing \""
+[140] int64 = 1
+[141] string = "tries"
+[142] int64 = 1
+[143] string = "tries"
+[144] string = "tries"
+[145] string = "\": invalid syntax"
+[146] int64 = 1
+[147] string = "Map(String,String)"
+[148] int64 = 1
+[149] int64 = 1
+[150] int64 = 2
+[151] string = "detected_level"
+[152] string = ""
+[153] string = "detected_level"
+[154] string = "level"
+[155] string = ""
+[156] string = "level"
+[157] string = "log.level"
+[158] string = ""
+[159] string = "log.level"
+[160] string = "severity"
+[161] string = ""
+[162] string = "severity"
+[163] string = "severity_text"
+[164] string = ""
+[165] string = "severity_text"
+[166] string = ""
+[167] int64 = 0
+[168] string = ""
+[169] int64 = 4
+[170] string = "trace"
+[171] int64 = 8
+[172] string = "debug"
+[173] int64 = 12
+[174] string = "info"
+[175] int64 = 16
+[176] string = "warn"
+[177] int64 = 20
+[178] string = "error"
+[179] int64 = 24
+[180] string = "fatal"
+[181] string = ""
+[182] string = ""
+[183] string = "unknown"
+[184] string = "trace"
+[185] string = "trc"
+[186] string = "trace"
+[187] string = "debug"
+[188] string = "dbg"
+[189] string = "debug"
+[190] string = "info"
+[191] string = "inf"
+[192] string = "information"
+[193] string = "info"
+[194] string = "warn"
+[195] string = "wrn"
+[196] string = "warning"
+[197] string = "warn"
+[198] string = "error"
+[199] string = "err"
+[200] string = "error"
+[201] string = "critical"
+[202] string = "critical"
+[203] string = "fatal"
+[204] string = "fatal"
+[205] string = "__error__"
+[206] string = "tries"
+[207] string = "tries"
+[208] string = "tries"
+[209] string = "tries"
+[210] string = "tries"
+[211] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[212] bool = false
+[213] bool = false
+[214] string = "__error__"
+[215] string = "LabelFilterErr"
+[216] string = "__error_details__"
+[217] string = "strconv.ParseFloat: parsing \""
+[218] string = "tries"
+[219] string = "tries"
+[220] string = "tries"
+[221] string = "\": invalid syntax"
+[222] string = "job"
+[223] string = "api"
+-- args_optimized --
+[0] string = ""
+[1] string = "detected_level"
+[2] string = ""
+[3] string = "status"
+[4] string = "status"
+[5] bool = false
+[6] string = "status"
+[7] string = "status"
+[8] string = "status"
+[9] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[10] bool = true
+[11] string = "status"
+[12] string = "status"
+[13] string = "status"
+[14] float64 = 400
+[15] string = "Array(String)"
+[16] string = "_extracted"
+[17] int64 = 1
+[18] int64 = 1
+[19] string = "="
+[20] string = " "
+[21] string = "\""
+[22] string = "Array(Tuple(String,String))"
+[23] string = "Array(Tuple(String,String))"
+[24] string = "Map(String,String)"
+[25] int64 = 1
+[26] string = "Map(String,String)"
+[27] string = "Map(String,String)"
+[28] int64 = 1
+[29] int64 = 2
+[30] string = "status"
+[31] string = "status"
+[32] bool = false
+[33] string = "status"
+[34] string = "status"
+[35] string = "status"
+[36] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[37] bool = true
+[38] string = "status"
+[39] string = "status"
+[40] string = "status"
+[41] float64 = 500
+[42] int64 = 1
+[43] int64 = 1
+[44] string = "__error__"
+[45] int64 = 1
+[46] string = "status"
+[47] string = "status"
+[48] int64 = 1
+[49] string = "status"
+[50] int64 = 1
+[51] string = "status"
+[52] string = "status"
+[53] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[54] bool = false
+[55] bool = false
+[56] string = "__error__"
+[57] string = "LabelFilterErr"
+[58] string = "__error_details__"
+[59] string = "strconv.ParseFloat: parsing \""
+[60] int64 = 1
+[61] string = "status"
+[62] int64 = 1
+[63] string = "status"
+[64] string = "status"
+[65] string = "\": invalid syntax"
+[66] int64 = 1
+[67] string = "Map(String,String)"
+[68] int64 = 1
+[69] int64 = 2
+[70] string = "tries"
+[71] string = "tries"
+[72] bool = false
+[73] string = "tries"
+[74] string = "tries"
+[75] string = "tries"
+[76] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[77] bool = true
+[78] string = "tries"
+[79] string = "tries"
+[80] string = "tries"
+[81] float64 = 1
+[82] int64 = 1
+[83] int64 = 1
+[84] string = "__error__"
+[85] int64 = 1
+[86] string = "status"
+[87] string = "status"
+[88] int64 = 1
+[89] string = "status"
+[90] int64 = 1
+[91] string = "status"
+[92] string = "status"
+[93] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[94] bool = false
+[95] bool = false
+[96] string = "__error__"
+[97] string = "LabelFilterErr"
+[98] string = "__error_details__"
+[99] string = "strconv.ParseFloat: parsing \""
+[100] int64 = 1
+[101] string = "status"
+[102] int64 = 1
+[103] string = "status"
+[104] string = "status"
+[105] string = "\": invalid syntax"
+[106] int64 = 1
+[107] string = "Map(String,String)"
+[108] int64 = 1
+[109] int64 = 2
+[110] string = "tries"
+[111] string = "tries"
+[112] bool = false
+[113] string = "tries"
+[114] string = "tries"
+[115] string = "tries"
+[116] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[117] bool = true
+[118] string = "tries"
+[119] string = "tries"
+[120] string = "tries"
+[121] float64 = 3
+[122] int64 = 1
+[123] int64 = 1
+[124] string = "__error__"
+[125] int64 = 1
+[126] string = "tries"
+[127] string = "tries"
+[128] int64 = 1
+[129] string = "tries"
+[130] int64 = 1
+[131] string = "tries"
+[132] string = "tries"
+[133] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[134] bool = false
+[135] bool = false
+[136] string = "__error__"
+[137] string = "LabelFilterErr"
+[138] string = "__error_details__"
+[139] string = "strconv.ParseFloat: parsing \""
+[140] int64 = 1
+[141] string = "tries"
+[142] int64 = 1
+[143] string = "tries"
+[144] string = "tries"
+[145] string = "\": invalid syntax"
+[146] int64 = 1
+[147] string = "Map(String,String)"
+[148] int64 = 1
+[149] int64 = 1
+[150] int64 = 2
+[151] string = "detected_level"
+[152] string = ""
+[153] string = "detected_level"
+[154] string = "level"
+[155] string = ""
+[156] string = "level"
+[157] string = "log.level"
+[158] string = ""
+[159] string = "log.level"
+[160] string = "severity"
+[161] string = ""
+[162] string = "severity"
+[163] string = "severity_text"
+[164] string = ""
+[165] string = "severity_text"
+[166] string = ""
+[167] int64 = 0
+[168] string = ""
+[169] int64 = 4
+[170] string = "trace"
+[171] int64 = 8
+[172] string = "debug"
+[173] int64 = 12
+[174] string = "info"
+[175] int64 = 16
+[176] string = "warn"
+[177] int64 = 20
+[178] string = "error"
+[179] int64 = 24
+[180] string = "fatal"
+[181] string = ""
+[182] string = ""
+[183] string = "unknown"
+[184] string = "trace"
+[185] string = "trc"
+[186] string = "trace"
+[187] string = "debug"
+[188] string = "dbg"
+[189] string = "debug"
+[190] string = "info"
+[191] string = "inf"
+[192] string = "information"
+[193] string = "info"
+[194] string = "warn"
+[195] string = "wrn"
+[196] string = "warning"
+[197] string = "warn"
+[198] string = "error"
+[199] string = "err"
+[200] string = "error"
+[201] string = "critical"
+[202] string = "critical"
+[203] string = "fatal"
+[204] string = "fatal"
+[205] string = "__error__"
+[206] string = "tries"
+[207] string = "tries"
+[208] string = "tries"
+[209] string = "tries"
+[210] string = "tries"
+[211] string = "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$"
+[212] bool = false
+[213] bool = false
+[214] string = "__error__"
+[215] string = "LabelFilterErr"
+[216] string = "__error_details__"
+[217] string = "strconv.ParseFloat: parsing \""
+[218] string = "tries"
+[219] string = "tries"
+[220] string = "tries"
+[221] string = "\": invalid syntax"
+[222] string = "job"
+[223] string = "api"
+-- chplan --
+Project [Body AS Line, FnMapMerge(_logql_labels_4, FnMapFilter((k, v) -> (v != ""), FnMap("detected_level", _logql_detected_level))) AS Attributes, Timestamp AS TimeUnix, FnToJSONString(FnMapFilter((k, v) -> (v != ""), LogAttributes)) AS Metadata] oneScopeRows
+  Project [Body, LogAttributes, Timestamp, _logql_detected_level, FnMapMerge(_logql_labels_3, FnIf(FnIf(FnNot(FnMapContainsKey(_logql_labels_3, "__error__")), FnIf((FnMapContainsKey(_logql_labels_3, "tries") OR FnMapContainsKey(LogAttributes, "tries")), FnNot(FnRegexMatch(FnIf(FnMapContainsKey(_logql_labels_3, "tries"), _logql_labels_3["tries"], LogAttributes["tries"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), false), false), FnMap("__error__", "LabelFilterErr", "__error_details__", FnConcat("strconv.ParseFloat: parsing \"", FnIf(FnMapContainsKey(_logql_labels_3, "tries"), _logql_labels_3["tries"], LogAttributes["tries"]), "\": invalid syntax")), FnMap())) AS _logql_labels_4]
+    Project [Body, LogAttributes, Timestamp, _logql_labels_3, FnMultiIf((FnLower(_logql_level_source) = ""), "unknown", ((FnLower(_logql_level_source) = "trace") OR (FnLower(_logql_level_source) = "trc")), "trace", ((FnLower(_logql_level_source) = "debug") OR (FnLower(_logql_level_source) = "dbg")), "debug", (((FnLower(_logql_level_source) = "info") OR (FnLower(_logql_level_source) = "inf")) OR (FnLower(_logql_level_source) = "information")), "info", (((FnLower(_logql_level_source) = "warn") OR (FnLower(_logql_level_source) = "wrn")) OR (FnLower(_logql_level_source) = "warning")), "warn", ((FnLower(_logql_level_source) = "error") OR (FnLower(_logql_level_source) = "err")), "error", (FnLower(_logql_level_source) = "critical"), "critical", (FnLower(_logql_level_source) = "fatal"), "fatal", _logql_level_source) AS _logql_detected_level]
+      Project [Body, LogAttributes, Timestamp, _logql_labels_3, FnMultiIf((LogAttributes["detected_level"] != ""), LogAttributes["detected_level"], (LogAttributes["level"] != ""), LogAttributes["level"], (LogAttributes["log.level"] != ""), LogAttributes["log.level"], (LogAttributes["severity"] != ""), LogAttributes["severity"], (LogAttributes["severity_text"] != ""), LogAttributes["severity_text"], FnMultiIf((SeverityText != ""), SeverityText, FnMultiIf((SeverityNumber <= 0), "", (SeverityNumber <= 4), "trace", (SeverityNumber <= 8), "debug", (SeverityNumber <= 12), "info", (SeverityNumber <= 16), "warn", (SeverityNumber <= 20), "error", (SeverityNumber <= 24), "fatal", ""))) AS _logql_level_source]
+        Filter predicate=FnIdentity(_logql_kept_3)
+          Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, _logql_labels_3, FnTupleElement(_logql_stages_3, 2) AS _logql_kept_3]
+            Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, _logql_stages_3, FnTupleElement(_logql_stages_3, 1) AS _logql_labels_3]
+              Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, FnArrayMap((_logql_stages_2, _logql_map_1) -> FnArrayMap(_logql_labels_3 -> FnTuple(_logql_labels_3, FnMultiIf(FnNot((FnMapContainsKey(_logql_labels_3, "tries") OR FnMapContainsKey(_logql_map_1, "tries"))), false, FnNot(FnRegexMatch(FnIf(FnMapContainsKey(_logql_labels_3, "tries"), _logql_labels_3["tries"], _logql_map_1["tries"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), true, (FnToFloat64OrZero(FnIf(FnMapContainsKey(_logql_labels_3, "tries"), _logql_labels_3["tries"], _logql_map_1["tries"])) <= 3))), FnArray(FnMapMerge(FnTupleElement(_logql_stages_2, 1), FnIf(FnIf(FnNot(FnMapContainsKey(FnTupleElement(_logql_stages_2, 1), "__error__")), FnIf((FnMapContainsKey(FnTupleElement(_logql_stages_2, 1), "tries") OR FnMapContainsKey(_logql_map_1, "tries")), FnNot(FnRegexMatch(FnIf(FnMapContainsKey(FnTupleElement(_logql_stages_2, 1), "tries"), FnTupleElement(_logql_stages_2, 1)["tries"], _logql_map_1["tries"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), false), false), FnMap("__error__", "LabelFilterErr", "__error_details__", FnConcat("strconv.ParseFloat: parsing \"", FnIf(FnMapContainsKey(FnTupleElement(_logql_stages_2, 1), "tries"), FnTupleElement(_logql_stages_2, 1)["tries"], _logql_map_1["tries"]), "\": invalid syntax")), FnMap()))))[1], FnArray(_logql_stages_2), FnArray(FnCast(LogAttributes, "Map(String,String)")))[1] AS _logql_stages_3]
+                Filter predicate=FnIdentity(_logql_kept_2)
+                  Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, _logql_stages_2, FnTupleElement(_logql_stages_2, 2) AS _logql_kept_2]
+                    Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, FnArrayMap((_logql_stages_1, _logql_map_1) -> FnArrayMap(_logql_labels_2 -> FnTuple(_logql_labels_2, FnMultiIf(FnNot((FnMapContainsKey(_logql_labels_2, "tries") OR FnMapContainsKey(_logql_map_1, "tries"))), false, FnNot(FnRegexMatch(FnIf(FnMapContainsKey(_logql_labels_2, "tries"), _logql_labels_2["tries"], _logql_map_1["tries"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), true, (FnToFloat64OrZero(FnIf(FnMapContainsKey(_logql_labels_2, "tries"), _logql_labels_2["tries"], _logql_map_1["tries"])) > 1))), FnArray(FnMapMerge(FnTupleElement(_logql_stages_1, 1), FnIf(FnIf(FnNot(FnMapContainsKey(FnTupleElement(_logql_stages_1, 1), "__error__")), FnIf((FnMapContainsKey(FnTupleElement(_logql_stages_1, 1), "status") OR FnMapContainsKey(_logql_map_1, "status")), FnNot(FnRegexMatch(FnIf(FnMapContainsKey(FnTupleElement(_logql_stages_1, 1), "status"), FnTupleElement(_logql_stages_1, 1)["status"], _logql_map_1["status"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), false), false), FnMap("__error__", "LabelFilterErr", "__error_details__", FnConcat("strconv.ParseFloat: parsing \"", FnIf(FnMapContainsKey(FnTupleElement(_logql_stages_1, 1), "status"), FnTupleElement(_logql_stages_1, 1)["status"], _logql_map_1["status"]), "\": invalid syntax")), FnMap()))))[1], FnArray(_logql_stages_1), FnArray(FnCast(LogAttributes, "Map(String,String)")))[1] AS _logql_stages_2]
+                      Filter predicate=FnIdentity(_logql_kept_1)
+                        Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, _logql_stages_1, FnTupleElement(_logql_stages_1, 2) AS _logql_kept_1]
+                          Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, FnArrayMap((_logql_stages_0, _logql_map_1) -> FnArrayMap(_logql_labels_1 -> FnTuple(_logql_labels_1, FnMultiIf(FnNot((FnMapContainsKey(_logql_labels_1, "status") OR FnMapContainsKey(_logql_map_1, "status"))), false, FnNot(FnRegexMatch(FnIf(FnMapContainsKey(_logql_labels_1, "status"), _logql_labels_1["status"], _logql_map_1["status"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), true, (FnToFloat64OrZero(FnIf(FnMapContainsKey(_logql_labels_1, "status"), _logql_labels_1["status"], _logql_map_1["status"])) < 500))), FnArray(FnMapMerge(FnTupleElement(_logql_stages_0, 1), FnIf(FnIf(FnNot(FnMapContainsKey(FnTupleElement(_logql_stages_0, 1), "__error__")), FnIf((FnMapContainsKey(FnTupleElement(_logql_stages_0, 1), "status") OR FnMapContainsKey(_logql_map_1, "status")), FnNot(FnRegexMatch(FnIf(FnMapContainsKey(FnTupleElement(_logql_stages_0, 1), "status"), FnTupleElement(_logql_stages_0, 1)["status"], _logql_map_1["status"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), false), false), FnMap("__error__", "LabelFilterErr", "__error_details__", FnConcat("strconv.ParseFloat: parsing \"", FnIf(FnMapContainsKey(FnTupleElement(_logql_stages_0, 1), "status"), FnTupleElement(_logql_stages_0, 1)["status"], _logql_map_1["status"]), "\": invalid syntax")), FnMap()))))[1], FnArray(_logql_stages_0), FnArray(FnCast(LogAttributes, "Map(String,String)")))[1] AS _logql_stages_1]
+                            Filter predicate=FnIdentity(_logql_kept_0)
+                              Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, _logql_stages_0, FnTupleElement(_logql_stages_0, 2) AS _logql_kept_0]
+                                Project [Body, LogAttributes, SeverityNumber, SeverityText, Timestamp, FnArrayMap((_logql_map_0, _logql_map_1) -> FnArrayMap(_logql_labels_0 -> FnTuple(_logql_labels_0, FnMultiIf(FnNot((FnMapContainsKey(_logql_labels_0, "status") OR FnMapContainsKey(_logql_map_1, "status"))), false, FnNot(FnRegexMatch(FnIf(FnMapContainsKey(_logql_labels_0, "status"), _logql_labels_0["status"], _logql_map_1["status"]), "^[+-]?(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?|[iI][nN][fF]([iI][nN][iI][tT][yY])?|[nN][aA][nN])$")), true, (FnToFloat64OrZero(FnIf(FnMapContainsKey(_logql_labels_0, "status"), _logql_labels_0["status"], _logql_map_1["status"])) >= 400))), FnArray(FnMapMerge(_logql_map_0, FnMapApply((k, v) -> FnTuple(FnIf(FnArrayHas(FnCast(FnMapKeys(_logql_map_0), "Array(String)"), k), FnConcat(k, "_extracted"), k), v), FnCast(FnArrayReverse(FnArrayFold((__json_seen, __json_entry) -> FnIf(FnArrayHas(FnArrayMap(__json_seen_entry -> FnTupleElement(__json_seen_entry, 1), __json_seen), FnTupleElement(__json_entry, 1)), __json_seen, FnArrayPushBack(__json_seen, __json_entry)), FnArrayReverse(FnCast(FnExtractKeyValuePairs(Body, "=", " ", "\""), "Array(Tuple(String,String))")), FnCast(FnArray(), "Array(Tuple(String,String))"))), "Map(String,String)")))))[1], FnArray(FnCast(ResourceAttributes, "Map(String,String)")), FnArray(FnCast(LogAttributes, "Map(String,String)")))[1] AS _logql_stages_0]
+                                  Filter predicate=(ResourceAttributes["job"] = "api")
+                                    Scan(otel_logs)
+-- settings --
+enable_analyzer=1
+enabled_opts=aggregation_in_order,classic_bucket_layout_two_level,condition_cache,exp_histogram_two_level,join_spill,lazy_materialization,native_histogram_legacy_analyzer,result_cache,trace_id_bitmap_filter
+log_comment=cerb:project
+max_bytes_before_external_group_by=536870912
+max_bytes_before_external_sort=536870912
+use_query_condition_cache=1
+-- sql --
+SELECT `Body` AS `Line`, mapConcat(`_logql_labels_4`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `Body`, `LogAttributes`, `Timestamp`, arrayMap((_logql_map_0, _logql_map_1) -> arrayMap(_logql_labels_0 -> tuple(_logql_labels_0, multiIf(not((mapContains(_logql_labels_0, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_0, ?), _logql_labels_0[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_0, ?), _logql_labels_0[?], _logql_map_1[?])) >= toFloat64(?)))), array(mapConcat(_logql_map_0, mapApply((k, v) -> tuple(if(has(CAST(mapKeys(_logql_map_0), ?), k), concat(k, ?), k), v), CAST(arrayReverse(arrayFold((__json_seen, __json_entry) -> if(has(arrayMap(__json_seen_entry -> tupleElement(__json_seen_entry, ?), __json_seen), tupleElement(__json_entry, ?)), __json_seen, arrayPushBack(__json_seen, __json_entry)), arrayReverse(CAST(extractKeyValuePairs(`Body`, ?, ?, ?), ?)), CAST(array(), ?))), ?)))))[?], array(CAST(`ResourceAttributes`, ?)), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_0`, tupleElement(`_logql_stages_0`, ?) AS `_logql_kept_0`, arrayMap((_logql_stages_0, _logql_map_1) -> arrayMap(_logql_labels_1 -> tuple(_logql_labels_1, multiIf(not((mapContains(_logql_labels_1, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_1, ?), _logql_labels_1[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_1, ?), _logql_labels_1[?], _logql_map_1[?])) < toFloat64(?)))), array(mapConcat(tupleElement(_logql_stages_0, ?), if(if(not(mapContains(tupleElement(_logql_stages_0, ?), ?)), if((mapContains(tupleElement(_logql_stages_0, ?), ?) OR mapContains(_logql_map_1, ?)), not(match(if(mapContains(tupleElement(_logql_stages_0, ?), ?), tupleElement(_logql_stages_0, ?)[?], _logql_map_1[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(tupleElement(_logql_stages_0, ?), ?), tupleElement(_logql_stages_0, ?)[?], _logql_map_1[?]), ?)), map()))))[?], array(`_logql_stages_0`), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_1`, tupleElement(`_logql_stages_1`, ?) AS `_logql_kept_1`, arrayMap((_logql_stages_1, _logql_map_1) -> arrayMap(_logql_labels_2 -> tuple(_logql_labels_2, multiIf(not((mapContains(_logql_labels_2, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_2, ?), _logql_labels_2[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_2, ?), _logql_labels_2[?], _logql_map_1[?])) > toFloat64(?)))), array(mapConcat(tupleElement(_logql_stages_1, ?), if(if(not(mapContains(tupleElement(_logql_stages_1, ?), ?)), if((mapContains(tupleElement(_logql_stages_1, ?), ?) OR mapContains(_logql_map_1, ?)), not(match(if(mapContains(tupleElement(_logql_stages_1, ?), ?), tupleElement(_logql_stages_1, ?)[?], _logql_map_1[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(tupleElement(_logql_stages_1, ?), ?), tupleElement(_logql_stages_1, ?)[?], _logql_map_1[?]), ?)), map()))))[?], array(`_logql_stages_1`), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_2`, tupleElement(`_logql_stages_2`, ?) AS `_logql_kept_2`, arrayMap((_logql_stages_2, _logql_map_1) -> arrayMap(_logql_labels_3 -> tuple(_logql_labels_3, multiIf(not((mapContains(_logql_labels_3, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_3, ?), _logql_labels_3[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_3, ?), _logql_labels_3[?], _logql_map_1[?])) <= toFloat64(?)))), array(mapConcat(tupleElement(_logql_stages_2, ?), if(if(not(mapContains(tupleElement(_logql_stages_2, ?), ?)), if((mapContains(tupleElement(_logql_stages_2, ?), ?) OR mapContains(_logql_map_1, ?)), not(match(if(mapContains(tupleElement(_logql_stages_2, ?), ?), tupleElement(_logql_stages_2, ?)[?], _logql_map_1[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(tupleElement(_logql_stages_2, ?), ?), tupleElement(_logql_stages_2, ?)[?], _logql_map_1[?]), ?)), map()))))[?], array(`_logql_stages_2`), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_3`, tupleElement(`_logql_stages_3`, ?) AS `_logql_labels_3`, tupleElement(`_logql_stages_3`, ?) AS `_logql_kept_3`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level`, mapConcat(`_logql_labels_3`, if(if(not(mapContains(`_logql_labels_3`, ?)), if((mapContains(`_logql_labels_3`, ?) OR mapContains(`LogAttributes`, ?)), not(match(if(mapContains(`_logql_labels_3`, ?), `_logql_labels_3`[?], `LogAttributes`[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(`_logql_labels_3`, ?), `_logql_labels_3`[?], `LogAttributes`[?]), ?)), map())) AS `_logql_labels_4` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND identity(`_logql_kept_0`) AND identity(`_logql_kept_1`) AND identity(`_logql_kept_2`) AND identity(`_logql_kept_3`))
+-- sql_optimized --
+SELECT `Body` AS `Line`, mapConcat(`_logql_labels_4`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`, `Timestamp` AS `TimeUnix`, toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata` FROM (SELECT `Body`, `LogAttributes`, `Timestamp`, arrayMap((_logql_map_0, _logql_map_1) -> arrayMap(_logql_labels_0 -> tuple(_logql_labels_0, multiIf(not((mapContains(_logql_labels_0, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_0, ?), _logql_labels_0[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_0, ?), _logql_labels_0[?], _logql_map_1[?])) >= toFloat64(?)))), array(mapConcat(_logql_map_0, mapApply((k, v) -> tuple(if(has(CAST(mapKeys(_logql_map_0), ?), k), concat(k, ?), k), v), CAST(arrayReverse(arrayFold((__json_seen, __json_entry) -> if(has(arrayMap(__json_seen_entry -> tupleElement(__json_seen_entry, ?), __json_seen), tupleElement(__json_entry, ?)), __json_seen, arrayPushBack(__json_seen, __json_entry)), arrayReverse(CAST(extractKeyValuePairs(`Body`, ?, ?, ?), ?)), CAST(array(), ?))), ?)))))[?], array(CAST(`ResourceAttributes`, ?)), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_0`, tupleElement(`_logql_stages_0`, ?) AS `_logql_kept_0`, arrayMap((_logql_stages_0, _logql_map_1) -> arrayMap(_logql_labels_1 -> tuple(_logql_labels_1, multiIf(not((mapContains(_logql_labels_1, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_1, ?), _logql_labels_1[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_1, ?), _logql_labels_1[?], _logql_map_1[?])) < toFloat64(?)))), array(mapConcat(tupleElement(_logql_stages_0, ?), if(if(not(mapContains(tupleElement(_logql_stages_0, ?), ?)), if((mapContains(tupleElement(_logql_stages_0, ?), ?) OR mapContains(_logql_map_1, ?)), not(match(if(mapContains(tupleElement(_logql_stages_0, ?), ?), tupleElement(_logql_stages_0, ?)[?], _logql_map_1[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(tupleElement(_logql_stages_0, ?), ?), tupleElement(_logql_stages_0, ?)[?], _logql_map_1[?]), ?)), map()))))[?], array(`_logql_stages_0`), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_1`, tupleElement(`_logql_stages_1`, ?) AS `_logql_kept_1`, arrayMap((_logql_stages_1, _logql_map_1) -> arrayMap(_logql_labels_2 -> tuple(_logql_labels_2, multiIf(not((mapContains(_logql_labels_2, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_2, ?), _logql_labels_2[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_2, ?), _logql_labels_2[?], _logql_map_1[?])) > toFloat64(?)))), array(mapConcat(tupleElement(_logql_stages_1, ?), if(if(not(mapContains(tupleElement(_logql_stages_1, ?), ?)), if((mapContains(tupleElement(_logql_stages_1, ?), ?) OR mapContains(_logql_map_1, ?)), not(match(if(mapContains(tupleElement(_logql_stages_1, ?), ?), tupleElement(_logql_stages_1, ?)[?], _logql_map_1[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(tupleElement(_logql_stages_1, ?), ?), tupleElement(_logql_stages_1, ?)[?], _logql_map_1[?]), ?)), map()))))[?], array(`_logql_stages_1`), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_2`, tupleElement(`_logql_stages_2`, ?) AS `_logql_kept_2`, arrayMap((_logql_stages_2, _logql_map_1) -> arrayMap(_logql_labels_3 -> tuple(_logql_labels_3, multiIf(not((mapContains(_logql_labels_3, ?) OR mapContains(_logql_map_1, ?))), ?, not(match(if(mapContains(_logql_labels_3, ?), _logql_labels_3[?], _logql_map_1[?]), ?)), ?, (toFloat64OrZero(if(mapContains(_logql_labels_3, ?), _logql_labels_3[?], _logql_map_1[?])) <= toFloat64(?)))), array(mapConcat(tupleElement(_logql_stages_2, ?), if(if(not(mapContains(tupleElement(_logql_stages_2, ?), ?)), if((mapContains(tupleElement(_logql_stages_2, ?), ?) OR mapContains(_logql_map_1, ?)), not(match(if(mapContains(tupleElement(_logql_stages_2, ?), ?), tupleElement(_logql_stages_2, ?)[?], _logql_map_1[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(tupleElement(_logql_stages_2, ?), ?), tupleElement(_logql_stages_2, ?)[?], _logql_map_1[?]), ?)), map()))))[?], array(`_logql_stages_2`), array(CAST(`LogAttributes`, ?)))[?] AS `_logql_stages_3`, tupleElement(`_logql_stages_3`, ?) AS `_logql_labels_3`, tupleElement(`_logql_stages_3`, ?) AS `_logql_kept_3`, multiIf((`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], (`LogAttributes`[?] != ?), `LogAttributes`[?], multiIf((`SeverityText` != ?), `SeverityText`, multiIf((`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, (`SeverityNumber` <= ?), ?, ?))) AS `_logql_level_source`, multiIf((lower(`_logql_level_source`) = ?), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, (((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)) OR (lower(`_logql_level_source`) = ?)), ?, ((lower(`_logql_level_source`) = ?) OR (lower(`_logql_level_source`) = ?)), ?, (lower(`_logql_level_source`) = ?), ?, (lower(`_logql_level_source`) = ?), ?, `_logql_level_source`) AS `_logql_detected_level`, mapConcat(`_logql_labels_3`, if(if(not(mapContains(`_logql_labels_3`, ?)), if((mapContains(`_logql_labels_3`, ?) OR mapContains(`LogAttributes`, ?)), not(match(if(mapContains(`_logql_labels_3`, ?), `_logql_labels_3`[?], `LogAttributes`[?]), ?)), ?), ?), map(?, ?, ?, concat(?, if(mapContains(`_logql_labels_3`, ?), `_logql_labels_3`[?], `LogAttributes`[?]), ?)), map())) AS `_logql_labels_4` FROM `otel_logs` WHERE (`ResourceAttributes`[?] = ?) AND identity(`_logql_kept_0`) AND identity(`_logql_kept_1`) AND identity(`_logql_kept_2`) AND identity(`_logql_kept_3`))

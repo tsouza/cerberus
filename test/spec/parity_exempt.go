@@ -137,6 +137,10 @@ const (
 	// them; see pi_constant.txtar, hour_default.txtar, and
 	// subquery_inner_anchor_synthesised.txtar, all enrolled with a real
 	// `parity:` section for exactly that reason).
+	//
+	// A LogQL log query whose answer holds no line on either side, over a
+	// seed that holds some, is the same vacuous check and cites this reason
+	// when the empty answer is the fixture's point.
 	ReasonVacuousEmptyInput = "vacuous-empty-input"
 
 	// ReasonDuplicateTimestampSeed covers a fixture whose seed
@@ -176,36 +180,9 @@ const (
 	// ENROLLED, and passes because the rate family deduplicates.
 	ReasonDuplicateTimestampSeed = "duplicate-timestamp-seed"
 
-	// ReasonLogQueryAnswer covers a LogQL fixture whose query is a LOG
-	// query rather than a metric one. The reference returns
-	// [logqlmodel.Streams], a set of log LINES grouped by stream, while
-	// cerberus's round trip returns one row per line — (Line,
-	// Attributes, TimeUnix, Metadata) — and the parity comparator
-	// matches samples, element by element.
-	//
-	// test/spec/parityoracle/logql's flatten REFUSES the
-	// [logqlmodel.Streams] case by name, and its doc comment states the
-	// rule as "enrol metric queries only". Comparing a log query takes a
-	// comparator that groups the round trip's rows into streams by
-	// label set (issue #4295).
-	//
-	// Membership is decided by the UPSTREAM parser, not by inspecting
-	// the emitted SQL: syntax.ParseExpr returns a syntax.SampleExpr for
-	// a metric query and a syntax.LogSelectorExpr for a log one, and
-	// that is the same classification the reference engine itself makes
-	// when it picks which answer shape to build.
-	//
-	// This is NOT a reason to reach for when a metric fixture merely
-	// happens to be hard to compare. A metric query whose seed is too
-	// thin, or whose lowering emits a projection the comparator cannot
-	// read, is an ordinary corpus or harness deficiency to fix at the
-	// source — it stays undeclared until it is fixed, rather than
-	// borrowing this reason.
-	ReasonLogQueryAnswer = "log-query-answer"
-
-	// ReasonStructuredMetadataUnobservable covers a LogQL metric fixture
-	// whose answer depends on data upstream's in-process querier never
-	// puts in front of its engine.
+	// ReasonStructuredMetadataUnobservable covers a LogQL fixture whose
+	// answer depends on data upstream's in-process querier never puts in
+	// front of its engine.
 	//
 	// [logql.NewMockQuerier] is that querier, and its processStream /
 	// processSeries helpers call the pipeline with `labels.EmptyLabels()`
@@ -216,18 +193,38 @@ const (
 	// grouping keys. None of that has any counterpart the reference can
 	// be handed.
 	//
-	// The class therefore has two faces, and both are this one reason:
-	// a seed that POPULATES LogAttributes or SeverityText, which
-	// parity_loki_chdb.go's rejectOpaqueColumn refuses at read time; and
-	// an answer carrying the `detected_level` label cerberus synthesises
-	// even when severity is absent (as `unknown`), which reaches the
-	// comparator as a label-set difference instead. Upstream produces
-	// `detected_level` at INGESTION, in a level-discovery step the
-	// in-process querier does not run, so the label cannot appear on the
-	// reference side at any value — not even as absent-meaning-unknown.
+	// Two kinds of grouping would disagree even with the metadata in front
+	// of the reference, because the name is cerberus's own: `level`, which
+	// cerberus deliberately reads as `detected_level` in a grouping, and a
+	// top-level column such as `SeverityText` or `TraceId`, which Loki
+	// stores as `severity_text` and `trace_id`. The detail of such a
+	// fixture says so.
 	//
-	// A subset comparison over the remaining columns is deliberately not
-	// offered. It would run, pass, and prove nothing about the axis it
+	// The class therefore has two faces, and both are this one reason: a
+	// seed the reference cannot be shown, which parity_loki_chdb.go's
+	// rejectStructuredMetadata refuses at read time; and an answer that depends on the
+	// `detected_level` label cerberus synthesises even when severity is
+	// absent (as `unknown`), which reaches the comparator as a disagreement
+	// instead. Upstream produces `detected_level` at INGESTION, in a
+	// level-discovery step the in-process querier does not run, so the
+	// label cannot appear on the reference side at any value — not even as
+	// absent-meaning-unknown.
+	//
+	// In a METRIC answer the label is part of series identity: setting it
+	// aside can merge two of cerberus's series into one whose value no
+	// reference series holds. A LOG answer carries no value to merge, so
+	// one that differs by that label alone is not in this class: it enrols
+	// with [ScopeExceptDetectedLevel], every other axis compared. A log
+	// query is in this class only when its stages READ the label — a
+	// filter on it, a drop that depends on its value — so that which lines
+	// or which streams are answered depends on it, or when its seed carries
+	// structured metadata. exemptionVerdict enforces that: a log answer that
+	// disagrees while its query does not read the level is a defect, not an
+	// exemption. For a metric answer any disagreement keeps the exemption
+	// live, so its detail must say what the series depend on.
+	//
+	// A quiet subset comparison over the remaining columns is deliberately
+	// not offered. It would run, pass, and prove nothing about the axis it
 	// dropped, which is the hollow green the whole parity layer exists
 	// to eliminate.
 	ReasonStructuredMetadataUnobservable = "structured-metadata-unobservable"
@@ -476,7 +473,6 @@ var parityExemptReasons = []string{
 	ReasonRejectionOnly,
 	ReasonVacuousEmptyInput,
 	ReasonDuplicateTimestampSeed,
-	ReasonLogQueryAnswer,
 	ReasonStructuredMetadataUnobservable,
 	ReasonReferenceShardedPathOnly,
 	ReasonReferenceFetchLayer,

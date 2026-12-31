@@ -69,7 +69,7 @@ func referenceVectorMatchStreams() []reference.Stream {
 	for _, lbls := range vectorMatchStreams {
 		streams = append(streams, reference.Stream{
 			Labels:  lbls,
-			Entries: []reference.Entry{{TMillis: vectorMatchBase.Add(time.Minute).UnixMilli(), Line: "a"}},
+			Entries: []reference.Entry{{TNanos: vectorMatchBase.Add(time.Minute).UnixNano(), Line: "a"}},
 		})
 	}
 	return streams

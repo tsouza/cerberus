@@ -17,6 +17,9 @@ type matchedLabel struct {
 	name string
 	// value is what the matcher read, never empty.
 	value chplan.Expr
+	// column is the column, empty on a row whose ResourceAttributes map holds
+	// the label instead, or nil where value is constant or the column a number.
+	column chplan.Expr
 }
 
 // constant reports whether every record the selector answers has the same value.
@@ -41,10 +44,14 @@ func matchedLabels(stream *syntax.MatchersExpr, s schema.Logs) []matchedLabel {
 		i := slices.IndexFunc(out, func(l matchedLabel) bool { return l.name == m.Name })
 		if i < 0 {
 			i = len(out)
-			out = append(out, matchedLabel{name: m.Name, value: matcherLHS(m.Name, s)})
+			l := matchedLabel{name: m.Name, value: matcherLHS(m.Name, s)}
+			if col := resourceFallbackColumn(s, m.Name); !topLevelLogColumnIsNumeric(col, s) {
+				l.column = &chplan.ColumnRef{Name: col}
+			}
+			out = append(out, l)
 		}
 		if m.Type == labels.MatchEqual {
-			out[i].value = &chplan.LitString{V: m.Value}
+			out[i].value, out[i].column = &chplan.LitString{V: m.Value}, nil
 		}
 	}
 	return out

@@ -19,9 +19,10 @@ INSERT INTO otel_logs (Timestamp, Body, SeverityText, ResourceAttributes) VALUES
   ["b", {"detected_level": "debug", "job": "api"}, "2025-12-31T23:59:00Z", {}],
   ["a", {"detected_level": "debug", "job": "api"}, "2025-12-31T23:58:00Z", {}]
 ]
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | label_format detected_level="debug" | detected_level="debug"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: full
 -- args --
 [0] string = ""
 [1] string = "detected_level"

@@ -256,7 +256,7 @@ func queryInDatabase(t *testing.T, db *sql.DB, rt *RoundTripSections, database s
 		}
 		colCount = len(cols)
 	}
-	got := normalizeExpected(scanDecodedRows(t, rows, colCount, rt.RawStrings))
+	got := normalizeExpected(decodeRows(scanRows(t, rows, colCount), rt.RawStrings))
 	sortRows(got)
 	return got, nil
 }

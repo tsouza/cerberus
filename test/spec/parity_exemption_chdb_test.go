@@ -51,6 +51,21 @@ func TestExemptionVerdict(t *testing.T) {
 		}
 	})
 
+	t.Run("the metadata reason covers a sample answer that disagrees, not a log answer", func(t *testing.T) {
+		metadata := &ParityExempt{Reason: ReasonStructuredMetadataUnobservable, Detail: "synthetic"}
+		loki := &Parity{Oracle: OracleLoki, Endpoint: EndpointRange, Scope: ScopeFull}
+		if err := exemptionVerdict(c, metadata, loki, parityDisagreement(errors.New("series differ"))); err != nil {
+			t.Fatalf("samples: verdict = %v, want live exemption", err)
+		}
+		logs := parityDisagreement(fmt.Errorf("%w: a line is missing", errLogAnswersDisagree))
+		if err := exemptionVerdict(c, metadata, loki, logs); err == nil || !strings.Contains(err.Error(), "cites the wrong reason") {
+			t.Fatalf("log answers: verdict = %v, want wrong-reason failure", err)
+		}
+		if err := exemptionVerdict(c, metadata, loki, parityRefusal(refusalLogQueryReadsLevel, logs)); err != nil {
+			t.Fatalf("a log query that reads the level: verdict = %v, want live exemption", err)
+		}
+	})
+
 	for _, tt := range []struct {
 		name string
 		err  error
@@ -95,7 +110,8 @@ func TestParityExemptReasonsAllHaveEvidence(t *testing.T) {
 	for _, class := range []refusalClass{
 		refusalNoRoundTrip, refusalNonSampleProjection, refusalConflictingDuplicateTimestamp,
 		refusalEmptySeedForSelector, refusalOrderSensitiveReference, refusalReferenceEvaluation,
-		refusalLogStreamAnswer, refusalSeedNotStreams, refusalOpaqueColumn, refusalNarrowingSection,
+		refusalSynthesizedDetectedLevel, refusalSeedNotStreams, refusalOpaqueColumn, refusalNarrowingSection,
+		refusalLogQueryReadsLevel, refusalEmptyLogAnswer,
 		refusalEmptySpanSeed, refusalSeedWithoutSpanIdentity, refusalDuplicateSpanIdentity,
 		refusalReferenceRejectedQuery, refusalUnrepresentableSpan, refusalNonSpanProjection,
 	} {
@@ -106,6 +122,13 @@ func TestParityExemptReasonsAllHaveEvidence(t *testing.T) {
 			// row), not an obstacle any reason names.
 			if claimed[class] {
 				t.Errorf("refusal %q is a fixture deficiency and must prove no reason", class)
+			}
+		case refusalSynthesizedDetectedLevel:
+			// A log answer differing only by the synthesised label is
+			// compared under `scope: except-detected-level`, so it
+			// enrols rather than keeping any exemption live.
+			if claimed[class] {
+				t.Errorf("refusal %q names a scope to enrol under and must prove no reason", class)
 			}
 		default:
 			if !claimed[class] {

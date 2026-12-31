@@ -122,5 +122,5 @@ func matchesAnyText(expr string) bool {
 	for re.Op == resyntax.OpCapture {
 		re = re.Sub[0]
 	}
-	return re.Op == resyntax.OpEmptyMatch || re.Op == resyntax.OpStar && re.Sub[0].Op == resyntax.OpAnyCharNotNL
+	return acceptsAnyValue(re)
 }

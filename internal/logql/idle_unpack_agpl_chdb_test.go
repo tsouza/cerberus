@@ -172,7 +172,7 @@ func TestIdleUnpackMatchesReference(t *testing.T) {
 		stream := oracle.Stream{Labels: map[string]string{"job": of[0], "zone": of[1]}}
 		for i, line := range lines {
 			at := idleEnd.Add(-time.Duration(20*(len(lines)-i)) * time.Second)
-			stream.Entries = append(stream.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line})
+			stream.Entries = append(stream.Entries, oracle.Entry{TNanos: at.UnixNano(), Line: line})
 			records = append(records, fmt.Sprintf("(toDateTime64(%d, 9), '', '', '', 0, '%s', %s, map())",
 				at.Unix(), strings.ReplaceAll(line, `\`, `\\`), mapLiteral(stream.Labels)))
 		}

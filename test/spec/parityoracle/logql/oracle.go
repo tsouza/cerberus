@@ -39,16 +39,16 @@
 //
 // # What the reference can and cannot see
 //
-// [logql.NewMockQuerier] is the upstream in-process Querier. Its
-// processStream/processSeries helpers call the pipeline with
+// [Evaluate] runs a metric query over [logql.NewMockQuerier], the upstream
+// in-process Querier. Its processSeries helper calls the pipeline with
 // `labels.EmptyLabels()` for structured metadata, so entries'
-// StructuredMetadata is DISCARDED by the reference engine. That is a
-// hard boundary rather than an inconvenience: a fixture whose seed
-// populates LogAttributes (cerberus's structured-metadata carrier) or
-// SeverityText would have the two engines answering over different data,
-// and the caller must refuse such a fixture loudly rather than compare
-// two different questions. [Stream] therefore models only what the
-// reference can actually observe — stream labels, timestamp, line.
+// StructuredMetadata is DISCARDED by the reference engine. A metric fixture
+// whose seed populates LogAttributes (cerberus's structured-metadata carrier)
+// would have the two engines answering over different data, and the caller must
+// refuse such a fixture loudly rather than compare two different questions.
+//
+// [EvaluateLogs] runs a log query over [logQuerier], which gives the pipeline
+// each entry's structured metadata, as Loki's chunks do.
 //
 // # Where the float comparison lives, and why not here
 //
@@ -78,6 +78,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/logqlmodel"
 	"github.com/grafana/loki/v3/pkg/util/validation"
+	"github.com/prometheus/otlptranslator"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -98,12 +99,6 @@ var ErrReferenceEvaluation = errors.New("reference engine evaluation failed")
 // query text: it does not parse as LogQL at all (a cerberus extension, say),
 // so there is no reference answer whatever the data.
 var ErrReferenceRejectedQuery = errors.New("reference engine rejected the query")
-
-// ErrLogStreamShape marks [flatten]'s rejection of a log query's answer
-// (logqlmodel.Streams — lines, not samples). The shape mismatch is
-// permanent and query-language-intrinsic, not an evaluation accident, so
-// the caller classifies it as a parity refusal the same way.
-var ErrLogStreamShape = errors.New("reference answer is a log stream, not samples")
 
 // mockQuerierShards is the shard count handed to [logql.NewMockQuerier].
 // Zero means "do not shard": the fixture corpus asks unsharded queries,
@@ -174,13 +169,18 @@ type Stream struct {
 	Entries []Entry
 }
 
-// Entry is one log line at an exact millisecond timestamp.
+// Entry is one log line at an exact nanosecond timestamp, the
+// precision Loki stores and answers entries at.
 type Entry struct {
-	// TMillis is the entry time in Unix milliseconds.
-	TMillis int64
+	// TNanos is the entry time in Unix nanoseconds.
+	TNanos int64
 
 	// Line is the log line itself.
 	Line string
+
+	// Metadata is the entry's structured metadata. Only [EvaluateLogs] shows
+	// it to the engine.
+	Metadata map[string]string
 }
 
 // Result is one output sample from the reference engine, flattened so
@@ -234,6 +234,62 @@ func IsLogQuery(expr string) (bool, error) {
 	return isLog && !isSample, nil
 }
 
+// SelectorLabelNames returns the label names the stream selectors of expr
+// match on, as the upstream parser reads them.
+func SelectorLabelNames(expr string) ([]string, error) {
+	parsed, err := syntax.ParseExpr(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReferenceRejectedQuery, err)
+	}
+	groups, err := syntax.MatcherGroups(parsed)
+	if err != nil {
+		return nil, fmt.Errorf("read the stream selectors of %q: %w", expr, err)
+	}
+	var names []string
+	for _, group := range groups {
+		for _, m := range group.Matchers {
+			names = append(names, m.Name)
+		}
+	}
+	return names, nil
+}
+
+// StageLabelNames returns the label names the pipeline stages of the log
+// query expr need the value of, as each upstream stage reports them. A `drop`
+// or `keep` stage reports none, whatever it tests.
+func StageLabelNames(expr string) ([]string, error) {
+	parsed, err := syntax.ParseExpr(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReferenceRejectedQuery, err)
+	}
+	pipeline, ok := parsed.(*syntax.PipelineExpr)
+	if !ok {
+		return nil, nil
+	}
+	var names []string
+	for _, e := range pipeline.MultiStages {
+		stage, err := e.Stage()
+		if err != nil {
+			return nil, fmt.Errorf("build stage %q: %w", e, err)
+		}
+		names = append(names, stage.RequiredLabelNames()...)
+	}
+	return names, nil
+}
+
+// StreamLabelName is the label name Loki's OTLP ingestion stores a resource
+// attribute under: `service.name` becomes `service_name`. Loki's own
+// conversion (pkg/loghttp/push/otlp.go's attributeToLabels) is unexported,
+// so this calls the translator it calls, configured as it configures it.
+func StreamLabelName(attribute string) (string, error) {
+	namer := otlptranslator.LabelNamer{}
+	name, err := namer.Build(attribute)
+	if err != nil {
+		return "", fmt.Errorf("name the stream label of resource attribute %q: %w", attribute, err)
+	}
+	return name, nil
+}
+
 // Evaluate runs q against the real Loki engine over streams, and returns
 // the resulting samples sorted deterministically.
 //
@@ -268,6 +324,75 @@ func Evaluate(tb testing.TB, streams []Stream, q Query) ([]Result, error) {
 	return flatten(res.Data)
 }
 
+// LogQuery describes one log-query evaluation: the expression and the
+// half-open window [Start, End) whose entries it reads, the window
+// Loki's own querier applies to a log query.
+type LogQuery struct {
+	// Expr is the LogQL log-query expression, verbatim from the fixture.
+	Expr string
+
+	// Start is the first instant an entry may carry.
+	Start time.Time
+
+	// End is the first instant past the window; End must be after Start.
+	End time.Time
+}
+
+// EvaluateLogs runs the log query q against the real Loki engine over
+// streams and returns the answer's streams: each output label set with
+// the entries the engine answered under it, in the engine's order.
+//
+// A line's structured metadata is among the labels of its output stream, as
+// Loki answers a request that does not ask for categorized labels. The output
+// entries carry none of their own.
+func EvaluateLogs(tb testing.TB, streams []Stream, q LogQuery) ([]Stream, error) {
+	tb.Helper()
+
+	if !q.End.After(q.Start) {
+		return nil, fmt.Errorf("log query window [%s, %s) is empty", q.Start, q.End)
+	}
+	engine := logql.NewEngine(
+		logql.EngineOpts{},
+		newLogQuerier(streams),
+		referenceLimits{},
+		log.NewNopLogger(),
+	)
+	params, err := logql.NewLiteralParams(
+		q.Expr, q.Start, q.End, 0, 0, logproto.FORWARD, entryLimit, nil, nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReferenceRejectedQuery, err)
+	}
+	ctx := user.InjectOrgID(context.Background(), referenceTenant)
+	res, err := engine.Query(params).Exec(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReferenceEvaluation, err)
+	}
+	answer, ok := res.Data.(logqlmodel.Streams)
+	if !ok {
+		return nil, fmt.Errorf("reference engine answered the log query %q with %T, not log streams", q.Expr, res.Data)
+	}
+	return fromLokiStreams(answer)
+}
+
+// fromLokiStreams converts the engine's log answer into [Stream]s, the
+// label text parsed by upstream's own label parser.
+func fromLokiStreams(answer logqlmodel.Streams) ([]Stream, error) {
+	out := make([]Stream, 0, len(answer))
+	for _, s := range answer {
+		lbls, err := syntax.ParseLabels(s.Labels)
+		if err != nil {
+			return nil, fmt.Errorf("parse reference stream labels %q: %w", s.Labels, err)
+		}
+		entries := make([]Entry, 0, len(s.Entries))
+		for _, e := range s.Entries {
+			entries = append(entries, Entry{TNanos: e.Timestamp.UnixNano(), Line: e.Line})
+		}
+		out = append(out, Stream{Labels: lbls.Map(), Entries: entries})
+	}
+	return out, nil
+}
+
 // toLokiStreams converts the transport-free [Stream] shape into Loki's
 // own push type.
 //
@@ -278,14 +403,14 @@ func Evaluate(tb testing.TB, streams []Stream, q Query) ([]Result, error) {
 //
 // StructuredMetadata is deliberately never populated: MockQuerier
 // discards it (see the package doc), so writing it here would make the
-// input look richer than what the engine actually evaluates.
+// input look richer than what a metric query actually evaluates.
 func toLokiStreams(streams []Stream) []logproto.Stream {
 	out := make([]logproto.Stream, 0, len(streams))
 	for _, s := range streams {
 		entries := make([]logproto.Entry, 0, len(s.Entries))
 		for _, e := range s.Entries {
 			entries = append(entries, logproto.Entry{
-				Timestamp: time.UnixMilli(e.TMillis).UTC(),
+				Timestamp: time.Unix(0, e.TNanos).UTC(),
 				Line:      e.Line,
 			})
 		}
@@ -302,12 +427,10 @@ func toLokiStreams(streams []Stream) []logproto.Stream {
 // the engine's internal ordering.
 //
 // A LOG query's answer ([logqlmodel.Streams]) is rejected rather than
-// coerced. Its shape is lines, not samples, and cerberus's own answer
-// for such a fixture is a `SELECT *` row set whose column layout is
-// whatever the fixture's seed DDL happened to declare — there is no
-// honest element-wise comparison between the two, and manufacturing one
-// would manufacture a green. A fixture enrolled with a log query fails
-// here, loudly, rather than being quietly compared against nothing.
+// coerced into samples: its shape is lines, which [EvaluateLogs] answers
+// with, so a log query reaching this sample-shaped path is a caller that
+// picked the wrong evaluation, and it fails loudly here rather than being
+// compared against nothing.
 func flatten(v parser.Value) ([]Result, error) {
 	var out []Result
 
@@ -332,10 +455,9 @@ func flatten(v parser.Value) ([]Result, error) {
 		out = append(out, Result{Labels: map[string]string{}, TMillis: val.T, Value: val.V})
 	case logqlmodel.Streams:
 		return nil, fmt.Errorf(
-			"%w: reference answer is %d log stream(s), not samples; a log query's answer cannot be "+
-				"compared element-wise against a fixture's `expected_rows:`, whose column layout "+
-				"is the fixture's own `SELECT *` projection. Enrol metric queries only",
-			ErrLogStreamShape, len(val),
+			"reference answer is %d log stream(s), not samples; evaluate a log query with "+
+				"EvaluateLogs, which answers with streams",
+			len(val),
 		)
 	default:
 		return nil, fmt.Errorf("reference engine returned unsupported value type %T", v)

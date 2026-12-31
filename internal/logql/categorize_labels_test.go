@@ -25,6 +25,7 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 	const (
 		indexedLevel   = "mapConcat(`ResourceAttributes`, mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Attributes`"
 		indexedOnly    = "`ResourceAttributes` AS `Attributes`"
+		indexedMatched = "mapUpdate(`ResourceAttributes`, map(?, ?)) AS `Attributes`"
 		plainMetadata  = "toJSONString(mapFilter((k, v) -> (v != ?), `LogAttributes`)) AS `Metadata`"
 		mergedMetadata = "toJSONString(mapFilter((k, v) -> (v != ?), mapUpdate(`LogAttributes`, map(?, `_logql_detected_level`)))) AS `Metadata`"
 		levelMetadata  = "toJSONString(mapFilter((k, v) -> (v != ?), map(?, `_logql_detected_level`))) AS `Metadata`"
@@ -35,14 +36,16 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 
 	for _, tc := range []struct {
 		name       string
+		query      string
 		schema     schema.Logs
 		categorize bool
 		want       []string
 	}{
-		{"plain", withAttributes, false, []string{indexedLevel, plainMetadata}},
-		{"categorized", withAttributes, true, []string{indexedOnly, mergedMetadata}},
-		{"plain without LogAttributes", withoutAttributes, false, []string{indexedLevel}},
-		{"categorized without LogAttributes", withoutAttributes, true, []string{indexedOnly, levelMetadata}},
+		{"plain", `{job="api"}`, withAttributes, false, []string{indexedLevel, plainMetadata}},
+		{"categorized", `{job="api"}`, withAttributes, true, []string{indexedOnly, mergedMetadata}},
+		{"categorized, a label matched through a column", `{service_name="api"}`, withAttributes, true, []string{indexedMatched, mergedMetadata}},
+		{"plain without LogAttributes", `{job="api"}`, withoutAttributes, false, []string{indexedLevel}},
+		{"categorized without LogAttributes", `{job="api"}`, withoutAttributes, true, []string{indexedOnly, levelMetadata}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,7 +54,7 @@ func TestLogQueryCategorizeLabelsMovesDetectedLevelToMetadata(t *testing.T) {
 				Schema: tc.schema, Start: start, End: start.Add(time.Hour),
 				LogLineLimit: 100, LogLineBackward: true, CategorizeLabels: tc.categorize,
 			}
-			dr, err := (&engine.Engine{Optimizer: optimizer.Default()}).DryRunSQL(context.Background(), l, `{service_name="api"}`)
+			dr, err := (&engine.Engine{Optimizer: optimizer.Default()}).DryRunSQL(context.Background(), l, tc.query)
 			if err != nil {
 				t.Fatalf("DryRunSQL: %v", err)
 			}

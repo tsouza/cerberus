@@ -52,7 +52,8 @@ import (
 // Every pipeline stage runs in the SQL ([lowerPipelineStages]): the line
 // column is the line the last stage leaves, the Attributes column the
 // labels map it leaves — the bare `ResourceAttributes` column when no
-// stage changes the labels — so each row carries the union of
+// stage changes the labels — with the labels the selector matched through a
+// column ([pipelineRow.answeredLabels]), so each row carries the union of
 // stream-selector labels and every label a stage extracted or wrote, and
 // the metadata column the structured metadata it leaves. [toStreamsWithTransform] groups by the projected
 // label set, so unique (resource-label, extracted-key) tuples land in
@@ -81,11 +82,12 @@ func lowerLogQuery(sel syntax.LogSelectorExpr, s schema.Logs, lc lowerCtx) (chpl
 			return nil, err
 		}
 	}
-	attrs := row.labels
 	levelValue := row.level.derived(level, s)
-	if !lc.CategorizeLabels && levelValue != nil {
-		attrs = withDetectedLevel(attrs, levelValue)
+	streamLevel := levelValue
+	if lc.CategorizeLabels {
+		streamLevel = nil
 	}
+	attrs := row.answeredLabels(streamLevel)
 	projections := []chplan.Projection{
 		{Expr: row.line, Alias: LogLineColumn},
 		{Expr: attrs, Alias: sampleAttributesCol},
@@ -146,6 +148,30 @@ func filteredApart(rows *rowLayers, stream *syntax.MatchersExpr, pipeline *synta
 	}
 	filters.nestsAll = rows.nestsFilters()
 	return filters, nil
+}
+
+// answeredLabels is the labels of the stream that answers the row: its labels
+// map, with levelValue as `detected_level` unless it is nil, and with the labels
+// the selector matched through a column, less those the stages deleted.
+func (r pipelineRow) answeredLabels(levelValue chplan.Expr) chplan.Expr {
+	var matched []chplan.Expr
+	asStored, canBeEmpty := r.labelsAsStored(), false
+	for _, m := range r.stream.matched {
+		value := foldConditions(r.reads.record(m.name).value)
+		if asStored && m.column != nil {
+			// The labels map holds the value where the column is empty.
+			value, canBeEmpty = chplan.CloneExpr(m.column), true
+		}
+		if lit, ok := value.(*chplan.LitString); ok && lit.V == "" {
+			continue
+		}
+		matched = append(matched, &chplan.LitString{V: m.name}, value)
+	}
+	if len(matched) > 0 && asStored && !canBeEmpty {
+		// The selector rejects an empty value, and no record has an empty level.
+		return fnCall(chplan.FnMapUpdate, r.labels, fnCall(chplan.FnMap, levelAndColumns(levelValue, matched)...))
+	}
+	return withDetectedLevelAndColumns(r.labels, levelValue, matched)
 }
 
 // logRowMetadata is the structured metadata a log row returns: what the

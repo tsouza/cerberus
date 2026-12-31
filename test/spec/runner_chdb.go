@@ -470,7 +470,8 @@ func runRoundTripSQL(
 		colCount = len(cols)
 	}
 
-	got := scanDecodedRows(t, rows, colCount, rt.RawStrings)
+	result.cells = scanRows(t, rows, colCount)
+	got := decodeRows(result.cells, rt.RawStrings)
 
 	// Coerce expected rows in-place: JSON numbers always decode as
 	// float64; the runner normalizes the actual scan output through
@@ -526,13 +527,13 @@ func prepareSeededQuery(sql string, args []any, seed string) (string, []any, int
 	return query, queryArgs, testsql.ProjectionCount(query)
 }
 
-// scanDecodedRows drains rows into colCount-wide decoded cells.
+// scanRows drains rows into colCount-wide cells, as the driver returns them.
 //
 // It scans into *interface{} so it receives the chdb-go driver's native Go
 // value (string, int64, float64, time.Time, []byte) per
 // chdb/driver/parquet.go's switch table. This sidesteps rows.ColumnTypes()
 // (which panics on Map columns per the chDB driver probe).
-func scanDecodedRows(t *testing.T, rows *sql.Rows, colCount int, rawStrings bool) [][]any {
+func scanRows(t *testing.T, rows *sql.Rows, colCount int) [][]any {
 	t.Helper()
 	var got [][]any
 	for rows.Next() {
@@ -544,16 +545,25 @@ func scanDecodedRows(t *testing.T, rows *sql.Rows, colCount int, rawStrings bool
 		if err := rows.Scan(ptrs...); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		row := make([]any, colCount)
-		for i, v := range cells {
-			row[i] = DecodeCell(v, rawStrings)
-		}
-		got = append(got, row)
+		got = append(got, cells)
 	}
 	if err := testsql.TolerantRowsErr(rows.Err()); err != nil {
 		t.Fatalf("rows.Err: %v", err)
 	}
 	return got
+}
+
+// decodeRows returns rows with every cell in the form [DecodeCell] gives it.
+func decodeRows(rows [][]any, rawStrings bool) [][]any {
+	var out [][]any
+	for _, cells := range rows {
+		row := make([]any, len(cells))
+		for i, v := range cells {
+			row[i] = DecodeCell(v, rawStrings)
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // formatExpectedRows renders a row set in the canonical TXTAR

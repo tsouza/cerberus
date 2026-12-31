@@ -110,7 +110,7 @@ Project ["" AS MetricName, FnMapFilter((k, v) -> (v != ""), FnMap("job", gkey_0,
               Scan(otel_logs)
 -- parity_exempt --
 reason: structured-metadata-unobservable
-detail: seed populates SeverityText (INFO), which upstream's in-process querier discards before the pipeline runs, so `sum by (job, level) (rate({job="api"}[5m]))` would be answered over different data on the two sides
+detail: `sum by (job, level) (rate({job="api"}[5m]))` groups by `level`, which cerberus deliberately reads as `detected_level` and Loki does not: the reference answers one group for all levels, and would with `detected_level` in front of it too
 -- args_optimized --
 [0] string = ""
 [1] string = ""

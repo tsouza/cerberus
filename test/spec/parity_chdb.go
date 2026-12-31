@@ -93,11 +93,13 @@ func newStoredNameIndex() storedNameIndex {
 // whole mechanism exists to prevent.
 var lokiParityEvaluator func(
 	t *testing.T, db *sql.DB, c *Case, q parityQuery,
-) ([]referenceSample, error)
+) (lokiReference, error)
 
 var (
 	errParityDisagreement = errors.New("parity disagreement")
 	errParityRefusal      = errors.New("parity comparison refused")
+	// errLogAnswersDisagree marks a disagreement between two log answers.
+	errLogAnswersDisagree = errors.New("log answers disagree")
 )
 
 func parityDisagreement(err error) error { return fmt.Errorf("%w: %w", errParityDisagreement, err) }
@@ -132,15 +134,21 @@ const (
 	// Loki's own Exec error on a well-formed query, or Tempo's type error
 	// on an attribute the in-process oracle handed it as a plain string.
 	refusalReferenceEvaluation refusalClass = "reference-evaluation-error"
-	// refusalLogStreamAnswer: the reference answered a log query with
-	// streams of lines, which have no sample-shaped correspondence.
-	refusalLogStreamAnswer refusalClass = "log-stream-answer"
+	// refusalSynthesizedDetectedLevel: two log answers compared in full
+	// differ only by the `detected_level` label cerberus synthesises, which
+	// the reference engine cannot carry (ScopeExceptDetectedLevel).
+	refusalSynthesizedDetectedLevel refusalClass = "synthesized-detected-level"
+	// refusalLogQueryReadsLevel: the log answers disagree, and the query
+	// reads `detected_level`, whose value the reference engine never has.
+	refusalLogQueryReadsLevel refusalClass = "log-query-reads-detected-level"
+	// refusalEmptyLogAnswer: neither engine answers a line to a log query
+	// over a seed that holds some.
+	refusalEmptyLogAnswer refusalClass = "empty-log-answer"
 	// refusalSeedNotStreams: the logs seed lacks a column every Loki
 	// stream needs (Timestamp, Body, ResourceAttributes).
 	refusalSeedNotStreams refusalClass = "seed-not-loki-streams"
 	// refusalOpaqueColumn: the logs seed populates a column upstream's
-	// in-process querier never shows its engine (LogAttributes,
-	// SeverityText).
+	// in-process querier never shows its engine (LogAttributes).
 	refusalOpaqueColumn refusalClass = "opaque-column-seeded"
 	// refusalNarrowingSection: the TraceQL fixture's `search_limit:` binds on
 	// the reference answer, which upstream truncates in its fetch layer.
@@ -204,9 +212,14 @@ func refusalClassOf(err error) (class refusalClass, ok bool) {
 // disagreement for a reason that promises a refusal, is a fixture citing
 // the wrong reason — the obstacle it names is not the one that stopped the
 // comparison — and fails the check rather than keeping the exemption live.
+//
+// logDisagreementIsADefect narrows disagreement to an answer of samples: two
+// log answers that disagree then prove nothing but the refusals do, so a
+// wrong log answer cannot be exempted under the reason.
 type exemptionEvidence struct {
-	disagreement bool
-	refusals     []refusalClass
+	disagreement             bool
+	logDisagreementIsADefect bool
+	refusals                 []refusalClass
 }
 
 // exemptionEvidenceByReason pairs every reason in parityExemptReasons with
@@ -218,8 +231,8 @@ type exemptionEvidence struct {
 //     duplicate-span-seed, structured-metadata-unobservable's seeded face)
 //     is proven by the refusal that reads that seed fact back;
 //   - a reason about the COMPARATOR's reach (no-comparable-oracle,
-//     emitted-sql-only, rejection-only, log-query-answer) by the refusal
-//     naming the shape it cannot read;
+//     emitted-sql-only, rejection-only) by the refusal naming the shape it
+//     cannot read;
 //   - a reason about the REFERENCE ENGINE (reference-intrinsic-unsupported,
 //     reference-rejected-query, reference-pipeline-error) by the engine's
 //     own rejection or failed evaluation; oracle-untyped-attributes, whose obstacle is a value the
@@ -229,8 +242,14 @@ type exemptionEvidence struct {
 //     (reference-fetch-layer, reference-sharded-path-only,
 //     trace-longer-than-lookback, oracle-untyped-attributes,
 //     nondeterministic-selection,
-//     structured-metadata-unobservable's detected_level face) by an actual
-//     disagreement, plus the refusals that same mechanism produces first.
+//     structured-metadata-unobservable's detected_level face in a metric
+//     answer) by an actual disagreement, plus the refusals that same
+//     mechanism produces first. A log answer that disagrees proves
+//     structured-metadata-unobservable only when the query reads the level.
+//
+// refusalSynthesizedDetectedLevel proves no reason: a fixture whose only
+// difference is that label enrols with `scope: except-detected-level`, and
+// exemptionVerdict reports it as a stale exemption whatever the reason.
 var exemptionEvidenceByReason = map[string]exemptionEvidence{
 	ReasonNondeterministicSelection: {
 		disagreement: true, refusals: []refusalClass{refusalOrderSensitiveReference},
@@ -239,13 +258,13 @@ var exemptionEvidenceByReason = map[string]exemptionEvidence{
 		refusals: []refusalClass{refusalNonSampleProjection, refusalNonSpanProjection},
 	},
 	ReasonRejectionOnly:     {refusals: []refusalClass{refusalNoRoundTrip}},
-	ReasonVacuousEmptyInput: {refusals: []refusalClass{refusalEmptySeedForSelector}},
+	ReasonVacuousEmptyInput: {refusals: []refusalClass{refusalEmptySeedForSelector, refusalEmptyLogAnswer}},
 	ReasonDuplicateTimestampSeed: {
 		refusals: []refusalClass{refusalConflictingDuplicateTimestamp},
 	},
-	ReasonLogQueryAnswer: {refusals: []refusalClass{refusalLogStreamAnswer}},
 	ReasonStructuredMetadataUnobservable: {
-		disagreement: true, refusals: []refusalClass{refusalOpaqueColumn},
+		disagreement: true, logDisagreementIsADefect: true,
+		refusals: []refusalClass{refusalOpaqueColumn, refusalLogQueryReadsLevel},
 	},
 	ReasonReferenceShardedPathOnly: {disagreement: true},
 	ReasonReferenceFetchLayer: {
@@ -350,22 +369,19 @@ func exemptionVerdict(c *Case, exemption *ParityExempt, p *Parity, comparisonErr
 			c.Name, exemption.Reason, exemption.Detail, p.Oracle, p.Endpoint,
 		)
 	}
+	if class, ok := refusalClassOf(comparisonErr); ok && class == refusalSynthesizedDetectedLevel {
+		return fmt.Errorf(
+			"fixture %s has a stale `parity_exempt:` declaration (%s: %s): its log answer now "+
+				"agrees with the reference engine but for the synthesised `detected_level` label; "+
+				"replace the exemption with `parity:` enrollment under `scope: %s`: %w",
+			c.Name, exemption.Reason, exemption.Detail, ScopeExceptDetectedLevel, comparisonErr,
+		)
+	}
 	evidence, known := exemptionEvidenceByReason[exemption.Reason]
 	if !known {
 		return fmt.Errorf(
 			"fixture %s: exemption reason %q has no liveness evidence declared in exemptionEvidenceByReason",
 			c.Name, exemption.Reason,
-		)
-	}
-	if errors.Is(comparisonErr, errParityDisagreement) {
-		if evidence.disagreement {
-			return nil
-		}
-		return fmt.Errorf(
-			"fixture %s: `parity_exempt:` cites the wrong reason: %s promises a comparator refusal "+
-				"(%v), but the comparison RAN and disagreed — the obstacle this exemption names is not "+
-				"what stops the comparison; declare the reason that does, or fix the divergence: %w",
-			c.Name, exemption.Reason, evidence.refusals, comparisonErr,
 		)
 	}
 	if class, ok := refusalClassOf(comparisonErr); ok {
@@ -379,6 +395,18 @@ func exemptionVerdict(c *Case, exemption *ParityExempt, p *Parity, comparisonErr
 			c.Name, exemption.Reason, evidence.refusals,
 			map[bool]string{true: " or an actual disagreement", false: ""}[evidence.disagreement],
 			class, comparisonErr,
+		)
+	}
+	if errors.Is(comparisonErr, errParityDisagreement) {
+		isLog := errors.Is(comparisonErr, errLogAnswersDisagree)
+		if evidence.disagreement && (!isLog || !evidence.logDisagreementIsADefect) {
+			return nil
+		}
+		return fmt.Errorf(
+			"fixture %s: `parity_exempt:` cites the wrong reason: %s promises a comparator refusal "+
+				"(%v), but the comparison RAN and disagreed — the obstacle this exemption names is not "+
+				"what stops the comparison; declare the reason that does, or fix the divergence: %w",
+			c.Name, exemption.Reason, evidence.refusals, comparisonErr,
 		)
 	}
 	return fmt.Errorf("fixture %s: exemption liveness check could not run: %w", c.Name, comparisonErr)
@@ -442,6 +470,13 @@ func runParity(t *testing.T, c *Case, p *Parity, eval ParityEval, roundTrip Roun
 		)
 	}
 
+	if p.Scope == ScopeExceptDetectedLevel && p.Oracle != OracleLoki {
+		return fmt.Errorf(
+			"fixture %s declares `scope: %s`, which applies to a LogQL log query only, but its "+
+				"oracle is %q", c.Name, ScopeExceptDetectedLevel, p.Oracle,
+		)
+	}
+
 	// Tempo's spanset pipeline has no evaluation instant and compares the
 	// set of matched SPANS, not a sample stream, so it does not fit the
 	// sample-shaped dispatch below. runTempoParity owns its own chDB
@@ -485,7 +520,21 @@ func runParity(t *testing.T, c *Case, p *Parity, eval ParityEval, roundTrip Roun
 					"`-tags chdb,agpl_oracle,chdb_agpl_oracle`", c.Name, p.Oracle,
 			)
 		}
-		got, err = lokiParityEvaluator(t, db, c, q)
+		var ref lokiReference
+		if ref, err = lokiParityEvaluator(t, db, c, q); err == nil && ref.logQuery {
+			err = compareLogStreams(c, p, roundTrip.projectionColumns, roundTrip.cells, ref.streams)
+			if ref.readsLevel && errors.Is(err, errParityDisagreement) {
+				return parityRefusal(refusalLogQueryReadsLevel, err)
+			}
+			return err
+		}
+		got = ref.samples
+		if err == nil && p.Scope == ScopeExceptDetectedLevel {
+			return fmt.Errorf(
+				"fixture %s declares `scope: %s`, which applies to a LogQL log query only, but its "+
+					"query is a metric query", c.Name, ScopeExceptDetectedLevel,
+			)
+		}
 	default:
 		return fmt.Errorf("oracle %q has no runner in this lane", p.Oracle)
 	}

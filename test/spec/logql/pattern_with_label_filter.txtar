@@ -147,9 +147,10 @@ Project [Body AS Line, FnMapMerge(_logql_labels_0, FnMapFilter((k, v) -> (v != "
             Project [Body, LogAttributes, ResourceAttributes, SeverityNumber, SeverityText, Timestamp, FnSubstring(Body, (FnNullIf(FnStringPosition(Body, " ", FnIf(((Body != "") AND FnStartsWith(Body, "")), FnToNullable(FnToUInt64(1)), NULL)), 0) + 1), FnIfNull((FnNullIf(FnStringPosition(Body, " ", (FnNullIf(FnStringPosition(Body, " ", FnIf(((Body != "") AND FnStartsWith(Body, "")), FnToNullable(FnToUInt64(1)), NULL)), 0) + 1)), 0) - (FnNullIf(FnStringPosition(Body, " ", FnIf(((Body != "") AND FnStartsWith(Body, "")), FnToNullable(FnToUInt64(1)), NULL)), 0) + 1)), FnLength(Body))) AS _logql_labels_0_cap1]
               Filter predicate=(ResourceAttributes["job"] = "api")
                 Scan(otel_logs)
--- parity_exempt --
-reason: log-query-answer
-detail: log query `{job="api"} | pattern "<_> <level> <msg>" | level="error"` answers with log lines: the reference returns logqlmodel.Streams and cerberus the log rows (line, labels, timestamp, structured metadata) its lowering projects, which have no element-wise correspondence
+-- parity --
+oracle: loki
+endpoint: /api/v1/query_range
+scope: except-detected-level
 -- args_optimized --
 [0] string = ""
 [1] string = "detected_level"

@@ -60,7 +60,7 @@ func emptyLabelTable(t *testing.T, records []emptyLabelRecord, line func(emptyLa
 			streams = append(streams, oracle.Stream{Labels: lbls})
 		}
 		s := &streams[byLabels[key]]
-		s.Entries = append(s.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line(r)})
+		s.Entries = append(s.Entries, oracle.Entry{TNanos: at.UnixNano(), Line: line(r)})
 	}
 	return logsTable(t, rows), streams
 }
@@ -216,7 +216,7 @@ func TestUnwrappedSeriesOfAMatchedColumnDifferInAnEmptyLabel(t *testing.T) {
 		for i, line := range []string{`{"n":"1","p":""}`, `{"n":"2"}`, `{"n":"4","p":"a"}`} {
 			at := seriesKeyStart.Add(time.Duration(i) * time.Second)
 			rows = append(rows, logRow(at, map[string]string{"TraceId": trace}, "info", line, map[string]string{"job": "web"}, nil))
-			s.Entries = append(s.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: line})
+			s.Entries = append(s.Entries, oracle.Entry{TNanos: at.UnixNano(), Line: line})
 		}
 		streams = append(streams, s)
 	}
