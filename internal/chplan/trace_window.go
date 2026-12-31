@@ -317,6 +317,19 @@ func readsTraces(n Node) bool {
 	return numbering || isRelation(n)
 }
 
+// walksTraces reports whether n walks traces span by span from where a walk
+// starts: a `>>` or `<<` relation, negated and union forms included, or a
+// nested-set numbering. A direct relation climbs from the spans it pairs.
+func walksTraces(n Node) bool {
+	switch v := n.(type) {
+	case *StructuralJoin:
+		return v.Op.Positive() == StructuralDescendant || v.Op.Positive() == StructuralAncestor
+	case *NestedSetAnnotate:
+		return true
+	}
+	return false
+}
+
 // maxAnswerTraceOperands is the most operands answerTraces reads the
 // predicates of. Every walk of a statement writes them out, so past this many
 // it reads the traces with any span in the statement window instead, which
@@ -332,7 +345,7 @@ func (t *traceWindower) confineRelation(v *StructuralJoin) {
 		return
 	}
 	partnerWalks := holds(v.Left, readsTraces) || v.Op.IsUnion() && holds(v.Right, readsTraces)
-	recursive := v.Op.Positive() == StructuralDescendant || v.Op.Positive() == StructuralAncestor
+	recursive := walksTraces(v)
 	if !partnerWalks && !recursive {
 		return
 	}
@@ -439,7 +452,15 @@ func (t *traceWindower) answerOperands(n Node, operands *[]*Filter) (traceID str
 		}
 		return t.answerOperands(v.Input, operands)
 	case *Project:
-		if !v.passesColumn(t.window.TimestampColumn) {
+		if !v.passesColumn(t.window.TimestampColumn) && !t.rows.Equal(t.trace) {
+			return "", false
+		}
+		return t.answerOperands(v.Input, operands)
+	case *Aggregate:
+		// A folded row lies at no span's instant, so whether it is inside the
+		// Rows window does not follow from its spans, unless every span the
+		// statement reads of a trace is.
+		if !t.rows.Equal(t.trace) {
 			return "", false
 		}
 		return t.answerOperands(v.Input, operands)

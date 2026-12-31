@@ -70,6 +70,7 @@ func CloneNode(n Node) Node {
 		c.Rank = CloneNode(v.Rank)
 		c.Complement = CloneNode(v.Complement)
 		c.Chosen = slices.Clone(v.Chosen)
+		c.Overlapping = cloneExpr(v.Overlapping)
 		return &c
 	case *Project:
 		c := *v

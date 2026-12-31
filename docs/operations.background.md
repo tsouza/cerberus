@@ -754,9 +754,17 @@ against 208 KB for the ranking and drain alone and the 262,144-byte limit.
 Sent apart, a plain search whose window fills the limit sends the same
 statement as a search with no complement.
 
-Wherever the complement is chosen, its statement reads it once, into a
-scalar of its ranked traces (`_cerberus_candidates`), whose ids the overlap
-test and the final choice both read. Reading the complement for its rows and
+The statement that chooses from the complement writes it once. A complement
+that walks traces, through a `>>` or `<<` relation or a nested-set numbering,
+is read where the choice is made: ClickHouse evaluates a scalar holding a
+recursive CTE again at each reference. Its walks start only in the traces that
+overlap the window and hold a span its answer operand matches, a set read from
+the spans table alone, and the choice applies the same test. Every other
+complement is a scalar of its ranked traces (`_cerberus_candidates`), whose
+ids the overlap test and the final choice both read. That includes a direct
+relation: it climbs from the spans it pairs, so finding every overlapping
+trace its answer operand matches first would cost more than a selective one
+does. Reading the complement for its rows and
 again as the overlap test's candidates wrote it twice, which put a tall `~`
 chain's complement statement at the size cap past the statement-size bound
 (324 KB), and a relation ClickHouse inlines at each reference evaluates it
