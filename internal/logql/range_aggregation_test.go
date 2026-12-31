@@ -227,7 +227,7 @@ func TestLowerRangeAggregationMatrixShapeUnwrap(t *testing.T) {
 //
 // The fix strips the unwrap target via `MapWithoutKeys{...,
 // [unwrapIdent]}` against the parser-merged labels, which the row stage
-// defines as a column of its own (see [mergedLabelsColumn]). CH's
+// defines as a column of its own (see [rowLayers]). CH's
 // "Recursive lambda (UNSUPPORTED_METHOD)" error fires when the strip's
 // `mapFilter` source is itself a `mapApply`-bearing expression (e.g.
 // `logfmtMergeLabels`), so reading a column there is load-bearing — pin
@@ -329,59 +329,21 @@ func TestLowerRangeAggregationUnwrapStripsTargetFromIdentity(t *testing.T) {
 	}
 }
 
-// TestIsMatrixRangeWindowWalksNestedAggregation pins the
-// nested-aggregation traversal in [bottomsOutAtMatrixRangeWindow]: the helper
-// MUST walk through `*chplan.Aggregate` so the outer
-// `lowerVectorAggregation` recognises `max(avg by (level)
-// (avg_over_time(...)))` and friends as matrix-shape inputs. The
-// inner aggregation wraps its Aggregate in a Project that
-// re-projects bucket_ts to TimeUnix — without the Aggregate case,
-// the helper returns false at the inner Aggregate boundary and the
-// outer aggregation drops the per-anchor bucket from GROUP BY,
-// collapsing the matrix into a single row. The user-facing symptom
-// is `test endpoint returned empty` on
-// the upstream LogQL corpus's exhaustive/unwrap-aggregations.yaml
-// nested-aggregation case (the only remaining cerberus-side Loki
-// compat failure post-#577 / #574 / #578).
-func TestIsMatrixRangeWindowWalksNestedAggregation(t *testing.T) {
+// TestMatrixBucketColumn: the bucket of a matrix window is its anchor, and the one
+// of an offset window its TimestampColumn, the anchor re-anchored onto the request
+// grid.
+func TestMatrixBucketColumn(t *testing.T) {
 	t.Parallel()
-
-	// Build the minimal nested-aggregation shape: a matrix RangeWindow
-	// wrapped in an Aggregate wrapped in a Project (the canonical
-	// [wrapVectorAggregateForSample] output the outer aggregation
-	// consumes as input). The Project alone, the Aggregate alone, and
-	// the full nest must each report true so the helper covers every
-	// depth between bare RangeWindow and a multi-deep stack.
-	rw := &chplan.RangeWindow{Func: "avg_over_time", OuterRange: time.Hour}
-	agg := &chplan.Aggregate{Input: rw, GroupBy: []chplan.Expr{&chplan.ColumnRef{Name: "anchor_ts"}}, GroupByAliases: []string{"bucket_ts"}}
-	proj := &chplan.Project{Input: agg, Projections: []chplan.Projection{{Expr: &chplan.ColumnRef{Name: "bucket_ts"}, Alias: "TimeUnix"}}}
-
-	if !bottomsOutAtMatrixRangeWindow(proj) {
-		t.Errorf("bottomsOutAtMatrixRangeWindow(Project(Aggregate(RangeWindow))) = false, want true — nested-aggregation matrix shape lost")
-	}
-	if !bottomsOutAtMatrixRangeWindow(agg) {
-		t.Errorf("bottomsOutAtMatrixRangeWindow(Aggregate(RangeWindow)) = false, want true — Aggregate case missing from helper")
-	}
-	if !bottomsOutAtMatrixRangeWindow(rw) {
-		t.Errorf("bottomsOutAtMatrixRangeWindow(RangeWindow{OuterRange>0}) = false, want true — base case regressed")
-	}
-
-	// matrixBucketExpr must dispatch on plan depth: a bare RangeWindow
-	// (or a value-shape Project/Filter over one) surfaces `anchor_ts`;
-	// once an Aggregate is in the stack the wrap Project re-aliases
-	// the bucket to `TimeUnix` and `anchor_ts` is no longer in scope.
-	// An offset RangeWindow's bucket is its TimestampColumn, the anchor
-	// re-anchored onto the request grid.
+	matrix := &chplan.RangeWindow{Func: "count_over_time", OuterRange: time.Hour, TimestampColumn: "Timestamp"}
 	shifted := &chplan.RangeWindow{Func: "count_over_time", OuterRange: time.Hour, Offset: 5 * time.Minute, TimestampColumn: "Timestamp"}
 	for _, tc := range []struct {
 		name string
 		plan chplan.Node
 		want chplan.Expr
 	}{
-		{"RangeWindow", rw, &chplan.ColumnRef{Name: "anchor_ts"}},
+		{"RangeWindow", matrix, &chplan.ColumnRef{Name: "anchor_ts"}},
 		{"Filter(RangeWindow offset)", &chplan.Filter{Input: shifted}, &chplan.ColumnRef{Name: "Timestamp"}},
-		{"Aggregate(RangeWindow)", agg, &chplan.ColumnRef{Name: "TimeUnix"}},
-		{"Project(Aggregate(RangeWindow))", proj, &chplan.ColumnRef{Name: "TimeUnix"}},
+		{"Project(RangeWindow offset)", &chplan.Project{Input: shifted}, &chplan.ColumnRef{Name: "Timestamp"}},
 	} {
 		if got := matrixBucketExpr(tc.plan); !got.Equal(tc.want) {
 			t.Errorf("matrixBucketExpr(%s) = %#v, want %#v", tc.name, got, tc.want)
@@ -390,12 +352,11 @@ func TestIsMatrixRangeWindowWalksNestedAggregation(t *testing.T) {
 }
 
 // TestLowerVectorAggregationNestedMatrixBucketsOnTimeUnix pins the
-// downstream effect of [bottomsOutAtMatrixRangeWindow] + [matrixBucketExpr]:
-// when the outer aggregation lowers
+// step column of an aggregation over an aggregation ([logSampleColumns]): when the outer aggregation lowers
 // `max(avg by (level) (avg_over_time(...)))` in range mode, the
 // emitted SQL MUST GROUP BY `TimeUnix` (not `anchor_ts`, which is no
 // longer in scope past the inner Aggregate's projection). A regression
-// that re-introduces the bare RangeWindow check would emit either no
+// that asks for a bare RangeWindow alone would emit either no
 // bucket GROUP BY (collapsing the matrix) or reference `anchor_ts`
 // (CH error: unknown column).
 func TestLowerVectorAggregationNestedMatrixBucketsOnTimeUnix(t *testing.T) {
@@ -533,12 +494,7 @@ func TestLowerRangeAggregationExtendsMatcherWindowByIntervalPlusOffset(t *testin
 // The fixture is `sum by (category) (count_over_time({app="api"}[5m]))`:
 // NO parser stage and NO unwrap, so the labels map is the bare
 // `ColumnRef(ResourceAttributes)`; the outer `by (category)` names a
-// non-top-level label, which carries execution past the first guard of
-// [mergedLabelsColumn] to the second. The guard mutants themselves die
-// in the direct [mergedLabelsColumn] tests
-// (parser_merge_materialise_mutation_test.go): on this fixture the
-// merged map and the raw column are the same column, so the emitted SQL
-// cannot tell them apart.
+// non-top-level label, which [pipelineRow.groupedValue] resolves.
 func TestLowerRangeAggregationOuterByWithoutParserReadsRawColumn(t *testing.T) {
 	t.Parallel()
 
@@ -712,7 +668,7 @@ func TestLowerRangeAggregationUnwrapPostFilterPreservesStreamSelector(t *testing
 //	for _, label := range e.Grouping.Groups {
 //	    args = append(args,
 //	        &chplan.LitString{V: label},
-//	        levelAwareRangeGroupKey(label, s, newLevelValue),
+//	        value,
 //	    )
 //	}
 //
@@ -758,7 +714,7 @@ func TestRangeAggregationGroupByEmitsLabelKeyAndValuePairs(t *testing.T) {
 		t.Fatalf("fixture invalid: Grouping=%v Groups=%v", ra.Grouping, ra.Grouping)
 	}
 
-	got, err := rangeAggregationGroupBy(ra, s, &chplan.ColumnRef{Name: s.ResourceAttributesColumn},
+	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), &chplan.ColumnRef{Name: s.ResourceAttributesColumn}, nil,
 		func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
@@ -793,7 +749,7 @@ func assertRangeGroupByMapShape(t *testing.T, got chplan.Expr, ra *syntax.RangeA
 
 	// Every odd-indexed arg MUST be the label literal at its index/2
 	// position; every even-indexed arg MUST be the value expression
-	// (non-LitString, since [levelAwareRangeGroupKey] returns a
+	// (non-LitString, since [pipelineRow.groupedValue] returns a
 	// MapAccess / multiIf wrap, never a bare literal).
 	for i, label := range ra.Grouping.Groups {
 		keyIdx := i * 2
@@ -850,7 +806,7 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		Map:  &chplan.ColumnRef{Name: unwrapLabelsAlias},
 		Keys: []string{"latency"},
 	}
-	got, err := rangeAggregationGroupBy(ra, s, identityBase,
+	got, err := rangeAggregationGroupBy(ra, newPipelineRow(s), identityBase, nil,
 		func() chplan.Expr { return levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)) })
 	if err != nil {
 		t.Fatalf("rangeAggregationGroupBy: %v", err)
@@ -864,15 +820,11 @@ func TestRangeAggregationGroupByWithoutStripsFromIdentityBase(t *testing.T) {
 		t.Errorf("MapWithoutKeys.Keys = %v, want [pod]", mwk.Keys)
 	}
 
-	// The stripped map MUST be the detected_level-wrapped identityBase
-	// (a mapConcat FuncCall whose first arg is identityBase), so the
-	// parser-extracted labels survive into the series identity and an
-	// enclosing `by (level)` still resolves the severity dimension.
-	wrap, ok := mwk.Map.(*chplan.FuncCall)
-	if !ok || wrap.Fn != chplan.FnMapMerge {
-		t.Fatalf("MapWithoutKeys.Map = %T (%v), want mapConcat FuncCall wrapping identityBase", mwk.Map, mwk.Map)
-	}
-	if len(wrap.Args) == 0 || !wrap.Args[0].Equal(identityBase) {
-		t.Errorf("mapConcat first arg != identityBase — `without` is not stripping from the full series identity")
+	// The stripped map MUST be the label set of identityBase with the level
+	// ([labelSetOf]), so the parser-extracted labels survive into the series
+	// identity and an enclosing `by (level)` still resolves the severity
+	// dimension.
+	if want := labelSetOf(identityBase, levelAfterPipeline(t, ra.Left.Left, detectedLevelExpr(s)), nil); !mwk.Map.Equal(want) {
+		t.Errorf("MapWithoutKeys.Map = %v, want the label set of identityBase", mwk.Map)
 	}
 }

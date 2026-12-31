@@ -15,30 +15,30 @@ import (
 // arrangement a reordering server reads cannot move the statements of a
 // fleet that keeps WHERE order.
 var levelFilterInWhereOrderDigests = map[string]string{
-	`sum(count_over_time({job="jsonapp"} | detected_level="unknown" [5m]))`:                                               "d6ffc238ca94d1eaba6550c6c15c9b73081627d84aa608077955317ba16cf03f",
-	`sum(count_over_time({job="jsonapp"} | detected_level="info" or detected_level="unknown" [5m]))`:                      "f0b95a593bdc764d71db30be85ad8b406835d160a3c4154e617573eb28abd9cc",
-	`sum(count_over_time({job="jsonapp"} | detected_level!="info" [5m]))`:                                                 "f3a4b6bd9b1adc209b81d522d7a54879f0bb7cdf72e4d72743b68d3786d72618",
-	`sum(count_over_time({job="jsonapp"} | detected_level=~"unknown" [5m]))`:                                              "e8fe16d567e6d9bb35d9b4da51e666e220dd15faac6ecdb9c9092500de9a68a7",
-	`sum(count_over_time({job="jsonapp"} | detected_level!~"unknown" [5m]))`:                                              "22ce44c9b0e2ee092aa96481a2733ac27633d9134a405ea59a823ab805d90a09",
-	`sum(count_over_time({job="jsonapp"} | detected_level="unknown" |= "req" [5m]))`:                                      "38de428e5e1b88b74b3b6d43212bdf7564fe6344b66a2066695a71412bef9556",
-	`sum(count_over_time({service_name="web-server"} | detected_level="error" |= "error" [5m]))`:                          "e51bfefb4228e136dbe09df2bc9383863ec61306fd67c98c0b78fb27893f3b32",
-	`sum(count_over_time({service_name="tempo"} | detected_level=~"error|fatal" |= "request" [5m]))`:                      "0ae7fd3544f5ce0ed127c9c037cb69638377335ab9328acba8a42cd52cf90685",
-	`sum(count_over_time({service_name="web-server"} | detected_level!="info" |= "error" [5m]))`:                          "43165fe89bb4826bbc5b3cee901630a6c0d92dbe447682d2b06509970338498f",
-	`sum(count_over_time({service_name="tempo"} | detected_level!~"info|debug" |= "request" [5m]))`:                       "c309f13573a48a8ec353fc7358487f41262f0262383dbff4712957fb3d011893",
-	`sum(count_over_time({service_name="web-server"} | detected_level="error" or detected_level="warn" |= "error" [5m]))`: "c695919063dcf61690bcb7f195e42aaae444fe0f84040c177207cb55ac753117",
-	`sum(count_over_time({service_name="web-server"} |= "error" | detected_level="error" [5m]))`:                          "1b9ba27e6e4f2f622ecf5044e085ebe03d4019ef8c64052b6f45c518831aefe0",
-	`sum by (detected_level) (count_over_time({service_name="web-server"} | detected_level=~"warn|error" [5m]))`:          "860f8d65ce33ae00dcbcc65c9b078a3a63a2f332395f502f6dc01fafce648677",
-	`sum(count_over_time({service_name="web-server"} | detected_level="error" | json | status >= 400 [5m]))`:              "a9fe4e659a77e3eef533aac2bc3727af5fbc6a8ed8417c694a4603be9ef9ef57",
-	`sum(count_over_time({service_name="web-server"} | detected_level="error" | logfmt | status >= 400 [5m]))`:            "e261e24604b67ab8342938085c176c3d2d7b2a8394e94985e45cec8637645540",
-	`sum(rate({service_name="tempo"} | detected_level=~"error|fatal" |= "status=500" [1m]))`:                              "8990ed3507782bcde0ec22be90420e2c2bb5ee25ddeb883b91653118dfe54b72",
+	`sum(count_over_time({job="jsonapp"} | detected_level="unknown" [5m]))`:                                               "42ef4fe97928d8b74a929b60c082043f24802cdd0090da72ac120bbbfda712ed",
+	`sum(count_over_time({job="jsonapp"} | detected_level="info" or detected_level="unknown" [5m]))`:                      "0f17fbca6686222ef5dc9764ef8fe6d7f477c60da2bda4adb63499c46f8a4431",
+	`sum(count_over_time({job="jsonapp"} | detected_level!="info" [5m]))`:                                                 "7e6ae61bfa1abc5e1ebcf88b7ca8bb9c8b8daf14265364dccc6382a8b554b44e",
+	`sum(count_over_time({job="jsonapp"} | detected_level=~"unknown" [5m]))`:                                              "770a9bbb1d4124b50c12d629ed33bf0b9e45a8849ad80520b81147e00641956e",
+	`sum(count_over_time({job="jsonapp"} | detected_level!~"unknown" [5m]))`:                                              "e8715b185afbe5d4eea0a2a73403d7b1d7579e5200c44719c5b6b4524cd57e99",
+	`sum(count_over_time({job="jsonapp"} | detected_level="unknown" |= "req" [5m]))`:                                      "94b8c2ad50b4eb7c74e55e9db4396b99818ac1a603b0accb74a2f077c3ca11e6",
+	`sum(count_over_time({service_name="web-server"} | detected_level="error" |= "error" [5m]))`:                          "7085c00a4e28ce744bff0206eb6f9805deda75e8ff922fb642621b14745d696f",
+	`sum(count_over_time({service_name="tempo"} | detected_level=~"error|fatal" |= "request" [5m]))`:                      "3ea65e19172575ad14e9818ea8fe7b3b1f057171daa9f7d2b0c41b0721ebddb1",
+	`sum(count_over_time({service_name="web-server"} | detected_level!="info" |= "error" [5m]))`:                          "78d3cf96f90ec3e90779a1bb601ac0c2983207aacba49ad409fab7ade36cbf95",
+	`sum(count_over_time({service_name="tempo"} | detected_level!~"info|debug" |= "request" [5m]))`:                       "d7d5717ef1282983ed6a034b94635dc692a6177394e1dd4cab6c73d98cb5a962",
+	`sum(count_over_time({service_name="web-server"} | detected_level="error" or detected_level="warn" |= "error" [5m]))`: "0e5eef6d90a4fbc6f04a76d379abfc74c98381f1b9997eb6b49e4e308b51dd86",
+	`sum(count_over_time({service_name="web-server"} |= "error" | detected_level="error" [5m]))`:                          "2f01e2cee6ba15cacadc626c79eec4b7e0f5481eb6174f9ceae8835dc917c99e",
+	`sum by (detected_level) (count_over_time({service_name="web-server"} | detected_level=~"warn|error" [5m]))`:          "35090da9c632af25e50d8d529882a64cbb9f43db3ffa131d0aec4c4d535a6fb5",
+	`sum(count_over_time({service_name="web-server"} | detected_level="error" | json | status >= 400 [5m]))`:              "6ffe248783cee5a68c4fef8509e829ba62bf74a109e4a25ad22e31e4ade12bae",
+	`sum(count_over_time({service_name="web-server"} | detected_level="error" | logfmt | status >= 400 [5m]))`:            "bc311d11026d7eb5a968d175b761ba2e7ba2ca1e7dc00decd7df3c883d73c671",
+	`sum(rate({service_name="tempo"} | detected_level=~"error|fatal" |= "status=500" [1m]))`:                              "760f0cc1eb7b4d042cf4659e3b87a3d3abb63456fbe31a197bfe86f098554e25",
 	`sum(count_over_time({service_name="tempo"} | logfmt | detected_level="error" [5m]))`:                                 "3f104474442fa77ad86649409a9070e0240f3f5ce695e14df1e1c23891104ebb",
-	`count(sum_over_time({service_name="tempo"} | detected_level="error" | logfmt | unwrap spans | status > 100 [5m]))`:   "57586db784516efb3097d47d3d86fb2494daa11d30d3179c0beb6095856a5aeb",
-	`sum(count_over_time({job="wide"} | detected_level="fatal" | tenant!="t7" [5m]))`:                                     "40617b97a161442ffa878fad837682612fd74e0f3f11cd8d73b1a4b706757372",
-	`sum(count_over_time({job="wide"} | detected_level="error" | tenant!="t7" |= "status=500" [5m]))`:                     "79e6304cf14b10509323ec127c5ad04e0af3d6184f9eebcb02db5b80366c0576",
-	`sum(count_over_time({job="wide"} | detected_level="error" | route="/api/r7" [5m]))`:                                  "e62969c43e43afecbef8f66d4ab90157c25e4aea0f823f9666b49ab3b59f91ad",
-	`sum(count_over_time({job="wide"} | detected_level=~"err.*" |= "error" [5m]))`:                                        "d02795bf5abf612ab6d3f3d5be6292f27e484c6e97b9d3ce10f669857ff44d33",
-	`sum(count_over_time({job="wide"} | tenant="t7" |= "status=500" [5m]))`:                                               "80361d5438a2cbbee5c7caae0a0a821ff11803b2f42a0271465d663d984e7155",
-	`sum(count_over_time({job="wide"} | tenant!="t7" [5m]))`:                                                              "377714d2410c29aa08dc1dbe58ca52d2390522324083c23b4a9f337d681b9fdb",
+	`count(sum_over_time({service_name="tempo"} | detected_level="error" | logfmt | unwrap spans | status > 100 [5m]))`:   "be708da88150e4b279805ef94bd7322d29f21cb96aad5fee5cf1f422f56e7f66",
+	`sum(count_over_time({job="wide"} | detected_level="fatal" | tenant!="t7" [5m]))`:                                     "06bf3479fa09dc9b21d31a365685d48497eefa5ad21430a1cffd5dc6163dcfb3",
+	`sum(count_over_time({job="wide"} | detected_level="error" | tenant!="t7" |= "status=500" [5m]))`:                     "c24ed9d3f7b2bcbd15ed19f1376b57ac9a354adf8ab32546abe0681fc874d08e",
+	`sum(count_over_time({job="wide"} | detected_level="error" | route="/api/r7" [5m]))`:                                  "6fab108edac489e24265ffe9a9c429629c137f719f42957ca37f0354fc20fa51",
+	`sum(count_over_time({job="wide"} | detected_level=~"err.*" |= "error" [5m]))`:                                        "1e4ccfe8893f025ad81f0d3d6884aa83f26acf564dacb969593b614c2cb2a2a2",
+	`sum(count_over_time({job="wide"} | tenant="t7" |= "status=500" [5m]))`:                                               "cc15b82c9ff4101fd847a96065715ed68b31af212483ed0170975db81e32260f",
+	`sum(count_over_time({job="wide"} | tenant!="t7" [5m]))`:                                                              "78e5666ba73871d26267a729a3c7f26137c3f2e257e1ede38c533fee0ad52e83",
 }
 
 // TestRangeAggregationInWhereOrderStatementsArePinned pins the statement
@@ -67,5 +67,26 @@ func TestLevelFilterUnderScanOrder(t *testing.T) {
 	sql, _ := rangeAggregationSQLUnder(t, query, chplan.SchemaStrategies{PrewhereInWhereOrder: true})
 	if !strings.Contains(sql, "`otel_logs` WHERE ?)") {
 		t.Errorf("the statement is\n%s\nwant its level filter to match no row", sql)
+	}
+}
+
+// TestSeriesLevelIsOneColumn pins that the level of a series and the one of the
+// record it falls back to are one column, as ClickHouse analyses every SELECT of
+// a statement, and two where a filter or a grouping reads the record's own.
+func TestSeriesLevelIsOneColumn(t *testing.T) {
+	t.Parallel()
+	const own = "AS `_logql_projected_level`"
+	for query, two := range map[string]bool{
+		`count_over_time({service_name="a"}[5m])`:                                            false,
+		`sum_over_time({service_name="a"} | logfmt | unwrap n [5m])`:                         false,
+		`avg_over_time({job="a"} | logfmt | unwrap n [5m]) by (level)`:                       false,
+		`avg_over_time({job="a"} | logfmt | unwrap n [5m]) without (pod)`:                    false,
+		`count_over_time({service_name="a"} | logfmt | detected_level=~"warn|error" [5m])`:   true,
+		`max by (level) (count_over_time({job="a"} | logfmt | keep detected_level, x [5m]))`: true,
+	} {
+		sql, _ := rangeAggregationSQL(t, query)
+		if got := strings.Contains(sql, own); got != two {
+			t.Errorf("%s: the level of the stream has a column of its own: %t, want %t: %s", query, got, two, sql)
+		}
 	}
 }

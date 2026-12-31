@@ -581,3 +581,52 @@ func TestRowLayersValuePresenceFromKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestRowLayersRedefine pins that a layer takes a new value only where nothing
+// on the stack reads the one it has.
+func TestRowLayersRedefine(t *testing.T) {
+	t.Parallel()
+	column := func(name string) chplan.Expr { return &chplan.ColumnRef{Name: name} }
+	lengthOf := func(e chplan.Expr) chplan.Expr { return fnCall(chplan.FnLength, e) }
+	equals := func(e, value chplan.Expr) chplan.Expr { return &chplan.Binary{Op: chplan.OpEq, Left: e, Right: value} }
+	lowered := lowerOf("Body")
+	for name, tc := range map[string]struct {
+		above func(rows *rowLayers, level chplan.Expr)
+		// inPlace is whether the layer has the new value.
+		inPlace bool
+	}{
+		"nothing reads it": {func(*rowLayers, chplan.Expr) {}, true},
+		"a filter and a layer read another column": {func(rows *rowLayers, _ chplan.Expr) {
+			rows.filter(equals(rows.define("length", lengthOf(column("Body"))), &chplan.LitInt{V: 1}))
+		}, true},
+		"a filter reads it": {func(rows *rowLayers, level chplan.Expr) {
+			rows.filter(equals(level, &chplan.LitString{V: "error"}))
+		}, false},
+		"a layer reads it": {func(rows *rowLayers, level chplan.Expr) {
+			rows.define("length", lengthOf(level))
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rows := newRowLayers(&chplan.Scan{Table: "otel_logs"})
+			level := rows.define("level", lowered)
+			layer := rows.layers[0]
+			tc.above(rows, level)
+			got := rows.redefine(level, lengthOf)
+			value, result := lowered, lengthOf(level)
+			if tc.inPlace {
+				value, result = lengthOf(lowered), level
+			}
+			if !got.Equal(result) {
+				t.Errorf("redefine returned %v, want %v", got, result)
+			}
+			if defined := layer.Projections[0].Expr; !defined.Equal(value) {
+				t.Errorf("the layer defines %v, want %v", defined, value)
+			}
+		})
+	}
+	rows := newRowLayers(&chplan.Scan{Table: "otel_logs"})
+	if got := rows.redefine(column("Body"), lengthOf); !got.Equal(lengthOf(column("Body"))) {
+		t.Errorf("redefine of a column of the table = %v, want the new value", got)
+	}
+}

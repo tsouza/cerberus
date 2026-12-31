@@ -127,6 +127,36 @@ func (r *rowLayers) defineWide(alias string, expr chplan.Expr) chplan.Expr {
 	return ref
 }
 
+// redefine makes the layer that value refers to define change of its value, and
+// returns the reference: ClickHouse analyses every SELECT of a statement. Where
+// value refers to no layer, or another layer or a filter reads that one, it
+// returns change of value.
+func (r *rowLayers) redefine(value chplan.Expr, change func(chplan.Expr) chplan.Expr) chplan.Expr {
+	ref, ok := value.(*chplan.ColumnRef)
+	if !ok {
+		return change(value)
+	}
+	i := slices.IndexFunc(r.layers, func(l *chplan.Project) bool { return l.Projections[0].Alias == ref.Name })
+	if i < 0 {
+		return change(value)
+	}
+	layer := map[string]bool{ref.Name: true}
+	for node := r.node; r.stackNode(node); node = inputOf(node) {
+		var read chplan.Expr
+		switch n := node.(type) {
+		case *chplan.Filter:
+			read = n.Predicate
+		case *chplan.Project:
+			read = n.Projections[0].Expr
+		}
+		if read != nil && chplan.ReadsAnyColumn(read, layer) {
+			return change(value)
+		}
+	}
+	r.layers[i].Projections[0].Expr = change(r.layers[i].Projections[0].Expr)
+	return value
+}
+
 // seal fills in the pass-through columns of every layer below consumer,
 // a Project whose Input is the stack's current node, and removes the
 // layers whose value nothing above reads. Each name in carry is passed

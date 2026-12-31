@@ -79,7 +79,7 @@ func materializedColumnFor(label string, s schema.Logs) (string, bool) {
 //
 // Both the inner range-aggregation identity wrap ([withDetectedLevel]
 // and friends) and the inner range-aggregation's own `by/without`
-// resolution ([levelAwareRangeGroupKey]) consult this helper so the
+// resolution ([pipelineRow.groupedValue]) consult this helper so the
 // two grouping layers agree on which labels surface from top-level
 // columns vs which fall back to the ResourceAttributes map.
 func topLevelLogColumnFor(label string, s schema.Logs) (string, bool) {
@@ -186,7 +186,7 @@ func structuredOuterByKeys(labels []string, s schema.Logs) []string {
 		if _, ok := topLevelLogColumnFor(lbl, s); ok {
 			continue
 		}
-		if isDetectedLevelGroupingLabel(lbl) {
+		if isDetectedLevelLabel(lbl) {
 			continue
 		}
 		seen[lbl] = true

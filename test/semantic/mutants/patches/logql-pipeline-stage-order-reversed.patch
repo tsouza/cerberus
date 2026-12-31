@@ -1,7 +1,7 @@
 diff --git a/internal/logql/pipeline.go b/internal/logql/pipeline.go
 --- a/internal/logql/pipeline.go
 +++ b/internal/logql/pipeline.go
-@@ -139,7 +139,8 @@ func lowerPipelineStages(e *syntax.PipelineExpr, s schema.Logs, lc lowerCtx, row
+@@ -157,7 +157,8 @@
  	// A label filter reads the row's maps as the stages of the query, computed
  	// or not, leave them.
  	row.reads.changed = len(stages) < len(e.MultiStages)
