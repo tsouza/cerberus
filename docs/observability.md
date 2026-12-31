@@ -256,8 +256,9 @@ supported ClickHouse version (26.3). It is recorded at boot and on every
 re-probe; a probe that reaches no node leaves the last value in place. Each
 unsupported build the probe finds is also logged at WARN as
 `clickhouse server is below the minimum supported version; …`, with
-`server_version`, `minimum_supported_version` and `nodes`. cerberus still
-serves queries against such a server; v1.26.0 refuses to start against it.
+`server_version`, `minimum_supported_version`, `nodes` and `addresses`.
+cerberus refuses to start against such a server, and keeps serving when one
+joins while it runs.
 `/info` reports the same count as `clickhouse.unsupportedNodes`
 ([Health](health.md#info--metadata-fingerprint)). Alert on
 `cerberus_clickhouse_unsupported_nodes > 0`.

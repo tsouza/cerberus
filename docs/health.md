@@ -254,11 +254,10 @@ Live fields, re-read on every request:
   version, `<major>.<minor>` (`26.3`).
 - `clickhouse.unsupportedNodes` — how many ClickHouse nodes the latest
   version probe that reached any node found below
-  `minimumSupportedVersion`. Non-zero means cerberus is running against an
-  unsupported server: it still serves queries, logs a WARN per unsupported
-  build, and counts the nodes on `cerberus_clickhouse_unsupported_nodes`
-  ([Observability](observability.md#self-metrics)). cerberus v1.26.0 refuses
-  to start against such a server.
+  `minimumSupportedVersion`. Non-zero means an unsupported server joined
+  after startup, or `CERBERUS_REQUIREMENTS_CHECK=false`: cerberus still serves
+  queries, logs a WARN per unsupported build, and counts the nodes on `cerberus_clickhouse_unsupported_nodes`
+  ([Observability](observability.md#self-metrics)).
 - `optimizations.resolvedAgainstVersion` — the version the auto-picker
   resolved the selection against (equals `serverVersion`).
 - `optimizations.enabled` — **the headline field**: the effectively enabled
