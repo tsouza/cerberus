@@ -4,6 +4,12 @@ All notable changes to cerberus will be documented in this file. The format roug
 
 ## [Unreleased]
 
+## [v1.25.1] — 2026-12-31
+
+### Fixed
+
+- **chsql:** escape backslashes in quoted identifiers. We recommend this update for every deployment.
+
 ## [v1.25.0] — 2026-11-22
 
 ### Upgrade notes
