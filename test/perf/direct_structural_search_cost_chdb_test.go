@@ -19,6 +19,7 @@ package perf
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -58,9 +59,13 @@ const (
 // directCostReference is v1.25.0's statement for the request.
 const directCostReference = "testdata/direct_structural_search_v1.25.0.sql"
 
-// directCostSeed writes the corpus: a week of spans in the production
-// schema, one trace of eight spans every 604.8 ms from 2026-03-01 00:00 UTC
-// — a million traces. Each span is named op-<k>, k its position in the
+// directCostTraces is the number of traces of the whole corpus.
+const directCostTraces = 1_000_000
+
+// directCostSeed is the format of the statement that writes a run of the
+// corpus's traces, given the first one's number and how many: a week of spans
+// in the production schema, one trace of eight spans every 604.8 ms from
+// 2026-03-01 00:00 UTC. Each span is named op-<k>, k its position in the
 // trace: op-0 the root, op-1, op-3 and op-4 its children, op-5 to op-7 a
 // chain under op-4, and op-2 the child of op-1 in every second trace and of
 // the root in the others.
@@ -70,19 +75,19 @@ SELECT
   toDateTime64('2026-03-01 00:00:00', 9, 'UTC') + toIntervalNanosecond(t * 604800000 + s * 10000000) AS Timestamp,
   lower(hex(cityHash64(t, 'trace'))) || lower(hex(cityHash64(t, 'trace2'))) AS TraceId,
   lower(hex(cityHash64(t, s))) AS SpanId,
-  multiIf(s = 0, '', s = 2 AND t % 2 = 0, lower(hex(cityHash64(t, 1))), s >= 5, lower(hex(cityHash64(t, s - 1))),
+  multiIf(s = 0, '', s = 2 AND t %% 2 = 0, lower(hex(cityHash64(t, 1))), s >= 5, lower(hex(cityHash64(t, s - 1))),
     lower(hex(cityHash64(t, 0)))) AS ParentSpanId,
   'op-' || toString(s) AS SpanName,
-  ['Server', 'Client', 'Internal'][1 + s % 3] AS SpanKind,
-  'svc-' || toString(s % 4) AS ServiceName,
-  map('service.name', 'svc-' || toString(s % 4), 'k8s.namespace.name', 'ns-' || toString(t % 10),
-    'host.name', 'host-' || toString(t % 50)) AS ResourceAttributes,
+  ['Server', 'Client', 'Internal'][1 + s %% 3] AS SpanKind,
+  'svc-' || toString(s %% 4) AS ServiceName,
+  map('service.name', 'svc-' || toString(s %% 4), 'k8s.namespace.name', 'ns-' || toString(t %% 10),
+    'host.name', 'host-' || toString(t %% 50)) AS ResourceAttributes,
   'scope' AS ScopeName,
-  map('http.method', if(s % 3 = 0, 'GET', 'POST'), 'http.status_code', toString(200 + (t % 7) * 50),
-    'user.id', toString(t % 1000)) AS SpanAttributes,
-  toUInt64(5000000 + (cityHash64(t, s, 'd') % 50000000)) AS Duration,
-  if((t + s) % 13 = 0, 'Error', if((t + s) % 5 = 0, 'Ok', 'Unset')) AS StatusCode
-FROM (SELECT number AS t FROM numbers(1000000)) ARRAY JOIN range(8) AS s
+  map('http.method', if(s %% 3 = 0, 'GET', 'POST'), 'http.status_code', toString(200 + (t %% 7) * 50),
+    'user.id', toString(t %% 1000)) AS SpanAttributes,
+  toUInt64(5000000 + (cityHash64(t, s, 'd') %% 50000000)) AS Duration,
+  if((t + s) %% 13 = 0, 'Error', if((t + s) %% 5 = 0, 'Ok', 'Unset')) AS StatusCode
+FROM (SELECT number AS t FROM numbers(%d, %d)) ARRAY JOIN range(8) AS s
 SETTINGS max_partitions_per_insert_block = 100`
 
 // The wall-time comparison: directCostPairs interleaved pairs, the first
@@ -103,7 +108,10 @@ const (
 	directCostPeakPrecision = 20
 )
 
-func TestDirectStructuralSearchCost_ChDB(t *testing.T) {
+// directCostSession opens a chDB session on a database holding the corpus's
+// traces from number first on, traces of them, dropped when the test ends.
+func directCostSession(t *testing.T, first, traces int) *chdb.Session {
+	t.Helper()
 	sess, err := chdb.NewSession("")
 	if err != nil {
 		t.Fatalf("open chdb session: %v", err)
@@ -122,18 +130,22 @@ func TestDirectStructuralSearchCost_ChDB(t *testing.T) {
 		t.Fatalf("render the traces DDL: %v", err)
 	}
 	spans := schema.DefaultOTelTraces().SpansTable
-	for _, stmt := range append(stmts, directCostSeed, "OPTIMIZE TABLE "+spans+" FINAL") {
+	for _, stmt := range append(stmts, fmt.Sprintf(directCostSeed, first, traces), "OPTIMIZE TABLE "+spans+" FINAL") {
 		if _, err := directCostRun(sess, stmt); err != nil {
 			t.Fatalf("seed: %.300v", err)
 		}
 	}
+	return sess
+}
 
+func TestDirectStructuralSearchCost_ChDB(t *testing.T) {
+	sess := directCostSession(t, 0, directCostTraces)
 	reference, err := os.ReadFile(directCostReference)
 	if err != nil {
 		t.Fatalf("read v1.25.0's statement: %v", err)
 	}
 	before := strings.TrimSpace(string(reference))
-	after := directCostStatement(t)
+	after := directCostStatement(t, directCostQuery)
 
 	if b, a := directCostAnswer(t, sess, before), directCostAnswer(t, sess, after); a != b {
 		t.Fatalf("the statement answers %s, v1.25.0's %s", a, b)
@@ -155,14 +167,15 @@ func TestDirectStructuralSearchCost_ChDB(t *testing.T) {
 	}
 }
 
-// directCostStatement is the statement /api/search sends for the request,
-// its arguments written in.
-func directCostStatement(t *testing.T) string {
+// directCostStatement is the statement cerberus sends for query over the
+// request window, a metrics query stepping by the minute, its arguments
+// written in.
+func directCostStatement(t *testing.T, query string) string {
 	t.Helper()
 	start := time.Unix(directCostStartUnix, 0).UTC()
 	ctx := tempo.ExplainContext(context.Background(), start, start.Add(directCostWindow), directCostLimit)
 	eng := &engine.Engine{Optimizer: optimizer.Default()}
-	dr, err := eng.DryRunSQL(ctx, tempo.NewExplainLang(schema.DefaultOTelTraces(), time.Minute), directCostQuery)
+	dr, err := eng.DryRunSQL(ctx, tempo.NewExplainLang(schema.DefaultOTelTraces(), time.Minute), query)
 	if err != nil {
 		t.Fatalf("the statement: %v", err)
 	}
@@ -230,6 +243,11 @@ func directCostPeak(t *testing.T, sess *chdb.Session, statement string) int64 {
 		} else {
 			hi = mid
 		}
+	}
+	// chDB hands what a statement past its memory limit had written so far to
+	// the statement after it.
+	if _, err := directCostRun(sess, "SELECT 1"); err != nil {
+		t.Fatalf("drain: %v", err)
 	}
 	return hi
 }
