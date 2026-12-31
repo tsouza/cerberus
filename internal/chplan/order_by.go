@@ -39,3 +39,27 @@ func (o *OrderBy) Equal(other Node) bool {
 	}
 	return o.Input.Equal(p.Input)
 }
+
+// RowsOrdered reports whether n's rows arrive in an order the plan gives
+// them: n is an OrderBy, or a TopK that emits its rows in its ranking's
+// order, read through Projects and Filters, which keep the order of the rows
+// they pass. Any other plan's rows arrive in whatever order ClickHouse
+// produces them, which varies between evaluations.
+//
+// A limitk (TopK.Unordered) picks rows by label set and ranks none, so its
+// rows count as unordered. So do those of a computed-K TopK with a
+// partition: it ranks within a window, and the partitions arrive in no
+// order.
+func RowsOrdered(n Node) bool {
+	switch v := n.(type) {
+	case *OrderBy:
+		return true
+	case *TopK:
+		return !v.Unordered && (v.KExpr == nil || len(v.By) == 0)
+	case *Project:
+		return RowsOrdered(v.Input)
+	case *Filter:
+		return RowsOrdered(v.Input)
+	}
+	return false
+}
