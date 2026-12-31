@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +124,70 @@ func TestLimit_AtMostLimitSeries_ChDB(t *testing.T) {
 	}
 }
 
+// TestLimit_CutsSelectorsAndRankingsInReferenceOrder_ChDB pins which series an
+// instant query with a `limit` answers (#5197) where the reference's order is
+// the series' label order or one the query gives: a selector, functions and
+// arithmetic over one, a sort, an ungrouped topk or bottomk. Its aggregation
+// and vector match hold one series per group, in the selector's order; the
+// reference orders wider groups by the series it met first, which the test
+// does not claim. The seed stores the series in several parts, so ClickHouse
+// returns an unordered result in no fixed order.
+func TestLimit_CutsSelectorsAndRankingsInReferenceOrder_ChDB(t *testing.T) {
+	const (
+		seriesCount = 60
+		// valueStride is coprime to seriesCount, so the values order the
+		// series unlike their labels do.
+		valueStride = 37
+		limit       = 7
+	)
+	at := requestParamsEval.Add(-time.Minute)
+	series := make([]oracle.Series, seriesCount)
+	var seed strings.Builder
+	seed.WriteString(requestParamsSeed)
+	for i := range series {
+		name, value := fmt.Sprintf("s%02d", i), float64(i*valueStride%seriesCount)
+		series[i] = oracle.Series{
+			Labels: map[string]string{"__name__": "limit_gauge", "series": name},
+			Points: []oracle.Point{{TMillis: at.UnixMilli(), Value: value}},
+		}
+	}
+	for i := range series {
+		s := series[i*valueStride%seriesCount]
+		fmt.Fprintf(&seed, "INSERT INTO otel_metrics_gauge (MetricName,Attributes,TimeUnix,Value) VALUES ('limit_gauge', map('series','%s'), fromUnixTimestamp64Milli(toInt64(%d)), %v);\n",
+			s.Labels["series"], at.UnixMilli(), s.Points[0].Value)
+	}
+	srv, _ := newChDBServer(t, seed.String())
+	for _, query := range []string{
+		`limit_gauge`,
+		`limit_gauge * 2`,
+		`sum by (series) (limit_gauge)`,
+		`limit_gauge * on (series) limit_gauge`,
+		`sort(limit_gauge)`,
+		`(sort_desc(limit_gauge))`,
+		`-sort_desc(limit_gauge) > -50`,
+		`sort_by_label_desc(limit_gauge, "series")`,
+		`topk(20, limit_gauge)`,
+		`bottomk(20, limit_gauge) + 1`,
+		`topk(scalar(vector(20)), limit_gauge)`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			want, err := oracle.EvaluateInEngineOrder(t, series, oracle.Query{Expr: query, Start: requestParamsEval, End: requestParamsEval})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(want) <= limit {
+				t.Fatalf("the reference answers %d series, too few for limit=%d to cut", len(want), limit)
+			}
+			got := wireSamplesInOrder(t, srv.URL, "/api/v1/query", url.Values{
+				"query": {query}, "time": {strconv.FormatInt(requestParamsEval.Unix(), 10)}, "limit": {strconv.Itoa(limit)},
+			})
+			if reference := oracleSamplesInOrder(want[:limit]); !slices.Equal(got, reference) {
+				t.Errorf("limit=%d answers %v, the reference %v", limit, got, reference)
+			}
+		})
+	}
+}
+
 // TestLabels_MatchedNamesOnlyWhenASeriesMatches_ChDB pins
 // /api/v1/labels?match[]= to upstream's labelNames (#4236): the names of
 // the matched series, `__name__` among them, and none when nothing matches.
@@ -172,6 +237,14 @@ func parsePromDuration(s string) (time.Duration, error) {
 // sorted `<series>@<unix>=<value>` strings.
 func wireSamples(t *testing.T, base, path string, params url.Values) []string {
 	t.Helper()
+	out := wireSamplesInOrder(t, base, path, params)
+	slices.Sort(out)
+	return out
+}
+
+// wireSamplesInOrder is wireSamples in the order the response lists them.
+func wireSamplesInOrder(t *testing.T, base, path string, params url.Values) []string {
+	t.Helper()
 	resp, err := http.Get(base + path + "?" + params.Encode()) //nolint:noctx // test-local server
 	if err != nil {
 		t.Fatal(err)
@@ -210,17 +283,22 @@ func wireSamples(t *testing.T, base, path string, params url.Values) []string {
 			out = append(out, fmt.Sprintf("%s%v@%d=%s", s.Metric["__name__"], s.Metric["series"], int64(stamp), value))
 		}
 	}
-	slices.Sort(out)
 	return out
 }
 
 // oracleSamples flattens the reference's answer the way wireSamples does.
 func oracleSamples(rs []oracle.Result) []string {
+	out := oracleSamplesInOrder(rs)
+	slices.Sort(out)
+	return out
+}
+
+// oracleSamplesInOrder is oracleSamples in the reference's order.
+func oracleSamplesInOrder(rs []oracle.Result) []string {
 	const millisPerSecond = 1000
 	out := []string{}
 	for _, r := range rs {
 		out = append(out, fmt.Sprintf("%s%v@%d=%s", r.Labels["__name__"], r.Labels["series"], r.TMillis/millisPerSecond, strconv.FormatFloat(r.Value, 'f', -1, 64)))
 	}
-	slices.Sort(out)
 	return out
 }

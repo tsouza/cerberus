@@ -105,10 +105,12 @@ func TestSearchLoadedFieldsMemory(t *testing.T) {
 	}
 }
 
-// boundStatement is a statement and the arguments it binds.
+// boundStatement is a statement, the arguments it binds and the settings it
+// runs with.
 type boundStatement struct {
-	sql  string
-	args []any
+	sql      string
+	args     []any
+	settings clickhouse.Settings
 }
 
 // loadedFieldsStatement is the statement /api/search sends first for the
@@ -161,18 +163,32 @@ func (s *server) loadedFieldsSpans(ctx context.Context, t *testing.T, statement 
 	return strings.Join(spans, ",")
 }
 
-// medianPeak runs statement runs times and returns the median memory_usage
-// the query log records for the runs, every allocation counted as it is made
-// (max_untracked_memory = 0) and the query condition cache off.
+// medianPeak is the peak memory of medianCost.
 func (s *server) medianPeak(ctx context.Context, t *testing.T, statement boundStatement, label string, runs int) int64 {
 	t.Helper()
-	peaks := make([]int64, 0, runs)
+	return s.medianCost(ctx, t, statement, label, runs).peak
+}
+
+// statementCost is what the query log records a statement to have cost: its
+// peak memory in bytes and its CPU time in microseconds.
+type statementCost struct{ peak, cpu int64 }
+
+// medianCost runs statement runs times and returns the medians of the costs
+// the query log records for the runs, every allocation counted as it is made
+// (max_untracked_memory = 0) and the query condition cache off.
+func (s *server) medianCost(ctx context.Context, t *testing.T, statement boundStatement, label string, runs int) statementCost {
+	t.Helper()
+	settings := clickhouse.Settings{
+		"use_query_condition_cache": 0,
+		"max_untracked_memory":      0,
+	}
+	for name, v := range statement.settings {
+		settings[name] = v
+	}
+	peaks, cpus := make([]int64, 0, runs), make([]int64, 0, runs)
 	for i := range runs {
 		qid := fmt.Sprintf("%s-%d-%d", label, i, time.Now().UnixNano())
-		runCtx := clickhouse.Context(ctx, clickhouse.WithQueryID(qid), clickhouse.WithSettings(clickhouse.Settings{
-			"use_query_condition_cache": 0,
-			"max_untracked_memory":      0,
-		}))
+		runCtx := clickhouse.Context(ctx, clickhouse.WithQueryID(qid), clickhouse.WithSettings(settings))
 		rows, err := s.admin.Conn().Query(runCtx, statement.sql, statement.args...)
 		if err != nil {
 			t.Fatalf("%s: run: %v", s.image, err)
@@ -184,13 +200,15 @@ func (s *server) medianPeak(ctx context.Context, t *testing.T, statement boundSt
 		}
 		_ = rows.Close()
 		s.flushLogs(ctx, t)
-		var peak int64
+		var cost statementCost
 		if err := s.admin.Conn().QueryRow(ctx,
-			"SELECT toInt64(memory_usage) FROM system.query_log WHERE type = 'QueryFinish' AND query_id = ?", qid).Scan(&peak); err != nil {
+			"SELECT toInt64(memory_usage), toInt64(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) FROM system.query_log WHERE type = 'QueryFinish' AND query_id = ?", qid).
+			Scan(&cost.peak, &cost.cpu); err != nil {
 			t.Fatalf("%s: read the query log: %v", s.image, err)
 		}
-		peaks = append(peaks, peak)
+		peaks, cpus = append(peaks, cost.peak), append(cpus, cost.cpu)
 	}
 	slices.Sort(peaks)
-	return peaks[len(peaks)/2]
+	slices.Sort(cpus)
+	return statementCost{peak: peaks[len(peaks)/2], cpu: cpus[len(cpus)/2]}
 }

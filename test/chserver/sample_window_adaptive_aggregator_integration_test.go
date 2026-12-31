@@ -40,10 +40,10 @@ var windowEnd = time.Date(2026, time.May, 14, 11, 0, 0, 0, time.UTC)
 // and an over-time window over a range, and a gauge lookback at an instant.
 var windowRequests = map[string]windowRequest{
 	"rate":                   {query: `sum by (route) (rate(window_requests_total[5m]))`},
-	"gauge lookback":         {query: `sum by (route) (window_gauge)`},
+	"gauge lookback":         {query: `sum by (route) (window_gauge)`, keyedByName: true},
 	"avg_over_time":          {query: `sum by (route) (avg_over_time(window_gauge[5m]))`},
 	"classic quantile":       {query: `histogram_quantile(0.95, sum by (route, le) (rate(window_duration_bucket[5m])))`},
-	"instant gauge lookback": {query: `sum by (route) (window_gauge)`, instant: true},
+	"instant gauge lookback": {query: `sum by (route) (window_gauge)`, instant: true, keyedByName: true},
 }
 
 // windowRequest is one PromQL request ending at windowEnd: a query_range of
@@ -51,6 +51,10 @@ var windowRequests = map[string]windowRequest{
 type windowRequest struct {
 	query   string
 	instant bool
+	// keyedByName: the window groups by the metric name, a LowCardinality
+	// key the adaptive aggregator does not take, so it stages nothing with
+	// the aggregator on.
+	keyedByName bool
 }
 
 const windowRangeSteps = 4
@@ -74,7 +78,9 @@ func (r windowRequest) path() string {
 // and with the histogram_adaptive_aggregator_off rule switched off. The
 // adaptive aggregator stages a copy of every row, labels included, whose
 // series a thread's frozen table does not hold, and keeps it until the merge;
-// the request cerberus sends stages none, and answers the same.
+// the request cerberus sends stages none, and answers the same. A lookback
+// stages none in either: a statement that keeps the aggregator for the groups
+// above one relies on that.
 //
 // The staged bytes are asserted and the peak memory is not, because the peak
 // also depends on how ClickHouse splits the rows between its two threads. The
@@ -114,7 +120,11 @@ func TestSampleWindowsSkipTheAdaptiveAggregator(t *testing.T) {
 			query := request.query
 			got, want := s.runSampleWindow(ctx, t, served, request), s.runSampleWindow(ctx, t, adaptive, request)
 			t.Logf("%s: %s stages %d bytes; with the adaptive aggregator %d", s.version, query, got.staged, want.staged)
-			if want.staged == 0 {
+			if request.keyedByName {
+				if want.staged != 0 {
+					t.Errorf("with the adaptive aggregator %s staged %d bytes; want none", query, want.staged)
+				}
+			} else if want.staged == 0 {
 				t.Fatalf("the adaptive aggregator staged nothing for %s, so the comparison measures nothing", query)
 			}
 			if got.staged != 0 {

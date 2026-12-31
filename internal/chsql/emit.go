@@ -545,6 +545,11 @@ type emitter struct {
 	// holds the lists of literals the statement's compact form reads
 	// (literal_tables.go); nil renders the full form.
 	literals *literalTables
+
+	// inRightOperand is set, and carried to every sub-emitter, while the plan
+	// rendered is under a vector join's right operand
+	// (emitter.rightOperand).
+	inRightOperand bool
 }
 
 // newEmitter seeds an emitter from the emit context: the spans table under
@@ -634,6 +639,7 @@ func (e *emitter) sub() *emitter {
 		shared:             e.shared,
 		localRefs:          e.localRefs,
 		literals:           e.literals,
+		inRightOperand:     e.inRightOperand,
 	}
 }
 
