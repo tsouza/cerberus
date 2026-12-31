@@ -263,12 +263,16 @@ func (b *Builder) Build() (string, []any, error) { return b.sb.String(), b.args,
 // writeSQL with a one-character string.)
 func (b *Builder) writeSQL(s string) { b.sb.WriteString(s) }
 
+// identEscaper escapes a name between backticks. ClickHouse reads backslash
+// escapes there, so a backslash is doubled like a backtick.
+var identEscaper = strings.NewReplacer("\\", "\\\\", "`", "``")
+
 // Ident appends a ClickHouse identifier with backtick quoting, doubling
 // any embedded backticks. Mirrors writeIdent in emit_node.go and
 // quoteIdent in range_window.go.
 func (b *Builder) Ident(name string) {
 	b.sb.WriteByte('`')
-	b.sb.WriteString(strings.ReplaceAll(name, "`", "``"))
+	_, _ = identEscaper.WriteString(&b.sb, name)
 	b.sb.WriteByte('`')
 }
 
