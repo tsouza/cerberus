@@ -470,14 +470,17 @@ func SettingsRules(set chopt.EnabledSet, metrics schema.Metrics, traces schema.T
 // chsql.SchemaStrategies.PrewhereInWhereOrder), whether a bounded search
 // tests its chosen traces in the scan's PREWHERE as a scalar
 // (chopt.FeatureSearchDrainScalarTraces,
-// chsql.SchemaStrategies.SearchDrainScalarTraces), and whether one that ranks
+// chsql.SchemaStrategies.SearchDrainScalarTraces), whether one that ranks
 // the rows it drains keeps only the rows between its chosen traces' earliest
 // and latest timestamp (chopt.FeatureSearchDrainTraceBounds,
-// chsql.SchemaStrategies.SearchDrainTraceBounds).
+// chsql.SchemaStrategies.SearchDrainTraceBounds), and whether no statement
+// runs under the legacy analyzer (engine.SettingsRules stamps none with
+// enable_analyzer=0, chsql.SchemaStrategies.CurrentAnalyzerOnly).
 func SetServerStrategies(cell *chsql.SchemaStrategiesCell, set chopt.EnabledSet) {
 	cell.SetPrewhereByServer(set.Has(chopt.FeatureMoveToPrewhere))
 	cell.SetCanonicalMapTypeCast(set.Has(chopt.FeatureCanonicalMapTypeCast))
 	cell.SetPrewhereInWhereOrder(set.PrewhereInWhereOrder())
 	cell.SetSearchDrainScalarTraces(set.Has(chopt.FeatureSearchDrainScalarTraces))
 	cell.SetSearchDrainTraceBounds(set.Has(chopt.FeatureSearchDrainTraceBounds))
+	cell.SetCurrentAnalyzerOnly(set.AnalyzerMandatory() || set.NativeHistogramAnalyzerFaster())
 }

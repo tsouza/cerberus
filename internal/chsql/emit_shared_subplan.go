@@ -2,7 +2,10 @@ package chsql
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/tsouza/cerberus/internal/chplan"
 )
@@ -144,6 +147,10 @@ type sharedSubplans struct {
 	// declaredScalars maps a pass-2 hoisted scalar subquery to the name it
 	// is bound to.
 	declaredScalars map[renderedKey]string
+
+	// raising lists each scalar argument of the query whose own statement
+	// can fail, in rendering order ([emitter.raisingScalarsRead]).
+	raising []PreRenderedSQL
 }
 
 func newSharedSubplans(hoist map[sharedSubplanKey]bool, hoistScalars map[renderedKey]bool) *sharedSubplans {
@@ -245,6 +252,39 @@ func mayRunUnderLegacyAnalyzer(n chplan.Node) bool {
 		return !hazard
 	})
 	return hazard
+}
+
+// raisingCall is the call a rendered statement that can fail on its data
+// contains: a match of many series to many, or two series under one label
+// set.
+const raisingCall = "throwIf("
+
+// keepRaisingScalar records r, a scalar argument of the query, where it can
+// fail. An argument a query reads several times is recorded once.
+func (s *sharedSubplans) keepRaisingScalar(r PreRenderedSQL) {
+	if s == nil || !strings.Contains(r.SQL, raisingCall) {
+		return
+	}
+	if !slices.ContainsFunc(s.raising, func(o PreRenderedSQL) bool { return o.SQL == r.SQL && reflect.DeepEqual(o.Args, r.Args) }) {
+		s.raising = append(s.raising, r)
+	}
+}
+
+// raisingScalarsRead is the condition, true for every row, that reads each
+// scalar argument of plan n that can fail, or nil where the statement needs
+// none. PromQL evaluates a function's scalar arguments whoever reads its
+// value, so a query fails where one of them does. The legacy analyzer drops a
+// selected expression nobody reads together with the scalar subqueries in it,
+// but no condition; the current one evaluates every scalar subquery.
+func (e *emitter) raisingScalarsRead(n chplan.Node) Frag {
+	if e.shared == nil || len(e.shared.raising) == 0 || e.strategies.CurrentAnalyzerOnly || !mayRunUnderLegacyAnalyzer(n) {
+		return nil
+	}
+	reads := make([]Frag, len(e.shared.raising))
+	for i, r := range e.shared.raising {
+		reads[i] = Subquery(r)
+	}
+	return Not(Call("ignore", reads...))
 }
 
 // sharedScalarPrefix names a hoisted scalar subquery's binding; the
