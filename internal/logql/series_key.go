@@ -642,10 +642,13 @@ func labelSetWith(e *syntax.RangeAggregationExpr, row pipelineRow, m, level chpl
 // line and not at all on another, which are two series of the reference, and the
 // labels map holds no other empty label: one that a `| logfmt` finds is in the
 // map and no label. A parser of named keys and `| label_format` write their labels
-// on every line, and `| regexp` and `| pattern` on each they match, so that only
-// behind another parser a sample can lack them.
+// on every line, and `| regexp` and `| pattern` on each they match, which behind no
+// other parser is each line they find the unwrapped value in.
 //
-// Without an unwrap, the series are those of [labelSetOf] (#5023).
+// It knows the stages and not what they find. An empty label that a conditional
+// `| drop` or `| keep` leaves on some lines behind a parser of named keys, or that a
+// lone `| regexp` or `| pattern` writes where the unwrapped label is the stream's,
+// tells no series apart, and without an unwrap none does (#5023).
 func emptyTellsApart(e *syntax.RangeAggregationExpr) bool {
 	pipe, ok := e.Left.Left.(*syntax.PipelineExpr)
 	if !ok || e.Left.Unwrap == nil {
