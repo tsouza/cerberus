@@ -14,8 +14,9 @@
 // and the cap's own refusal of a window stage or bucket merge too large for
 // it, and the native kernels' detection and self-check, on a server without the
 // module, with another one and with this build's, and the answers they give
-// against the generated SQL's. Every test boots pinned clickhouse/clickhouse-server builds — the
-// boot floor (24.8, below the minimum supported version, which cerberus
+// against the generated SQL's, and the rows the joins of a chained vector
+// binary make on a server that reorders joins. Every test boots pinned
+// clickhouse/clickhouse-server builds — the boot floor (24.8, below the minimum supported version, which cerberus
 // still starts against), the minimum supported line, builds a known upstream
 // defect affects, and builds
 // carrying its fix — under container CPU and memory limits, drives

@@ -70,7 +70,8 @@ import (
 // histograms out, which #4764 tracks. absent() / absent_over_time() and info()'s
 // second argument read a presence arm over the exponential histogram table
 // of their own, and a native-histogram function's direct selector argument
-// scans that table itself.
+// scans that table itself, histogram_fraction() beside the classic histogram
+// table ([lowerHistogramFractionUnpinned]).
 //
 // A split query whose native-histogram half reached a consumer no
 // native-histogram lowering recognises is lowered unsplit

@@ -349,6 +349,17 @@ func histogramProjectionSchema(s schema.Metrics) schema.Metrics {
 	return s
 }
 
+// storedThresholdSchema is projected, a histogram projection's schema, for a
+// consumer that reads the zero threshold only to compute with it: where the
+// stored schema s holds none, every threshold projected is the constant 0,
+// and the consumer reads it as such rather than as a column.
+func storedThresholdSchema(projected, s schema.Metrics) schema.Metrics {
+	if s.ZeroThresholdColumn == "" {
+		projected.ZeroThresholdColumn = ""
+	}
+	return projected
+}
+
 // expHistogramGroupMergeAggs is [expHistogramMergeAggs] — the shared
 // scale-fold + offset-align + zero-pad collection, the arithmetic of
 // FloatHistogram.Add — widened by the two whole-histogram scalars a

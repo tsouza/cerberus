@@ -33,6 +33,9 @@ const (
 	// nativeArgsPair is a gauge of two series, which match each other many to
 	// many on no label.
 	nativeArgsPair = "pair"
+	// nativeArgsNaN is a native histogram with NaN observations, which its
+	// Count holds and no bucket does.
+	nativeArgsNaN  = "nan_exp_hist"
 	nativeArgsStep = time.Minute
 	// nativeArgsOctaves is how many powers of two each ladder spans either
 	// side of 1.
@@ -45,7 +48,7 @@ var (
 	nativeArgsBounds = []float64{1, 2.82842712474619, 0.7071067811865475}
 )
 
-// nativeArgsQueries are the range queries the test compares with the
+// nativeArgsQueries are the queries the test compares with the
 // reference engine: a level or a bound the statement computes per step, over a
 // bare selector and over the operands whose rows reach the quantile through
 // another plan, infinite bounds, whose log2 has no integer, and bounds of
@@ -69,6 +72,19 @@ var nativeArgsQueries = []string{
 	`histogram_fraction(scalar(level), scalar(bound) + 1, args_exp_hist * 2)`,
 	`histogram_fraction(min_of(scalar(level), 0.7) - 1, scalar(sum(level + scalar(level))) * 3, sum(args_exp_hist))`,
 	`histogram_fraction(scalar(clamp_max(level, scalar(level) / 2)) - 1, scalar(nosuch) * 3, sum by (scale) (args_exp_hist * 2))`,
+	// NaN observations, and a selector that matches native histograms and
+	// floats.
+	`histogram_fraction(-1, +Inf, nan_exp_hist)`,
+	`histogram_fraction(-scalar(bound), scalar(vector(+Inf)), nan_exp_hist)`,
+	`histogram_fraction(-1, +Inf, nan_exp_hist @ end())`,
+	`histogram_quantile(1, nan_exp_hist)`,
+	`histogram_quantile(scalar(level), nan_exp_hist)`,
+	// A Count below zero, which only the rank of level 1 reaches.
+	`histogram_quantile(0, nan_exp_hist * -1)`,
+	`histogram_quantile(1, nan_exp_hist * -1)`,
+	`histogram_quantile(scalar(level), nan_exp_hist * -1)`,
+	`histogram_fraction(0, 2, {__name__=~"args_exp_hist|pair"})`,
+	`histogram_fraction(0, scalar(bound), {__name__=~"args_exp_hist|nan_exp_hist|pair"})`,
 	`histogram_quantile(1.5, args_exp_hist)`,
 	`histogram_quantile(-1, args_exp_hist * 2)`,
 	`histogram_quantiles(args_exp_hist, "q", -1, 2)`,
@@ -105,8 +121,8 @@ func nativeArgsFailures(currentAnalyzer bool) []string {
 }
 
 // TestNativeHistogramComputedArguments_ExactReference serves nativeArgsQueries
-// through the production handler on each build and requires the reference
-// engine's answer bit for bit, and its error for nativeArgsFailures. The
+// through the production handler on each build, over a range and at its last
+// step, and requires the reference engine's answer bit for bit, and its error for nativeArgsFailures. The
 // builds select different query analyzers, and a level or bound computed per
 // step must resolve its step under each.
 func TestNativeHistogramComputedArguments_ExactReference(t *testing.T) {
@@ -122,7 +138,8 @@ func TestNativeHistogramComputedArguments_ExactReference(t *testing.T) {
 			mux := classicMergeMux(ctx, t, s, "auto")
 			for _, query := range nativeArgsQueries {
 				t.Run(query, func(t *testing.T) {
-					assertNativeArgsAnswer(ctx, t, mux, series, query)
+					assertNativeArgsAnswer(ctx, t, mux, series, query, nativeArgsStep)
+					assertNativeArgsAnswer(ctx, t, mux, series, query, 0)
 				})
 			}
 			for _, query := range nativeArgsFailures(chopt.NativeHistogramAnalyzerFaster(s.version)) {
@@ -160,6 +177,13 @@ func nativeArgsSeries() []oracle.Series {
 			Points: []oracle.Point{{TMillis: at.UnixMilli(), Histogram: &h}},
 		})
 	}
+	out = append(out, oracle.Series{
+		Labels: map[string]string{"__name__": nativeArgsNaN, "scale": "0"},
+		Points: []oracle.Point{{TMillis: at.UnixMilli(), Histogram: &oracle.Histogram{
+			Count: 46, Sum: math.NaN(), ZeroCount: 4,
+			PositiveBuckets: []float64{3, 5, 7}, NegativeBuckets: []float64{2, 1, 1},
+		}}},
+	})
 	for _, scale := range nativeArgsScales {
 		out = append(out, oracle.Series{
 			Labels: map[string]string{"__name__": nativeArgsPair, "scale": strconv.Itoa(int(scale))},
@@ -205,12 +229,15 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)`,
 	}
 }
 
-// assertNativeArgsAnswer serves query over the seeded steps and compares every
-// point with the reference engine's.
-func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler, series []oracle.Series, query string) {
+// assertNativeArgsAnswer serves query, over the seeded steps or at the last of
+// them where step is 0, and compares every point with the reference engine's.
+func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler, series []oracle.Series, query string, step time.Duration) {
 	t.Helper()
 	start, end := nativeArgsStart(), classicMergeEvalTime
-	reference, err := oracle.Evaluate(t, series, oracle.Query{Expr: query, Start: start, End: end, Step: nativeArgsStep})
+	if step == 0 {
+		start = end
+	}
+	reference, err := oracle.Evaluate(t, series, oracle.Query{Expr: query, Start: start, End: end, Step: step})
 	if err != nil {
 		t.Fatalf("reference: %v", err)
 	}
@@ -222,14 +249,15 @@ func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler,
 		t.Fatal("the reference answers no point")
 	}
 
-	rec := nativeArgsServe(ctx, mux, query)
+	rec := nativeArgsServe(ctx, mux, query, step)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("step %s: HTTP %d: %s", step, rec.Code, rec.Body.String())
 	}
 	var resp struct {
 		Data struct {
 			Result []struct {
 				Metric map[string]string `json:"metric"`
+				Value  *[2]any           `json:"value"`
 				Values [][2]any          `json:"values"`
 			} `json:"result"`
 		} `json:"data"`
@@ -237,6 +265,9 @@ func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler,
 	decodeJSON(t, rec.Body.String(), &resp)
 	got := 0
 	for _, r := range resp.Data.Result {
+		if r.Value != nil {
+			r.Values = append(r.Values, *r.Value)
+		}
 		for _, v := range r.Values {
 			got++
 			seconds, _ := v[0].(float64)
@@ -248,12 +279,12 @@ func assertNativeArgsAnswer(ctx context.Context, t *testing.T, mux http.Handler,
 			key := nativeArgsPointKey(r.Metric, int64(seconds*1000))
 			expected, ok := want[key]
 			if !ok || !sameFloat(value, expected) {
-				t.Errorf("%s answered %v; the reference answers %v (present: %v)", key, value, expected, ok)
+				t.Errorf("step %s: %s answered %v; the reference answers %v (present: %v)", step, key, value, expected, ok)
 			}
 		}
 	}
 	if got != len(want) {
-		t.Errorf("%d points; the reference answers %d", got, len(want))
+		t.Errorf("step %s: %d points; the reference answers %d", step, got, len(want))
 	}
 }
 
@@ -265,22 +296,27 @@ func assertNativeArgsFailure(ctx context.Context, t *testing.T, mux http.Handler
 	if err == nil {
 		t.Fatal("the reference answers the query")
 	}
-	rec := nativeArgsServe(ctx, mux, query)
+	rec := nativeArgsServe(ctx, mux, query, nativeArgsStep)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), chplan.ManyToManyMatchMessage) {
 		t.Errorf("HTTP %d: %.300s; want 422 naming %q, as the reference fails with %v",
 			rec.Code, rec.Body.String(), chplan.ManyToManyMatchMessage, err)
 	}
 }
 
-// nativeArgsServe serves query over the seeded steps.
-func nativeArgsServe(ctx context.Context, mux http.Handler, query string) *httptest.ResponseRecorder {
-	params := url.Values{
-		"query": {query},
-		"start": {strconv.FormatInt(nativeArgsStart().Unix(), 10)},
-		"end":   {strconv.FormatInt(classicMergeEvalTime.Unix(), 10)},
-		"step":  {strconv.Itoa(int(nativeArgsStep / time.Second))},
+// nativeArgsServe serves query over the seeded steps, or at the last of them
+// where step is 0.
+func nativeArgsServe(ctx context.Context, mux http.Handler, query string, step time.Duration) *httptest.ResponseRecorder {
+	end := strconv.FormatInt(classicMergeEvalTime.Unix(), 10)
+	path, params := "/api/v1/query", url.Values{"query": {query}, "time": {end}}
+	if step > 0 {
+		path, params = "/api/v1/query_range", url.Values{
+			"query": {query},
+			"start": {strconv.FormatInt(nativeArgsStart().Unix(), 10)},
+			"end":   {end},
+			"step":  {strconv.Itoa(int(step / time.Second))},
+		}
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/query_range?"+params.Encode(), nil).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec

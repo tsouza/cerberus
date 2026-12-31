@@ -341,7 +341,7 @@ func ExponentialBoundExpr(idx, scale func() Expr, table Expr) Expr {
 	// two reads a lambda parameter.
 	frac := func() Expr { return pxBare(boundFractionParam) }
 	fineExp := func() Expr { return pxBare(boundFineExpParam) }
-	fine := bindValues([]string{boundFractionParam, boundFineExpParam}, []Expr{
+	fine := BindExprs([]string{boundFractionParam, boundFineExpParam}, []Expr{
 		pxCall(FnReinterpretAsFloat64, pxCall(FnArrayElement, table, pxAdd(rowStart(), pxCall(FnBitAnd, idx(), pxSub(rowStart(), pxInt(1)))))),
 		pxAdd(pxCall(FnBitShiftRight, idx(), fineShift()), pxInt(1)),
 	}, pxCall(FnIf,
@@ -392,7 +392,7 @@ const (
 // exponent. A zero, infinite or NaN x reads ClickHouse's log2, whose
 // -Inf / +Inf / NaN there agree with Go's.
 //
-// Every intermediate value read more than once is bound ([bindValues]): x
+// Every intermediate value read more than once is bound ([BindExprs]): x
 // ([bindUnlessIdent]), the bits of its normalised value, frexp's exponent
 // and fraction, the shifted fraction r with its exponent adjustment k, and
 // math.Log's s. A value written out at each read is analysed by ClickHouse
@@ -424,12 +424,12 @@ func GoLog2Expr(x Expr) Expr {
 		log := pxSub(pxMul(k(), pxLit(goLogLn2Hi)),
 			pxSub(pxSub(hfsq(), pxAdd(pxMul(s(), pxAdd(hfsq(), pxAdd(t1, t2))), pxMul(k(), pxLit(goLogLn2Lo)))), r()))
 		shifted := pxSub(pxCall(FnIf, low(), pxMul(f(), pxLit(goLogTwo)), f()), pxLit(1))
-		poly := bindValues([]string{log2ShiftParam, log2KParam}, []Expr{shifted, pxCall(FnIf, low(), pxLit(-1), pxLit(0))},
+		poly := BindExprs([]string{log2ShiftParam, log2KParam}, []Expr{shifted, pxCall(FnIf, low(), pxLit(-1), pxLit(0))},
 			BindExpr(log2SParam, pxDiv(r(), pxAdd(pxLit(goLogTwo), r())),
 				pxAdd(pxMul(log, pxLit(goLogInvLn2)), exp())))
 		special := pxOr(pxOr(pxBin(OpEq, arg(), pxLit(0)), pxCall(FnIsInfinite, arg())), pxCall(FnIsNaN, arg()))
 		return BindExpr(log2BitsParam, pxCall(FnReinterpretAsUInt64, normalized),
-			bindValues([]string{log2ExpParam, log2FracParam}, []Expr{frexpExp, frexpFrac},
+			BindExprs([]string{log2ExpParam, log2FracParam}, []Expr{frexpExp, frexpFrac},
 				pxCall(FnMultiIf,
 					special, pxCall(FnLog2, arg()),
 					pxBin(OpEq, f(), pxLit(goLogHalf)), pxSub(exp(), pxLit(1)),
@@ -453,12 +453,12 @@ func bindUnlessIdent(name string, x Expr, body func(x func() Expr) Expr) Expr {
 // BindExpr evaluates body with name bound to value, once:
 // arrayElement(arrayMap(name -> body, [value]), 1).
 func BindExpr(name string, value, body Expr) Expr {
-	return bindValues([]string{name}, []Expr{value}, body)
+	return BindExprs([]string{name}, []Expr{value}, body)
 }
 
-// bindValues evaluates body with each of names bound to the value at the
+// BindExprs evaluates body with each of names bound to the value at the
 // same position, once: arrayElement(arrayMap((n1, …) -> body, [v1], …), 1).
-func bindValues(names []string, values []Expr, body Expr) Expr {
+func BindExprs(names []string, values []Expr, body Expr) Expr {
 	args := make([]Expr, 0, len(values)+1)
 	args = append(args, &Lambda{Params: names, Body: body})
 	for _, value := range values {
@@ -551,7 +551,7 @@ func GoExp2Expr(x Expr) Expr {
 			pxMul(y(), exactPow2Expr(kk)))
 		finite := BindExpr(exp2ReducedParam, pxCall(FnIf, inRange, arg(), pxLit(0)),
 			BindExpr(exp2KParam, k,
-				bindValues([]string{exp2HiParam, exp2LoParam}, []Expr{pxMul(t(), pxLit(goExp2Ln2Hi)), pxMul(pxSub(pxLit(0), t()), pxLit(goExp2Ln2Lo))},
+				BindExprs([]string{exp2HiParam, exp2LoParam}, []Expr{pxMul(t(), pxLit(goExp2Ln2Hi)), pxMul(pxSub(pxLit(0), t()), pxLit(goExp2Ln2Lo))},
 					BindExpr(exp2RParam, pxSub(hi(), lo()),
 						BindExpr(exp2CParam, pxSub(r(), poly),
 							BindExpr(exp2YParam, pxSub(pxLit(1), pxSub(pxSub(lo(), pxDiv(pxMul(r(), c()), pxSub(pxLit(goExp2Two), c()))), hi())),
