@@ -62,7 +62,7 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.joinSideFrag(
+	rightFrag, err := e.rightOperand().joinSideFrag(
 		// argAndMaxFusion is always false: chplan.HistogramFloatVectorJoin
 		// carries no ArgAndMaxFusion field (cerberus issue #2764 scoped the
 		// fusion to chplan.VectorJoin only), so this side stays on the
@@ -93,9 +93,7 @@ func (e *emitter) emitHistogramFloatVectorJoin(j *chplan.HistogramFloatVectorJoi
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
 		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard))
-	if leftGuard != guardNone {
-		sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
-	}
+	e.filterJoinedPairs(sb, leftGuard, rightGuard, j.Card, nil)
 	return e.emitSelect(sb)
 }
 

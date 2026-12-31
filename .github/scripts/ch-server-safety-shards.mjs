@@ -101,6 +101,7 @@ export const RECORDED_SECONDS = {
   TestNativeHistogramComputedArguments_ExactReference: 100,
   TestClassicBucketMerge_DisjointLayoutAcrossBuilds: 95,
   TestDistinctSpill_StampedShapesAnswer: 90,
+  TestVectorMatchGuard_ReferenceRefusals: 90,
   TestSearchTraceLimitDrainPlacementAutoReadsNoMore: 75,
   TestDistinctSpill_StructuralTraceQLAcrossBuilds: 35,
   TestNativeHistogram_AnalyzerPostureAcrossBuilds: 35,
