@@ -6,7 +6,7 @@ require (
 	github.com/ClickHouse/ch-go v0.76.0
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/axiomhq/hyperloglog v0.3.0
-	github.com/buger/jsonparser v1.7.0
+	github.com/buger/jsonparser v1.8.0
 	github.com/chdb-io/chdb-go v1.12.0
 	github.com/cucumber/godog v0.16.0
 	github.com/cucumber/messages/go/v34 v34.2.1
