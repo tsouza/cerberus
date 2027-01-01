@@ -216,6 +216,12 @@
           "expected_status": 200,
           "max_of_n_bytes": 155716831,
           "ceiling_bytes": 202431880
+        },
+        {
+          "name": "count_over_count_every_series",
+          "expected_status": 200,
+          "max_of_n_bytes": 208788316,
+          "ceiling_bytes": 271424810
         }
       ]
     },
@@ -293,6 +299,12 @@
           "expected_status": 200,
           "max_of_n_bytes": 155409096,
           "ceiling_bytes": 202031824
+        },
+        {
+          "name": "count_over_count_every_series",
+          "expected_status": 200,
+          "max_of_n_bytes": 196987581,
+          "ceiling_bytes": 256083855
         }
       ]
     }
