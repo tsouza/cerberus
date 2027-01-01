@@ -409,6 +409,19 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`sum(hb_exp_hist or label_replace(dup_c, "__name__", "foo", "", ""))`,
 		`count(label_replace(hb_exp_hist, "__name__", "foo", "", "") or dup_c)`,
 		`label_replace(dup_c, "metric", "$1", "__name__", "(.*)") and label_replace(nm_a, "__name__", "foo", "", "")`,
+		// A name written over a range function's rows, which carry none. The
+		// count() cases check the match alone: arithmetic keeps a written
+		// name on its output, which #5228 tracks.
+		`label_replace(rate(dup_c[2m]), "__name__", "foo", "", "")`,
+		`label_replace(rate(dup_c[2m]), "__name__", "ra", "", "") + on(__name__, job) label_replace(rate(inc_b[2m]), "__name__", "rb", "", "")`,
+		`count(label_replace(rate(dup_c[2m]), "__name__", "ra", "", "") + on(__name__, job) label_replace(rate(inc_b[2m]), "__name__", "ra", "", ""))`,
+		`label_join(dup_c, "__name__", "a", "job") * on(__name__, job) group_left label_replace(max_over_time(dup_b[4m:1m]), "__name__", "c", "i", "(1)")`,
+		`dup_c and on(__name__) label_replace(sum_over_time(dup_c[2m]), "__name__", "dup_c", "", "")`,
+		`count(label_replace(sum(dup_c), "__name__", "dup_c", "", "") * on(__name__) dup_c)`,
+		`label_replace(sum_over_time(dup_b[2m]), "__name__", "n$1", "i", "(.*)") or on(__name__) label_replace(sum_over_time(dup_b[2m]), "__name__", "n1", "", "")`,
+		`topk(1, label_replace(sum_over_time(dup_b[2m]), "__name__", "foo", "", ""))`,
+		`sum(label_replace(sum_over_time(dup_b[2m]), "__name__", "foo", "", ""))`,
+		`count by (__name__) (label_replace(sum_over_time(dup_b[2m]), "__name__", "n$1", "i", "(.*)"))`,
 	}
 	var queries []vmQuery
 	for _, expr := range exprs {
