@@ -411,7 +411,7 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`label_replace(dup_c, "metric", "$1", "__name__", "(.*)") and label_replace(nm_a, "__name__", "foo", "", "")`,
 		// A name written over a range function's rows, which carry none. The
 		// count() cases check the match alone: arithmetic keeps a written
-		// name on its output, which #5228 tracks.
+		// name on its output, which #5231 tracks.
 		`label_replace(rate(dup_c[2m]), "__name__", "foo", "", "")`,
 		`label_replace(rate(dup_c[2m]), "__name__", "ra", "", "") + on(__name__, job) label_replace(rate(inc_b[2m]), "__name__", "rb", "", "")`,
 		`count(label_replace(rate(dup_c[2m]), "__name__", "ra", "", "") + on(__name__, job) label_replace(rate(inc_b[2m]), "__name__", "ra", "", ""))`,

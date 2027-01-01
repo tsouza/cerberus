@@ -142,8 +142,11 @@ func lowerLabelCall(c *parser.Call, s schema.Metrics, load func() (chplan.Node, 
 // and name its stored metric name, nil where it has none.
 //
 // Prometheus keeps the metric name among the labels and a stored series keeps
-// it in a column of its own, so a call that reads or writes `__name__` rewrites
-// a label map the name was added to ([labelsWithName]).
+// it in a column of its own, so the name a call writes, and the labels of a
+// call that only reads `__name__`, are built from a label map the name was added
+// to ([labelsWithName]). The labels of a call that writes it are built from
+// attrs alone, so the `__name__` they hold lacks a name the call also reads
+// (#5231).
 //
 // A call that writes it gives the series that metric name, which is where a
 // vector match, a comparison's result and the response read it. The caller
