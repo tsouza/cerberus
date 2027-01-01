@@ -87,7 +87,7 @@ func TestJSONTypedAttributesAnswerTheReference(t *testing.T) {
 			at := seriesKeyStart.Add(time.Duration(l*50+i) * time.Second)
 			rows = append(rows, fmt.Sprintf("(toDateTime64('%s', 9), '', '', 'typed', 'INFO', 0, 'line', '%s', '%s')",
 				at.Format(time.DateTime), strings.Replace(r.resource, "{", `{"job":"`+job+`",`, 1), r.metadata))
-			stream.Entries = append(stream.Entries, oracle.Entry{TMillis: at.UnixMilli(), Line: "line"})
+			stream.Entries = append(stream.Entries, oracle.Entry{TNanos: at.UnixNano(), Line: "line"})
 		}
 		metadataStreams = append(metadataStreams, stream)
 		stream.Labels = maps.Clone(stream.Labels)
