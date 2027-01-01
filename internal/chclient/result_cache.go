@@ -11,7 +11,7 @@ import (
 // executed query (keyed by the query AST plus the settings fingerprint that
 // rode it), and a later query with byte-identical text and settings returns
 // the cached result set without re-executing. Long-stable — ClickHouse
-// shipped the query cache in 23.2, well before cerberus's own 24.8 floor —
+// shipped the query cache in 23.2, well before cerberus's minimum supported version —
 // so unlike the experimental ts-grid setting there is no version-gated
 // registry floor above the supported baseline to check here; the chopt
 // result_cache feature instead gates on a boot capability probe (see
@@ -52,8 +52,8 @@ const SettingQueryCacheTTL = "query_cache_ttl"
 // LogQL cases and 871 diverged PromQL cases against the reference backends,
 // holding the compatibility lane red on main for 31 consecutive runs.
 //
-// Verified directly against clickhouse-server 24.8.14.39 (cerberus's supported
-// floor) and 26.5.7.64 (the compatibility harness's server): on both, the
+// Verified directly against clickhouse-server 24.8.14.39 and
+// 26.5.7.64 (the compatibility harness's server): on both, the
 // setting exists, defaults to `throw`, `SELECT arrayJoin([1,2,3])` under
 // use_query_cache=1 raises 704, and the same statement under
 // queryCacheHandlingIgnore returns its rows normally. In a local reproduction
@@ -62,8 +62,19 @@ const SettingQueryCacheTTL = "query_cache_ttl"
 // use_query_cache=1, and all 21 contained arrayJoin.
 const SettingQueryCacheNondeterministicFunctionHandling = "query_cache_nondeterministic_function_handling"
 
+// SettingQueryCacheSystemTableHandling is query_cache_system_table_handling:
+// what ClickHouse does when a query it was asked to cache reads a table of the
+// `system` or `information_schema` database.
+//
+// Its server default is `throw`, which fails the query with error 719
+// QUERY_CACHE_USED_WITH_SYSTEM_TABLE. An ungrouped TraceQL metrics query reads
+// `system.one`: that is the one-row source of its zero grid
+// (internal/chsql/range_window.go).
+const SettingQueryCacheSystemTableHandling = "query_cache_system_table_handling"
+
 // queryCacheHandlingIgnore is the value cerberus stamps for
-// SettingQueryCacheNondeterministicFunctionHandling: ClickHouse SKIPS caching
+// SettingQueryCacheNondeterministicFunctionHandling and
+// SettingQueryCacheSystemTableHandling: ClickHouse SKIPS caching
 // the statement and returns its freshly computed rows, instead of refusing to
 // run it (`throw`, the server default) or caching it anyway (`save`).
 //
@@ -81,22 +92,22 @@ const SettingQueryCacheNondeterministicFunctionHandling = "query_cache_nondeterm
 const queryCacheHandlingIgnore = "ignore"
 
 // WithResultCacheSetting returns a ctx that signals the data-plane query
-// methods to add SettingUseQueryCache=1, SettingQueryCacheTTL=ttlSeconds and
-// SettingQueryCacheNondeterministicFunctionHandling=queryCacheHandlingIgnore
-// to the per-request ClickHouse settings map. It mirrors WithTSGridSetting:
-// one writer into the generalised WithQuerySetting carrier, so a query that
-// is BOTH result-cache-eligible and, say, condition-cache-eligible carries
-// both settings on the one map rather than one wrap clobbering the other.
+// methods to add SettingUseQueryCache=1, SettingQueryCacheTTL=ttlSeconds, and
+// queryCacheHandlingIgnore for both SettingQueryCacheNondeterministicFunctionHandling
+// and SettingQueryCacheSystemTableHandling to the per-request ClickHouse
+// settings map. It mirrors WithTSGridSetting: one writer into the generalised
+// WithQuerySetting carrier, so a query that is BOTH result-cache-eligible and,
+// say, condition-cache-eligible carries both settings on the one map rather
+// than one wrap clobbering the other.
 //
-// The three settings ride TOGETHER, always, and that coupling is load-bearing
-// rather than incidental: use_query_cache=1 without the handling stamp is the
-// posture that fails a query ClickHouse declines to cache (see
-// SettingQueryCacheNondeterministicFunctionHandling for the mechanism and the
-// incident). Every caller therefore goes through this one wrapper — there is
-// no path that stamps use_query_cache on its own.
+// The four settings ride TOGETHER, always: use_query_cache=1 without a
+// handling stamp fails a query ClickHouse declines to cache (see the two
+// handling constants). Every caller therefore goes through this one wrapper —
+// there is no path that stamps use_query_cache on its own.
 func WithResultCacheSetting(ctx context.Context, ttlSeconds int64) context.Context {
 	ctx = WithQuerySetting(ctx, SettingUseQueryCache, 1)
 	ctx = WithQuerySetting(ctx, SettingQueryCacheNondeterministicFunctionHandling, queryCacheHandlingIgnore)
+	ctx = WithQuerySetting(ctx, SettingQueryCacheSystemTableHandling, queryCacheHandlingIgnore)
 	return WithQuerySetting(ctx, SettingQueryCacheTTL, ttlSeconds)
 }
 

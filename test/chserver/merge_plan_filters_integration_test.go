@@ -24,9 +24,8 @@ import (
 	"github.com/tsouza/cerberus/internal/schema/ddl"
 )
 
-// mergePlanFiltersImage is the boot floor (versions.yaml
-// boot_floor_clickhouse), a release below the minimum supported version that
-// cerberus still starts against and that has query_plan_merge_filters off by
+// mergePlanFiltersImage is the oldest server cerberus emits SQL for
+// (versions.yaml probe_fallback_clickhouse), a release that has query_plan_merge_filters off by
 // default.
 const mergePlanFiltersImage = "clickhouse/clickhouse-server:24.8.14.39-alpine"
 

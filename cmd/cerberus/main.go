@@ -600,7 +600,7 @@ func run() error {
 	// schemaReady reports whether the auto-create-schema startup hook
 	// has finished at least once; /readyz consults it on every probe.
 	applyFleet, preflightFleet := nestedColumnTTLFleets(logger, cfg, chOpts)
-	schemaReady, pendingRetypes, err := startSchemaApply(ctx, logger, client, cfg, applyFleet)
+	schemaReady, pendingRetypes, err := startSchemaApply(ctx, logger, client, cfg, applyFleet, schemaApplyFleetProber(cfg))
 	if err != nil {
 		return err
 	}
@@ -1203,7 +1203,7 @@ func newLokiHandler(client *chclient.Client, cfg config.Config, optSet chopt.Ena
 // trace_id_bitmap_filter and lazy_materialization are on when the
 // probed server is >= 25.11, and result_cache is on when the boot
 // result-cache capability probe came back Available (its setting family
-// predates cerberus's own 24.8 floor, so unlike the others it carries no
+// predates cerberus's minimum supported version, so unlike the others it carries no
 // version gate — see chopt.FeatureResultCache). log_comment shape stays its
 // own dark flag (CERBERUS_LOG_COMMENT_SHAPE), wired alongside the corpus
 // reconciler; the result-cache ingest-lag horizon and ttl are their own
@@ -1312,7 +1312,7 @@ func infoOptions(
 		// (cerberus issue #2780), read over the SAME probe head as
 		// Reachable/Ready. A query failure (server unreachable, or too old
 		// to carry system.filesystem_cache_settings — the table has existed
-		// well below cerberus's own 24.8 floor, but a query error is
+		// well below cerberus's minimum supported version, but a query error is
 		// possible on ANY live poll) degrades to the honest all-zero
 		// Configured=false reading rather than surfacing a transient error
 		// on a metadata endpoint that always returns 200.
@@ -1442,7 +1442,7 @@ type chOptResolution struct {
 }
 
 // probeFallbackVersion is the version an unreachable server is assumed to be
-// running: the oldest build the boot requirements check starts against, below
+// running (versions.yaml probe_fallback_clickhouse), below
 // chopt.MinSupportedVersion. Resolving against it keeps every optimization that
 // build runs on while holding back anything newer, so a failed probe degrades
 // the feature set rather than the process.
@@ -1507,6 +1507,10 @@ func startCHOptReprobe(ctx context.Context, logger *slog.Logger, cfg config.Conf
 // reprobeCHOptimizations reaches a server that answers. A genuine CONFIG fault
 // (unknown feature id, or an unsupported explicit id under enforcing) is still
 // fatal — that is a typo/operator error, independent of connectivity.
+//
+// So is a server the probe did read whose version is below
+// chopt.MinSupportedVersion (refuseUnsupportedFleet), unless the requirements
+// check is off (CERBERUS_REQUIREMENTS_CHECK=false).
 func resolveCHOptimizations(ctx context.Context, logger *slog.Logger, client *chclient.Client, cfg *config.Config, probeFleet fleetProber) (chOptResolution, error) {
 	rawQueryWorkload := cfg.CHQueryWorkload
 	// The fleet probe reads every node cerberus can reach; resolution runs
@@ -1515,6 +1519,13 @@ func resolveCHOptimizations(ctx context.Context, logger *slog.Logger, client *ch
 	// pass.
 	fleet := probeFleet(ctx)
 	unsupportedNodes, _ := reportUnsupportedFleet(ctx, logger, fleet)
+	// Judged here rather than in the requirements check, which reads one
+	// server and runs after the schema apply has written to it.
+	if cfg.RequirementsCheck {
+		if err := refuseUnsupportedFleet(fleet); err != nil {
+			return chOptResolution{}, err
+		}
+	}
 	resolvedVersion, err := fleetResolutionVersion(fleet, nil)
 	versionFallback := err != nil
 	if err != nil {
@@ -2035,6 +2046,10 @@ func warnIfClickHouseUnreachable(ctx context.Context, logger *slog.Logger, clien
 // An apply that deferred a metrics table's ALTERs until a MetricName
 // retype's mutation finishes starts their follow-up in the background over
 // client, publishing its state on followUps; readiness never waits on it.
+//
+// judge, when set, runs before every apply, the first and each retry, and its
+// error is the apply's: a server it refuses is written nothing
+// (schemaApplyJudge).
 func setupSchema(
 	ctx context.Context,
 	logger *slog.Logger,
@@ -2043,6 +2058,7 @@ func setupSchema(
 	applyCfg ddl.Config,
 	metrics schema.Metrics,
 	autoCreateSchema, autoCreateDatabase bool,
+	judge func(context.Context) error,
 	followUps *metricNameFollowUps,
 ) health.SchemaReadyFunc {
 	ready := new(atomic.Bool)
@@ -2085,6 +2101,11 @@ func setupSchema(
 		"signals", "metrics,logs,traces",
 	)
 	apply := func(ctx context.Context) error {
+		if judge != nil {
+			if err := judge(ctx); err != nil {
+				return err
+			}
+		}
 		// The downsample tier's CREATE TABLE / MV (cerberus issue #2751) use
 		// AggregateFunction(timeSeriesLastTwoSamples, ...) — like every
 		// other consumer of that experimental function family, ClickHouse
@@ -2130,21 +2151,23 @@ func setupSchema(
 }
 
 // startSchemaApply starts the auto-create hook (setupSchema) over
-// schemaApplyConfig, and returns its readiness and the metricNameFollowUps
-// it publishes.
+// schemaApplyConfig, judging the fleet probe reads before every apply
+// (schemaApplyJudge), and returns its readiness and the metricNameFollowUps it
+// publishes.
 func startSchemaApply(
 	ctx context.Context,
 	logger *slog.Logger,
 	client *chclient.Client,
 	cfg config.Config,
 	fleet func(context.Context) chopt.Fleet,
+	probe fleetProber,
 ) (health.SchemaReadyFunc, *metricNameFollowUps, error) {
 	applyCfg, err := schemaApplyConfig(cfg, fleet)
 	if err != nil {
 		return nil, nil, err
 	}
 	retypes := &metricNameFollowUps{}
-	ready := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, retypes)
+	ready := setupSchema(ctx, logger, client, cfg.ClickHouse, applyCfg, cfg.Schema, cfg.AutoCreateSchema, cfg.AutoCreateDatabase, schemaApplyJudge(cfg, probe), retypes)
 	return ready, retypes, nil
 }
 
@@ -2188,6 +2211,9 @@ func bootstrapClickHouseConfig(chCfg chclient.Config, pool string) chclient.Conf
 const (
 	versionProbePool = "version-probe"
 	schemaApplyPool  = "schema-apply"
+	// The version read before each schema apply (schemaApplyFleetProber),
+	// which can run while the periodic version probe is mid-read.
+	schemaApplyProbePool = "schema-apply-version-probe"
 	// The Replicated-database replica reads behind the traces Events/Links
 	// column TTL verdict (nestedColumnTTLFleets): one for the schema apply,
 	// one for the boot requirements check.
@@ -2231,6 +2257,7 @@ const (
 // real ClickHouse client; runRequirementsCheck is the only caller.
 func preflightRequirementsFromConfig(cfg config.Config) preflight.Requirements {
 	return preflight.Requirements{
+		Addr:              clickHouseAddrs(cfg.ClickHouse),
 		Database:          cfg.ClickHouse.Database,
 		NativeRateEnabled: cfg.ExperimentalTSGridRange,
 		Metrics:           cfg.Schema,
@@ -2245,6 +2272,15 @@ func preflightRequirementsFromConfig(cfg config.Config) preflight.Requirements {
 			Traces:  cfg.HeadEnabled(config.HeadTempo),
 		},
 	}
+}
+
+// clickHouseAddrs renders the configured ClickHouse address, or addresses,
+// for an operator to read.
+func clickHouseAddrs(cfg chclient.Config) string {
+	if len(cfg.Addrs) > 0 {
+		return strings.Join(cfg.Addrs, ",")
+	}
+	return cfg.Addr
 }
 
 // preflightRequirements is preflightRequirementsFromConfig with the fleet
@@ -2585,6 +2621,7 @@ func reprobeSchema(
 		}
 		if res.Fatal != nil {
 			logger.Warn("schema re-probe found a fatal requirement; staying unready and retrying", "err", res.Fatal)
+			signal.setReason(res.Fatal.Error())
 			continue
 		}
 		if res.Unreachable {

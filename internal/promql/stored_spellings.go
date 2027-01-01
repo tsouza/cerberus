@@ -53,12 +53,32 @@ func selectorSpellingsOf(metricName string) selectorSpellings {
 // seriesNameExpr is the MetricName a selector pinned to metricName by a
 // `__name__` equality projects: for a latest-sample read, the value itself
 // when it selects several stored spellings, the stored name otherwise.
+//
+// The value is a LowCardinality, as cerberus's own tables store the name. The
+// read groups by it beside the label set, and ClickHouse 26.8's adaptive
+// aggregator takes no LowCardinality key: over a plain String constant, which
+// ClickHouse drops from the keys, it stages the rows of every series past the
+// first ones a thread meets, labels included, and the read's peak memory can
+// double.
 func seriesNameExpr(metricName string, ctx lowerCtx, s schema.Metrics) chplan.Expr {
 	if metricName == "" || ctx.inRangeVector || ctx.metadataFullRange ||
 		len(format.MetricNameEqualityCandidates(metricName)) < 2 {
 		return &chplan.ColumnRef{Name: s.MetricNameColumn}
 	}
-	return &chplan.LitString{V: metricName}
+	return &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.LitString{V: metricName}}}
+}
+
+// constantName is the metric name e states for every row: a string literal,
+// or a LowCardinality constant ([seriesNameExpr]).
+func constantName(e chplan.Expr) (string, bool) {
+	if call, ok := e.(*chplan.FuncCall); ok && call.Fn == chplan.FnToLowCardinality && len(call.Args) == 1 {
+		e = call.Args[0]
+	}
+	lit, ok := e.(*chplan.LitString)
+	if !ok {
+		return "", false
+	}
+	return lit.V, true
 }
 
 // wireNameExpr is the wire spelling of the stored metric name name

@@ -110,7 +110,8 @@ func TestEmitVectorSetOp_MetricNameMatchKey(t *testing.T) {
 		{name: "on name", match: chplan.VectorMatch{On: true, Labels: []string{"__name__"}}, want: "PARTITION BY `MetricName`"},
 		{name: "on name and label", match: chplan.VectorMatch{On: true, Labels: []string{"__name__", "series"}}, want: "PARTITION BY tuple(`MetricName`, mapSort(mapFilter("},
 		{name: "on ordinary label", match: chplan.VectorMatch{On: true, Labels: []string{"series"}}, want: "PARTITION BY mapSort(mapFilter(", forbidName: true},
-		{name: "ignoring name", match: chplan.VectorMatch{Labels: []string{"__name__"}}, want: "PARTITION BY mapSort(`Attributes`)", forbidName: true},
+		// A label map holds the name label_replace or label_join wrote.
+		{name: "ignoring name", match: chplan.VectorMatch{Labels: []string{"__name__"}}, want: "PARTITION BY mapSort(mapFilter(", forbidName: true},
 		{name: "ignoring ordinary label", match: chplan.VectorMatch{Labels: []string{"series"}}, want: "PARTITION BY mapSort(mapFilter(", forbidName: true},
 	}
 	for _, tc := range cases {

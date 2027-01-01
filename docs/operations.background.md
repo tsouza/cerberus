@@ -754,9 +754,17 @@ against 208 KB for the ranking and drain alone and the 262,144-byte limit.
 Sent apart, a plain search whose window fills the limit sends the same
 statement as a search with no complement.
 
-Wherever the complement is chosen, its statement reads it once, into a
-scalar of its ranked traces (`_cerberus_candidates`), whose ids the overlap
-test and the final choice both read. Reading the complement for its rows and
+The statement that chooses from the complement writes it once. A complement
+that walks traces, through a `>>` or `<<` relation or a nested-set numbering,
+is read where the choice is made: ClickHouse evaluates a scalar holding a
+recursive CTE again at each reference. Its walks start only in the traces that
+overlap the window and hold a span its answer operand matches, a set read from
+the spans table alone, and the choice applies the same test. Every other
+complement is a scalar of its ranked traces (`_cerberus_candidates`), whose
+ids the overlap test and the final choice both read. That includes a direct
+relation: it climbs from the spans it pairs, so finding every overlapping
+trace its answer operand matches first would cost more than a selective one
+does. Reading the complement for its rows and
 again as the overlap test's candidates wrote it twice, which put a tall `~`
 chain's complement statement at the size cap past the statement-size bound
 (324 KB), and a relation ClickHouse inlines at each reference evaluates it
@@ -847,9 +855,11 @@ Only the reads a trace is evaluated against are widened. The spans a search
 answers with keep the request window, so it still chooses its traces from
 their matching spans inside it. A metric counts the spans whose start lies in
 its window, which the RangeWindow already enforces around the metric's input,
-so every read inside that input — both operands of a spanset operation as well
-as a relation's partner side — reads the widened window: narrowing an operand
-of `&&` to the window would drop a span whose partner precedes it. A union relation (`&>>`) returns
+so the operand a relation returns reads that window too. Its partner side, and
+both operands of a `&&`, read the widened one: narrowing an operand of `&&` to
+the window would drop a span whose partner precedes it. A metric that raises
+evaluation errors reads the widened window throughout, since a span outside its
+window raises too. A union relation (`&>>`) returns
 the spans of both sides, and each side is the other's partner, so it reads both
 sides widened and keeps the spans of its output inside the window: rendering
 each side twice, once per role, would double the relation's statement for the
@@ -1615,12 +1625,9 @@ judgement call: the oldest LTS line upstream still supports is the oldest line
 whose defects can still be fixed, and it moves on upstream's schedule instead
 of when someone remembers to move it.
 
-v1.25.0 warns rather than refuses so an operator still on an older server gets
-one release of notice — a WARN, a gauge to alert on, and an `/info` field —
-before v1.26.0 refuses to start. Behaviour below the minimum is otherwise
-unchanged in v1.25.0: the boot check still accepts down to 24.8 and the SQL
-still resolves against the server's own version, so the upgrade notice is the
-only thing an operator on an older server sees change.
+cerberus refuses to start below the minimum (#4451). v1.25.0 only warned, with a
+WARN, a gauge to alert on, and an `/info` field, so that an operator on an older
+server had notice one release before the refusal.
 
 ## Why the `MetricName` check retypes so little
 

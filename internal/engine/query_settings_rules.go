@@ -17,7 +17,7 @@ import (
 // aggregator consume rows in sort order and emit each group as soon as its
 // key block is exhausted, instead of building a full hash table. It is
 // RESULT-EQUIVALENT: it changes only the execution strategy, never the rows.
-// It has existed since well before cerberus's CH 24.8 floor, so stamping it
+// It has existed since well before cerberus's minimum supported version, so stamping it
 // is version-safe.
 //
 // perf-sentinel: neutral — an execution-strategy choice. Consuming rows in sort
@@ -136,6 +136,19 @@ const settingMinTableRowsToUseProjectionIndex = chopt.SettingMinTableRowsToUsePr
 // build more state per row read.
 const settingOptimizeUseProjectionFiltering = chclient.SettingOptimizeUseProjectionFiltering
 
+// settingUseIndexForInWithSubqueries is the ClickHouse setting that lets a read
+// prune by the set of an IN subquery, which builds that set while the
+// statement is planned. On the builds of
+// chopt.ShapeDefectSetSubqueryConditionCache a set built then reads merge()
+// without the primary key or a skip index for the subquery's WHERE, so
+// applyShapeDefects stamps it 0 where no set of the plan can prune. It keeps
+// the condition cache out of reach of that defect on some plans only: a set a
+// PREWHERE needs is built while planning whatever the setting says.
+//
+// perf-sentinel: neutral — it moves the build of a set from planning to
+// execution. The set holds the same rows either way.
+const settingUseIndexForInWithSubqueries = "use_index_for_in_with_subqueries"
+
 // traceIDBitmapFilterMinTableRows is the value cerberus stamps for
 // settingMinTableRowsToUseProjectionIndex. ClickHouse's own default (1,000,000)
 // is cleared trivially by any real production otel_traces/otel_logs table, but
@@ -161,7 +174,7 @@ const traceIDBitmapFilterMinTableRows = 0
 // Every rule is RESULT-EQUIVALENT — it changes how ClickHouse executes the
 // statement, never which rows it returns — and each is stamped only where its
 // feature's version floor (or capability probe) has resolved in, so the set is
-// safe on every server from cerberus's 24.8 floor upward.
+// safe on every server from cerberus's minimum supported version upward.
 type SettingsRules struct {
 	// OptimizeAggregationInOrder, when true, stamps
 	// optimize_aggregation_in_order=1 on queries whose post-optimize plan
@@ -215,7 +228,7 @@ type SettingsRules struct {
 	// to its two-level hash table at once instead of handing the array stages
 	// above it one block holding every group's whole groupArray state. Driven
 	// by the exp_histogram_two_level registry feature, which carries NO
-	// version floor: the setting predates cerberus's 24.8 floor by years, so
+	// version floor: the setting predates cerberus's minimum supported version by years, so
 	// unlike JoinSpill this flag is an operator off-switch rather than a
 	// compatibility gate, and it is true on every server under `auto`.
 	// Applied via applyExpHistogramTwoLevelBound rather than inside apply
@@ -393,8 +406,8 @@ type SettingsRules struct {
 	NativeHistogramAnalyzerFaster bool
 
 	// ConversionConditionCacheDefect, JoinRuntimeFilterConditionCacheDefect,
-	// NegatedConjunctionProjectionDefect and TraceIDProjectionReadDefect
-	// carry the resolved set's shape defects
+	// SetSubqueryConditionCacheDefect, NegatedConjunctionProjectionDefect and
+	// TraceIDProjectionReadDefect carry the resolved set's shape defects
 	// (chopt.EnabledSet.HasShapeDefect): a reachable node runs a build on
 	// which the named defect returns wrong rows for one recognisable query
 	// shape. applyShapeDefects switches the defective mechanism off on THAT
@@ -413,6 +426,14 @@ type SettingsRules struct {
 	//     JOIN over a merge() read, so the join neither reads nor writes a
 	//     cached verdict; a later read of the same predicate, join or not,
 	//     then finds no verdict a runtime filter wrote.
+	//   - SetSubqueryConditionCacheDefect
+	//     (chopt.ShapeDefectSetSubqueryConditionCache, the 26.5 through 26.11
+	//     lines): use_query_condition_cache=0 on a plan with an IN whose
+	//     subquery reads through merge(), so the subquery's read writes no
+	//     verdict a later read of the same metric would find. Where the plan's
+	//     only sets are those of `unless`, whose NOT IN prunes nothing, also
+	//     use_index_for_in_with_subqueries=0, which gives the subquery's read
+	//     back the indexes the same defect takes from it.
 	//   - NegatedConjunctionProjectionDefect (chopt.ShapeDefectNegatedConjunctionProjection,
 	//     ClickHouse#120286): optimize_use_projection_filtering=0 on a
 	//     TraceId-keyed plan whose Filter negates a conjunction reading another
@@ -426,6 +447,7 @@ type SettingsRules struct {
 	// min_table_rows_to_use_projection_index's default.
 	ConversionConditionCacheDefect        bool
 	JoinRuntimeFilterConditionCacheDefect bool
+	SetSubqueryConditionCacheDefect       bool
 	NegatedConjunctionProjectionDefect    bool
 	TraceIDProjectionReadDefect           bool
 
@@ -495,6 +517,9 @@ func (r SettingsRules) enabledOpts() []string {
 	}
 	if r.JoinRuntimeFilterConditionCacheDefect {
 		opts = append(opts, "shape_defect.join_runtime_filter_condition_cache")
+	}
+	if r.SetSubqueryConditionCacheDefect {
+		opts = append(opts, "shape_defect.set_subquery_condition_cache")
 	}
 	if r.NegatedConjunctionProjectionDefect {
 		opts = append(opts, "shape_defect.negated_conjunction_projection")
@@ -759,10 +784,10 @@ func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, e
 // histogram_native_sum.go).
 //
 // It exists because ClickHouse's newer query analyzer (the GA default since
-// well before cerberus's 24.8 floor) has a cost on that specific shape —
+// well before cerberus's minimum supported version) has a cost on that specific shape —
 // deeply nested lambda/arrayMap/arrayFold expressions — that is wildly
 // superlinear relative to the OLDER analyzer, and almost entirely
-// PRE-EXECUTION: `send_logs_level=trace` against a floor-pinned CH 24.8 shows
+// PRE-EXECUTION: `send_logs_level=trace` against CH 24.8 shows
 // the gap sits between `executeQuery` and the first `Planner` trace line, not
 // in row processing. Measured on CH 24.8.14 with
 // `histogram_quantile(0.9, sum(rate(demo_shifting_latency_exp_hist[1m])))`
@@ -857,7 +882,7 @@ func applyVectorJoinAnalyzerRewritesOff(ctx context.Context, f planShapeFacts, e
 //     one of the four fields exclusive to the exponential encoding, and
 //     FindHistogramField resolves it structurally (Role + HistogramField),
 //     not by column name, so a deployment's own schema.Metrics naming
-//     cannot defeat the match. Measured on the same floor-pinned CH 24.8
+//     cannot defeat the match. Measured on the same CH 24.8
 //     compat stack (2-vCPU-capped, matching the
 //     compatibility/prometheus-floor CI runner), five repeated runs of the
 //     range-mode histogram_stddev(<exp-hist>) fan-out batch: ~0.33s average
@@ -951,7 +976,7 @@ const expHistogramTwoLevelThresholdBytes = 1
 //   - expHistogramTwoLevelEnabled — the boot-resolved
 //     chopt.FeatureExpHistogramTwoLevel verdict (SettingsRules.ExpHistogramTwoLevel).
 //     The feature carries no version floor (the setting predates cerberus's
-//     24.8 floor by years), so this is an operator off-switch rather than a
+//     minimum supported version by years), so this is an operator off-switch rather than a
 //     compatibility gate; it exists because the stamp is a real execution-shape
 //     change, not because an older server would reject the setting.
 //   - f.expHistogramWindowGrouping — the plan shape, BOTH an
@@ -1127,10 +1152,13 @@ const adaptiveAggregatorNoByteLimit = 0
 // aggregator costs a per-series sample window: enable_adaptive_aggregator=0
 // on a PromQL or TraceQL plan, and
 // adaptive_aggregator_freeze_threshold_bytes=0 on a LogQL one, which keeps
-// the aggregator (see below). It stamps a plan whose every sample reduction is a sample window or sits above one:
-// the plan carries a sample window (planShapeFacts.sampleWindow, the nodes
-// sampleWindowNode matches) and no sample reduction without a window beneath
-// it (planShapeFacts.foreignSampleReduction). It applies only when the
+// the aggregator (see below). It stamps a plan whose every sample reduction is
+// a sample window or sits above one: the plan carries a sample window
+// (planShapeFacts.sampleWindow, the nodes sampleWindowNode matches) and no
+// sample reduction without a window beneath it
+// (planShapeFacts.foreignSampleReduction). A PromQL or TraceQL plan that
+// reduces its windows' output into many groups, or whose windows stage
+// nothing, gets neither setting (see below). It applies only when the
 // boot-resolved chopt.FeatureHistogramAdaptiveAggregatorOff verdict
 // (SettingsRules.HistogramAdaptiveAggregatorOff) is on.
 //
@@ -1177,6 +1205,57 @@ const adaptiveAggregatorNoByteLimit = 0
 // samples per series and PromQL's scrape interval makes one sample per series
 // the exception there.
 //
+// # Many groups above a window
+//
+// A range query keeps one group per step of everything it groups by, so the
+// groups above a window can outnumber its series many times over. Per-thread
+// tables keep up to one copy per thread of each, the adaptive aggregator one
+// in all. The setting covers the whole statement, so it is left as the server
+// runs it where such groups are expected:
+//
+//   - where a vector match on(...) or ignoring(...) some labels, or another
+//     aggregate, groups the output of a window again
+//     (planShapeFacts.wideWindowReduction);
+//   - where no window gains from the stamp (planShapeFacts.stagingWindow). The
+//     adaptive aggregator takes no LowCardinality key, and a range query's
+//     latest-sample grid keys on the metric name, which its lowering casts to
+//     one (internal/promql's closedStaleResampleInput): the column is a String
+//     in the stock collector exporter's tables. Over a String name the second
+//     query below stages its window's rows and peaks at 318 MiB.
+//
+// Measured on 26.8.48.11, query_range over 1 h at a 60 s step, 20,000 series
+// scraped every 60 s into four parts, 8 threads, with no hash-table statistics
+// and exact accounting, median of 3 runs, peak in MiB and CPU in seconds:
+//
+//	query, x a gauge, c a counter                     groups   unstamped   aggregator off
+//	max by (instance) (x)                             10,000   170 / 5     299 / 6
+//	max(sum by (instance) (x))                        20,000   185 / 5     269 / 5
+//	max by (instance) (x) + on(instance)
+//	    max by (instance) (x)                         10,000   391 / 24    528 / 38
+//	max by (instance) (x) and on(instance)
+//	    max by (instance) (x)                         10,000   311 / 20    528 / 25
+//	sum by (instance) (rate(c[5m])) / on(instance)
+//	    sum by (instance) (rate(c[5m]))               10,000   435 / 21    542 / 33
+//	the same match                                       500   288 / 9     260 / 7
+//	the same match over increase()                    10,000   406 / 22    529 / 40
+//	the same match over increase()                       500   263 / 9     192 / 10
+//
+// A match on every label and a set operator keep the stamp above a window that
+// gains from it, which costs many groups less than it saves few. Unstamped and
+// stamped, sum by (instance) (increase(c[5m])) divided by itself peaks at 432
+// and 453 MiB over 10,000 groups, 263 and 201 over 500; joined to itself by
+// `and`, at 495 and 475, 480 and 344.
+//
+// The plan does not show the number of groups. No other setting tells the two
+// ends apart: adaptive_aggregator_freeze_threshold_bytes=0 leaves the windows
+// staging, and a higher key limit keeps more copies of the groups above.
+//
+// An exponential-histogram window keeps the aggregator off whatever reads it,
+// because each row it would stage carries whole bucket arrays.
+//
+// A classic histogram_quantile keeps the aggregator off: its lowering stacks
+// aggregates too, but over the merged buckets, whose groups are few.
+//
 // A cross-series merge above the window keeps the stamp, and at the guards'
 // admitted ceilings it costs nothing. Measured on 26.8.36.3 at the 1 GiB
 // default cap, `histogram_quantile(0.9, sum by (route) (rate(<exp>[5m])))`
@@ -1215,6 +1294,10 @@ func applyHistogramAdaptiveAggregatorOff(ctx context.Context, f planShapeFacts, 
 	}
 	if f.planLanguage == telemetry.QLLogQL {
 		return chclient.WithQuerySetting(ctx, settingAdaptiveAggregatorFreezeThresholdBytes, adaptiveAggregatorNoByteLimit)
+	}
+	histogram := f.classicHistogramQuantile || f.histogramWindow
+	if !histogram && (f.wideWindowReduction || !f.stagingWindow) {
+		return ctx
 	}
 	return chclient.WithQuerySetting(ctx, settingEnableAdaptiveAggregator, histogramAdaptiveAggregatorDisabled)
 }
@@ -1477,9 +1560,11 @@ func (r SettingsRules) sortingKeyPrefixFor(table string, strategies chsql.Schema
 // is not knowable from the plan and is not attempted here. ClickHouse answers
 // it itself, vetoing any statement carrying a function its cache classifies as
 // non-deterministic (arrayJoin, which every non-native range lowering emits to
-// fan samples across the step grid, is one), and
+// fan samples across the step grid, is one) or reading a system table (the
+// `system.one` of an ungrouped TraceQL metrics query), and
 // chclient.WithResultCacheSetting co-stamps
-// query_cache_nondeterministic_function_handling=ignore so that veto costs a
+// query_cache_nondeterministic_function_handling=ignore and
+// query_cache_system_table_handling=ignore so that veto costs a
 // cache miss rather than the query. Reading ClickHouse's own handling as
 // redundant defense-in-depth behind this gate — rather than as the second,
 // load-bearing half of the decision — is what made cerberus issue #2895:

@@ -40,7 +40,7 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 	if err := e.validateMixedVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, false, false)
+	collision := newManyCollision(j.Card, j.Match, j.Include, false, false)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(mixedVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 	cols := mixedVectorJoinFieldCols(j)
@@ -50,7 +50,7 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Right, rightRole, rightGuard,
+	rightFrag, err := e.rightOperand().histogramFieldsJoinSideFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, cols, j.Right, rightRole, rightGuard,
 		sideNames(j.Match, "R", mixedVectorJoinSampleColumns(j), j.Right), sideCollision(j.Card, "R", collision))
 	if err != nil {
 		return err
@@ -69,9 +69,7 @@ func (e *emitter) emitMixedVectorJoin(j *chplan.MixedVectorJoin) error {
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
 		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard))
-	if leftGuard != guardNone {
-		sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
-	}
+	e.filterJoinedPairs(sb, leftGuard, rightGuard, j.Card, nil)
 	return e.emitSelect(sb)
 }
 

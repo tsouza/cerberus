@@ -683,11 +683,7 @@ func lowerVectorSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chp
 	leftMixed := leftKind == chplan.SampleKindMixed
 	rightMixed := rightKind == chplan.SampleKindMixed
 
-	match := chplan.VectorMatch{}
-	if b.VectorMatching != nil {
-		match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
-		match.On = b.VectorMatching.On
-	}
+	match := vectorSetOpMatch(b)
 
 	if kind == chplan.VectorSetOr {
 		switch {

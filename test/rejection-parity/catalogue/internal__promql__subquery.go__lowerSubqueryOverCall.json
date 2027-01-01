@@ -8,7 +8,7 @@
       "rationale": "the range-window vocabulary gate above (chplan.IsPromQLRangeWindowFunc) routes a non-reducer call to lowerSubqueryOverInstantCall, so only vocabulary members reach this check, and subqueryInnerRangeFnShape reports each member's true PromQL arity; none of them is variadic, so the upstream parser has already rejected any call whose argument count differs before lowering begins",
       "evidence": {
         "guard": [
-          "past returning if isInstantTransformCall(call) \u0026\u0026 subqueryInstantSafe(call)",
+          "past returning if isInstantTransformCall(call) \u0026\u0026 subqueryInstantSafe(call, s, ctx)",
           "past returning if call.Func.Name == \"absent\"",
           "past returning if !chplan.IsPromQLRangeWindowFunc(canonicalRangeWindowFunc(call.Func.Name))",
           "if len(call.Args) != arity"
@@ -31,7 +31,7 @@
       "rationale": "matrixArgExpr is peelWrappers(call.Args[matrixArg]) (#1896); the parser only ever gives this argument position a Matrix-typed expression (a MatrixSelector or a SubqueryExpr, optionally wrapped in ParenExpr/StepInvariantExpr), and peeling strips every such wrapper, so after peeling matrixArgExpr can only be a MatrixSelector or a SubqueryExpr -- this assertion cannot fail on any parseable query",
       "evidence": {
         "guard": [
-          "past returning if isInstantTransformCall(call) \u0026\u0026 subqueryInstantSafe(call)",
+          "past returning if isInstantTransformCall(call) \u0026\u0026 subqueryInstantSafe(call, s, ctx)",
           "past returning if call.Func.Name == \"absent\"",
           "past returning if !chplan.IsPromQLRangeWindowFunc(canonicalRangeWindowFunc(call.Func.Name))",
           "past returning if len(call.Args) != arity",
@@ -55,7 +55,7 @@
       "rationale": "the parser only ever builds a MatrixSelector around a VectorSelector, so the inner assertion cannot fail on any parseable query",
       "evidence": {
         "guard": [
-          "past returning if isInstantTransformCall(call) \u0026\u0026 subqueryInstantSafe(call)",
+          "past returning if isInstantTransformCall(call) \u0026\u0026 subqueryInstantSafe(call, s, ctx)",
           "past returning if call.Func.Name == \"absent\"",
           "past returning if !chplan.IsPromQLRangeWindowFunc(canonicalRangeWindowFunc(call.Func.Name))",
           "past returning if len(call.Args) != arity",

@@ -103,6 +103,11 @@ type lang struct {
 	// through EmitSchemaStrategies. The zero value renders for DateTime64(9)
 	// timestamp columns.
 	Strategies chsql.SchemaStrategies
+
+	// rowsOrdered is chplan.RowsOrdered of the plan the engine last ran
+	// through ProjectSamples: whether the answer's rows arrive in an order
+	// the query gives them.
+	rowsOrdered bool
 }
 
 // EmitSchemaStrategies reports the SchemaStrategies this lang's plans
@@ -252,7 +257,11 @@ func engineAnnotations(annotations []promql.Annotation) []engine.Annotation {
 // matrixFromCursor's streaming pivot wants is deliberately NOT added at
 // this seam; see RangeSeriesOrder's doc comment for why it has to land
 // later, at emit time, route-A only.
+//
+// It also records whether the plan orders its own rows (lang.rowsOrdered),
+// which the projection would hide from executeInstant.
 func (l *lang) ProjectSamples(plan chplan.Node, _ engine.Meta) (chplan.Node, error) {
+	l.rowsOrdered = chplan.RowsOrdered(plan)
 	return wrapWithSampleProjection(plan, l.Schema)
 }
 

@@ -1153,8 +1153,8 @@ const (
 	//
 	// VERSION FLOOR: registered AlwaysAvailable, purely for rollout / kill
 	// switch — not a real version gate. EXPLAIN ESTIMATE has been part of
-	// ClickHouse's EXPLAIN grammar since 21.9, well below cerberus's own 24.8
-	// floor (docs/toolchain.md), so every server this codebase supports
+	// ClickHouse's EXPLAIN grammar since 21.9, well below cerberus's minimum
+	// supported version (docs/toolchain.md), so every server this codebase supports
 	// already answers it.
 	//
 	// NOT auto-selected (AutoSelect=false), mirroring FeatureColumnStatistics'
@@ -1346,8 +1346,8 @@ const (
 	// a normal projection's SELECT list (upstream PR #78429, "Projection
 	// Index Step 1: Support _part_offset in normal projections"); ADD
 	// PROJECTION with this shape is rejected outright below it. cerberus
-	// starts against servers down to 24.8 (versions.yaml
-	// boot_floor_clickhouse), so unlike every projection in
+	// emits for servers down to 24.8 (versions.yaml
+	// probe_fallback_clickhouse), so unlike every projection in
 	// metricCatalogProjections (unconditional today) this ALTER needs the
 	// version-conditional DDL gate internal/schema/ddl.Config.
 	// TraceIDProjectionEnabled threads — the boot resolver here supplies the
@@ -1741,8 +1741,8 @@ const (
 	// query_range without re-scanning.
 	//
 	// The setting family (use_query_cache, query_cache_ttl) is long-stable —
-	// ClickHouse shipped the query cache in 23.2, well before cerberus's own
-	// 24.8 floor — so unlike condition_cache there is no version floor above
+	// ClickHouse shipped the query cache in 23.2, well before cerberus's
+	// minimum supported version — so unlike condition_cache there is no version floor above
 	// the supported baseline to gate on. What a version floor CANNOT catch is
 	// a deployment that runs a hardened/constrained profile pinning or
 	// forbidding use_query_cache, or a server whose query cache is disabled
@@ -1764,7 +1764,9 @@ const (
 	// query_cache_nondeterministic_function_handling as mere defense in depth
 	// was the error: its server default is `throw`, so the veto FAILED those
 	// queries rather than merely leaving them uncached, until the stamp began
-	// co-sending `ignore` (see chclient.WithResultCacheSetting).
+	// co-sending `ignore` (see chclient.WithResultCacheSetting). The veto over
+	// statements that read a system table, query_cache_system_table_handling,
+	// has the same `throw` default and the same co-stamped `ignore`.
 	//
 	// AutoSelect is true: with the veto costing a cache miss instead of the
 	// query, a query BOTH gates admit is safe to cache on any capable server
@@ -2255,7 +2257,7 @@ const (
 	// would have emitted.
 	//
 	// MinVersion is AlwaysAvailable. group_by_two_level_threshold_bytes has
-	// existed for years before cerberus's 24.8 floor and is not gated behind
+	// existed for years before cerberus's minimum supported version and is not gated behind
 	// any allow_experimental_* setting, so there is no version to gate on and
 	// RequiresExperimentalTSGrid is false.
 	//
@@ -2304,6 +2306,14 @@ const (
 	// which per-thread tables hold several copies of, so the aggregator stays
 	// on; without the byte limit, a window of few series and many samples no
 	// longer freezes on the size of its samples.
+	//
+	// A PromQL or TraceQL range query whose windows feed a vector match on
+	// some labels or an aggregate over an aggregate gets neither setting
+	// (#5196): its groups, one per step, can far outnumber the windows'
+	// series, and per-thread tables hold several copies of them. Neither does
+	// a range query over latest samples alone, whose windows key on the
+	// metric name read as a LowCardinality, a key the adaptive aggregator does
+	// not take.
 	//
 	// It is RESULT-EQUIVALENT: the adaptive aggregator is an execution
 	// strategy, and either path emits the same groups with the same states.
@@ -3224,7 +3234,7 @@ var registry = []Feature{
 		AutoSelect: true,
 		Doc: "stamp enable_adaptive_aggregator=0 on a plan whose sample reductions are all per-series windows or sit " +
 			"above one, so the samples aggregate per thread instead of through the adaptive aggregator's backlogs; a LogQL plan keeps " +
-			"the aggregator and gets adaptive_aggregator_freeze_threshold_bytes=0 instead " +
+			"the aggregator and gets adaptive_aggregator_freeze_threshold_bytes=0 instead, and a plan that reduces its windows' output into many groups gets neither " +
 			"(result-equivalent, server >= 26.8, measured 541 -> 210 MiB on the classic by-route quantile over rate() -- #4934)",
 	},
 	{

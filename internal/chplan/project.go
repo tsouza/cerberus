@@ -1,5 +1,7 @@
 package chplan
 
+import "slices"
+
 // Projection is one SELECT-list entry: an expression and an optional alias.
 // The emitter renders `<expr> AS <alias>` when alias is non-empty.
 type Projection struct {
@@ -87,4 +89,16 @@ func (p *Project) Equal(other Node) bool {
 		}
 	}
 	return p.Input.Equal(o.Input)
+}
+
+// passesColumn reports whether p's rows carry Input's column col unchanged
+// under its own name.
+func (p *Project) passesColumn(col string) bool {
+	if len(p.Projections) == 0 {
+		return !slices.ContainsFunc(p.Replacements, func(r Projection) bool { return r.Alias == col })
+	}
+	return slices.ContainsFunc(p.Projections, func(proj Projection) bool {
+		ref, ok := proj.Expr.(*ColumnRef)
+		return ok && ref.Name == col && ref.Qualifier == "" && (proj.Alias == "" || proj.Alias == col)
+	})
 }

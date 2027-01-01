@@ -42,7 +42,7 @@ func attrReadScan(table string) chplan.Node {
 // shape rather than the Map subscript. The two are mutually exclusive for the
 // same access, so this is a faithful "which strategy rendered it" question.
 func renderedAsJSON(sql string) bool {
-	return strings.Contains(sql, "coalesce(`"+inheritanceAttrColumn+"`.")
+	return strings.Contains(sql, "toJSONString(`"+inheritanceAttrColumn+"`.")
 }
 
 // TestScalarSubqueryInheritsAttrStrategies pins that a chplan.ScalarSubquery

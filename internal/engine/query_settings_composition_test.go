@@ -54,6 +54,7 @@ var compositionRuleFlags = []settingsRuleFlag{
 	{"QueryWorkload", func(r *SettingsRules) { r.QueryWorkload = "cerberus_queries" }},
 	{"ConversionConditionCacheDefect", func(r *SettingsRules) { r.ConversionConditionCacheDefect = true }},
 	{"JoinRuntimeFilterConditionCacheDefect", func(r *SettingsRules) { r.JoinRuntimeFilterConditionCacheDefect = true }},
+	{"SetSubqueryConditionCacheDefect", func(r *SettingsRules) { r.SetSubqueryConditionCacheDefect = true }},
 	{"NegatedConjunctionProjectionDefect", func(r *SettingsRules) { r.NegatedConjunctionProjectionDefect = true }},
 	{"TraceIDProjectionReadDefect", func(r *SettingsRules) { r.TraceIDProjectionReadDefect = true }},
 }
@@ -62,14 +63,15 @@ var compositionRuleFlags = []settingsRuleFlag{
 // facts rather than rules of their own: AnalyzerMandatory and
 // NativeHistogramAnalyzerFaster decide whether the analyzer co-stamps fire on
 // a hazard plan, and the shape defects decide
-// whether the condition-cache rule withholds its 1 on a conversion or
-// merge()-join plan. Each
+// whether the condition-cache rule withholds its 1 on a conversion,
+// merge()-join or merge()-set plan. Each
 // isolated rule carries them, exactly as the composed rules do.
 func carryFleetFacts(only *SettingsRules, rules SettingsRules) {
 	only.AnalyzerMandatory = rules.AnalyzerMandatory
 	only.NativeHistogramAnalyzerFaster = rules.NativeHistogramAnalyzerFaster
 	only.ConversionConditionCacheDefect = rules.ConversionConditionCacheDefect
 	only.JoinRuntimeFilterConditionCacheDefect = rules.JoinRuntimeFilterConditionCacheDefect
+	only.SetSubqueryConditionCacheDefect = rules.SetSubqueryConditionCacheDefect
 	only.NegatedConjunctionProjectionDefect = rules.NegatedConjunctionProjectionDefect
 	only.TraceIDProjectionReadDefect = rules.TraceIDProjectionReadDefect
 }
@@ -198,6 +200,8 @@ func flagIsSet(rules SettingsRules, f settingsRuleFlag) bool {
 		return rules.ConversionConditionCacheDefect == probe.ConversionConditionCacheDefect
 	case "JoinRuntimeFilterConditionCacheDefect":
 		return rules.JoinRuntimeFilterConditionCacheDefect == probe.JoinRuntimeFilterConditionCacheDefect
+	case "SetSubqueryConditionCacheDefect":
+		return rules.SetSubqueryConditionCacheDefect == probe.SetSubqueryConditionCacheDefect
 	case "NegatedConjunctionProjectionDefect":
 		return rules.NegatedConjunctionProjectionDefect == probe.NegatedConjunctionProjectionDefect
 	case "TraceIDProjectionReadDefect":
@@ -234,6 +238,9 @@ func compositionPlans() []struct {
 		{"sorted slab", &chplan.RangeWindow{Input: filterScan("otel_metrics_sum"), SortedSlabOverTime: true}},
 		{"vector join", &chplan.VectorJoin{Left: filterScan("otel_metrics_sum"), Right: filterScan("otel_metrics_gauge")}},
 		{"vector join over a merge() read", &chplan.VectorJoin{Left: mergeFilterScan(), Right: filterScan("otel_metrics_gauge")}},
+		{"unless over a merge() read", &chplan.VectorSetOp{
+			Op: chplan.VectorSetUnless, Left: filterScan("otel_metrics_sum"), Right: mergeFilterScan(),
+		}},
 		{"exp-histogram window", expHistogramWindowPlan()},
 		{"classic-bucket layout", classicBucketLayoutPlan()},
 		{"classic-bucket layout beside an exp-histogram window", &chplan.VectorJoin{
@@ -293,8 +300,30 @@ func classicBucketLayoutPlan() chplan.Node {
 	}
 }
 
+// compositionSwitches returns the independent on/off switches enumerated for
+// plan: one per flag, except that the shape defects plan does not carry share
+// one switch. A defect plan carries always stamps its gate setting, so one that
+// stamps nothing alone reaches no rule of the seam on plan, whatever the other
+// flags are.
+func compositionSwitches(plan chplan.Node) [][]settingsRuleFlag {
+	var switches [][]settingsRuleFlag
+	var absentDefects []settingsRuleFlag
+	for _, f := range compositionRuleFlags {
+		if strings.HasSuffix(f.name, "Defect") &&
+			len(chclient.QuerySettingsFromContext(onlyFlag(f).apply(context.Background(), plan))) == 0 {
+			absentDefects = append(absentDefects, f)
+			continue
+		}
+		switches = append(switches, []settingsRuleFlag{f})
+	}
+	if len(absentDefects) > 0 {
+		switches = append(switches, absentDefects)
+	}
+	return switches
+}
+
 // TestSharedQuerySettings_EveryKeyResolvesToOneValue enumerates every
-// SettingsRules flag combination over every plan shape and, for each, runs
+// SettingsRules flag combination (compositionSwitches) over every plan shape and, for each, runs
 // every rule of the seam in isolation. It fails when two rules write the same
 // ClickHouse setting key with different values on the same query — the
 // last-write-wins collision chclient.WithQuerySetting cannot report — and
@@ -312,16 +341,19 @@ func TestSharedQuerySettings_EveryKeyResolvesToOneValue(t *testing.T) {
 
 	contributors := compositionContributors()
 	plans := compositionPlans()
-	combos := 1 << len(compositionRuleFlags)
 
 	for _, p := range plans {
 		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()
-			for mask := range combos {
+			switches := compositionSwitches(p.plan)
+			for mask := range 1 << len(switches) {
 				rules := compositionBaseRules()
 				var on []string
-				for i, f := range compositionRuleFlags {
-					if mask&(1<<i) != 0 {
+				for i, flags := range switches {
+					if mask&(1<<i) == 0 {
+						continue
+					}
+					for _, f := range flags {
 						f.set(&rules)
 						on = append(on, f.name)
 					}

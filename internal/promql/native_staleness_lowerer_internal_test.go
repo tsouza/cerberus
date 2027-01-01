@@ -103,3 +103,31 @@ func isRangeWindowStaleResample(n chplan.Node) bool {
 	_, ok := n.(*chplan.RangeWindowStaleResample)
 	return ok
 }
+
+// TestNativeStalenessLowerer_KeysTheNameAsLowCardinality requires the
+// latest-sample grid to group by the metric name read as a LowCardinality,
+// whatever type the stored column has. ClickHouse 26.8's adaptive aggregator
+// takes no such key; over the stock collector exporter's String column it would
+// stage every row past the first series a thread meets, labels included.
+func TestNativeStalenessLowerer_KeysTheNameAsLowCardinality(t *testing.T) {
+	t.Parallel()
+	in := acceptedStalenessInput()
+	node, ok := NativeStalenessLowerer{Fallback: FanoutStalenessLowerer{}}.LowerStaleness(in).(*chplan.RangeWindowStaleResample)
+	if !ok {
+		t.Fatal("the lowerer did not take the native grid")
+	}
+	closed, ok := node.Input.(*chplan.Project)
+	if !ok {
+		t.Fatalf("the grid reads a %T; want a Project closing its input", node.Input)
+	}
+	want := &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.ColumnRef{Name: in.metricNameCol}}}
+	for _, p := range closed.Projections {
+		if p.Alias == in.metricNameCol {
+			if !p.Expr.Equal(want) {
+				t.Errorf("the grid's metric name is %#v; want %#v", p.Expr, want)
+			}
+			return
+		}
+	}
+	t.Errorf("the grid's input projects no %s", in.metricNameCol)
+}

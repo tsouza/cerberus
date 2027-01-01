@@ -3503,21 +3503,24 @@ for metric tables that carry the column.
 The minimum supported ClickHouse version is **26.3**. The rule: the minimum is
 the oldest LTS line upstream ClickHouse still supports, and moves with it.
 
-A server older than 26.3 is unsupported. cerberus v1.25.0 still starts against
-one and serves queries exactly as before, emitting the SQL that server's
-version resolves to, and reports it:
+A server older than 26.3 is unsupported. cerberus exits at startup when any
+ClickHouse server its boot probe reads is older, with an error that names the
+minimum, the version found and the server's address, before it changes any
+schema. `CERBERUS_REQUIREMENTS_CHECK=false` turns the refusal into a warning,
+along with the other startup requirements.
 
-- a WARN at boot, and on every version re-probe that finds such a node, per
-  unsupported build: `clickhouse server is below the minimum supported
-  version; …`, with `server_version`, `minimum_supported_version` and
-  `nodes`;
-- the gauge `cerberus_clickhouse_unsupported_nodes`, the number of nodes the
-  latest probe found below 26.3 ([Observability](observability.md#self-metrics));
-- `/info` `clickhouse.unsupportedNodes` and
-  `clickhouse.minimumSupportedVersion` ([Health](health.md#info--metadata-fingerprint)).
-
-cerberus v1.26.0 refuses to start against a server older than 26.3. Upgrade
-every node to 26.3 or newer before moving to v1.26.0.
+- A server that cannot be reached at startup, or whose version cannot be read,
+  does not stop cerberus. If it then turns out to be older than 26.3, cerberus
+  stays unready and `/readyz` says why.
+- An older server that joins while cerberus runs stops nothing. cerberus logs a
+  WARN per unsupported build (`clickhouse server is below the minimum supported
+  version; …`, with `server_version`, `minimum_supported_version`, `nodes` and
+  `addresses`), and counts such nodes on the gauge
+  `cerberus_clickhouse_unsupported_nodes`
+  ([Observability](observability.md#self-metrics)) and in `/info`
+  `clickhouse.unsupportedNodes`
+  ([Health](health.md#info--metadata-fingerprint)). The next restart refuses to
+  start.
 
 ### Startup requirements preflight
 
@@ -3528,11 +3531,8 @@ opaque query-time errors — or, for storage layout, as no error at all — into
 precise boot-time finding:
 
 - **ClickHouse too old.** The connected server's `version()` is compared
-  against `max(base, applicable-feature-floors)` — base **24.8** (below the
-  [minimum supported version](#supported-clickhouse-versions), which only
-  warns), raised to
-  **25.9** by the native-rate floor when `CERBERUS_EXPERIMENTAL_TS_GRID_RANGE` is
-  on. A version below the floor (or an unparseable one) **fails startup
+  against the [minimum supported version](#supported-clickhouse-versions),
+  **26.3**. A version below it (or an unparseable one) **fails startup
   fast** — a too-old server is a hard incompatibility that never self-heals.
 - **Wrong-shape schema.** A configured table that **exists** but whose shape
   is wrong — a missing essential column, or an attribute-map column
@@ -3614,7 +3614,7 @@ precise boot-time finding:
         through `chplan` — the same shape as Logs' metadata endpoints. Each
         renders under the request's traces `SchemaStrategies`
         (`internal/api/tempo/attr_strategy.go`), threaded onto every
-        `chsql.QueryBuilder` it builds, reaching `chsql.Builder.MapAt` /
+        `chsql.QueryBuilder` it builds, reaching `chsql.Builder.MapAtString` /
         `Builder.MapContains` (the ad-hoc-query-builder equivalents of
         `chplan.MapAccess` / `FnMapContainsKey`) for per-key
         value/existence lookups, and `chsql.DistinctAttrKeys`'s

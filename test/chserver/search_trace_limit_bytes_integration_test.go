@@ -24,8 +24,8 @@ import (
 	traceqlast "github.com/tsouza/cerberus/internal/traceql/ast"
 )
 
-// searchTraceLimitImage is the boot floor (versions.yaml
-// boot_floor_clickhouse), a server cerberus still starts against. On the
+// searchTraceLimitImage is the oldest server cerberus emits SQL for
+// (versions.yaml probe_fallback_clickhouse). On the
 // minimum supported line, 26.3, the limited search reads more bytes than the
 // unlimited one; issue #4505 fixes that and moves this probe onto 26.3.
 const searchTraceLimitImage = "clickhouse/clickhouse-server:24.8.14.39-alpine"

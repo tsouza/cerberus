@@ -3307,7 +3307,7 @@ func coerceFieldAccess(expr chplan.Expr) chplan.Expr {
 //   - the attribute map (Map(String, String)) and the JSON attribute column
 //     both read as a String — chsql renders a JSON-strategy FieldAccess as
 //     the path's String subcolumn coalesced to the empty string
-//     (jsonAttrCoalesce), the same text a Map subscript answers, the empty
+//     (jsonAttrString), the same text a Map subscript answers, the empty
 //     string for an absent key included — so the arm is wrapped in parse.
 //     That read sees a JSON value only when it is a JSON string; a JSON
 //     number or bool reads as absent (#4588);

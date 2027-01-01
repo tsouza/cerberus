@@ -7,7 +7,7 @@
 // closes that gap with three gates run after the schema-create step:
 //
 //   - Gate 1 (version): the connected server's version() is compared
-//     against a config-derived minimum — the base boot floor, raised
+//     against a config-derived minimum — the minimum supported version, raised
 //     to the native-rate floor when the experimental native-rate path is
 //     enabled (computed as max-of-applicable-minimums so future knobs can
 //     raise it).
@@ -96,13 +96,11 @@ import (
 // Patch and build suffixes are dropped: cerberus's SQL-surface requirements
 // track feature availability, which lands at minor-version granularity.
 
-// minCHBase is the boot floor (versions.yaml boot_floor_clickhouse): the
-// oldest ClickHouse the requirements check starts against. It sits below the
-// minimum supported version (chopt.MinSupportedVersion); a server between
-// the two starts unsupported, and cmd/cerberus warns about it. Every feature
-// above this floor is gated behind internal/chopt's registry (auto-selected
-// only once the probed server satisfies the feature's own MinVersion).
-var minCHBase = chopt.Version{Major: 24, Minor: 8}
+// minCHBase is the oldest ClickHouse the requirements check starts against:
+// the minimum supported version. Every feature above it is gated behind
+// internal/chopt's registry (auto-selected only once the probed server
+// satisfies the feature's own MinVersion).
+var minCHBase = chopt.MinSupportedVersion()
 
 // minCHNativeRate is the ClickHouse floor at which the native
 // timeSeriesRateToGrid family is Prometheus-correct. The aggregates first
@@ -111,8 +109,7 @@ var minCHBase = chopt.Version{Major: 24, Minor: 8}
 // below 25.9 the native path diverges from the fan-out on grid-aligned data,
 // so 25.9 is the floor the native path requires. It only applies when the
 // experimental native-rate path is enabled; the effective requirement is
-// max(minCHBase, minCHNativeRate) so enabling a feature whose floor sits
-// above the base raises the requirement, and the base wins otherwise.
+// max(minCHBase, minCHNativeRate), which the base wins while it is the newer.
 var minCHNativeRate = chopt.Version{Major: 25, Minor: 9}
 
 // defectiveCHLines maps a ClickHouse minor line to the symptom an operator
@@ -172,6 +169,15 @@ func isJSONAttrType(deployedType string) bool {
 // preflight validates against. Every name comes from the resolved schema
 // structs, so CERBERUS_SCHEMA_* overrides are respected automatically.
 type Requirements struct {
+	// Addr is the configured ClickHouse address, or addresses, named in a
+	// version finding.
+	Addr string
+
+	// MinVersion replaces the minimum supported version as the oldest server
+	// the version gate accepts. cmd/cerberus leaves it zero; a test that runs
+	// the emitted SQL on an older server sets it to that server's line.
+	MinVersion chopt.Version
+
 	// Database is the configured ClickHouse database the tables live in
 	// (CERBERUS_CH_DATABASE). system.columns is filtered by it.
 	Database string
@@ -264,6 +270,9 @@ func (r Requirements) effectiveSignals() Signals {
 // whose floor exceeds the base raises the requirement generically.
 func (r Requirements) minVersion() chopt.Version {
 	min := minCHBase
+	if r.MinVersion != (chopt.Version{}) {
+		min = r.MinVersion
+	}
 	if r.NativeRateEnabled {
 		if minCHNativeRate.AtLeast(min) {
 			min = minCHNativeRate
@@ -730,12 +739,16 @@ func checkVersion(ctx context.Context, q Querier, req Requirements) (problems, w
 		return []string{"clickhouse version query returned no rows"}, nil, nil, nil
 	}
 	raw := strings.TrimSpace(rows[0])
+	at := ""
+	if req.Addr != "" {
+		at = " at " + req.Addr
+	}
 	got, ok := chopt.ParseVersion(raw)
 	if !ok {
-		return []string{fmt.Sprintf("clickhouse version %q is unparseable; required minimum %s (%s)", raw, min, rateNote)}, nil, nil, nil
+		return []string{fmt.Sprintf("clickhouse version %q%s is unparseable; required minimum %s (%s)", raw, at, min, rateNote)}, nil, nil, nil
 	}
 	if !got.AtLeast(min) {
-		return []string{fmt.Sprintf("clickhouse version %s is below the required minimum %s (%s)", raw, min, rateNote)}, nil, nil, nil
+		return []string{fmt.Sprintf("clickhouse version %s%s is below the required minimum %s (%s)", raw, at, min, rateNote)}, nil, nil, nil
 	}
 	if note := defectNote(raw, got); note != "" {
 		return nil, []string{note}, nil, nil

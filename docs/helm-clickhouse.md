@@ -359,7 +359,8 @@ back to 26.6 rejects those until a probe reaches it:
 
 - A query carrying a 26.8-only setting that only selects an execution strategy
   or memory bound — `enable_adaptive_aggregator` on PromQL and TraceQL queries
-  that window every series' samples, such as `rate()`, and
+  that window every series' samples, such as `rate()`, unless they keep many
+  groups above the window, and
   `adaptive_aggregator_freeze_threshold_bytes` on LogQL ones — is sent
   again without it, and without the other droppable settings 26.6 does not
   know, and answers. Each such retry counts on

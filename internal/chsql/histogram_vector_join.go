@@ -34,7 +34,7 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	if err := e.validateHistogramVectorJoinCols(j); err != nil {
 		return err
 	}
-	collision := newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
+	collision := newManyCollision(j.Card, j.Match, j.Include, manySideVaries(j.Match.Names, j.Card), j.DropsName)
 	leftRole, rightRole := collisionRoles(j.Card, collision)(histogramVectorJoinRoles(j))
 	leftGuard, rightGuard := joinGuardRoles(leftRole, rightRole, j.Card)
 
@@ -42,7 +42,7 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.histogramVectorJoinSideFrag(j, j.Right, "R", rightRole, rightGuard, sideCollision(j.Card, "R", collision))
+	rightFrag, err := e.rightOperand().histogramVectorJoinSideFrag(j, j.Right, "R", rightRole, rightGuard, sideCollision(j.Card, "R", collision))
 	if err != nil {
 		return err
 	}
@@ -61,9 +61,7 @@ func (e *emitter) emitHistogramVectorJoin(j *chplan.HistogramVectorJoin) error {
 		Select(selects...).
 		From(aliasedFrag(leftFrag, "L")).
 		Join(InnerJoin, aliasedFrag(rightFrag, "R"), guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard))
-	if leftGuard != guardNone {
-		sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
-	}
+	e.filterJoinedPairs(sb, leftGuard, rightGuard, j.Card, nil)
 	return e.emitSelect(sb)
 }
 
@@ -187,7 +185,7 @@ func (e *emitter) histogramFieldsJoinSideFrag(match chplan.VectorMatch, attrsCol
 			}
 			projs = append(projs, As(pick, joinAlias(col)))
 		}
-		inner.Select(append(projs, joinSeriesCountFrag(attrsCol, names))...).GroupBy(groupFrags...)
+		inner.Select(append(projs, joinSeriesCountFrag(attrsCol, names, collision))...).GroupBy(groupFrags...)
 	}
 	if matchesOnName(match) {
 		// A row's own wire name: a GROUP BY key of a roleOne side, whose

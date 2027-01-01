@@ -1,6 +1,6 @@
 module github.com/tsouza/cerberus
 
-go 1.26.7
+go 1.26.12
 
 require (
 	github.com/ClickHouse/ch-go v0.76.0

@@ -455,14 +455,15 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	samples, hdr, held, err := h.executeInstant(ctx, q, ts, ts, lookback)
+	res, ordered, err := h.executeInstant(ctx, q, ts, ts, lookback)
 	if err != nil {
 		h.respondError(r.Context(), w, err)
 		return
 	}
-	notes := newWireAnnotations(q, held)
+	samples := res.Samples
+	notes := newWireAnnotations(q, res.Meta.Annotations)
 
-	httperr.WriteEngineHeaders(w, hdr)
+	httperr.WriteEngineHeaders(w, res.Headers)
 	switch expr.Type() {
 	case promparser.ValueTypeMatrix:
 		// Top-level range-vector / subquery expression: resultType
@@ -498,9 +499,24 @@ func (h *Handler) handleQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "scalar", Result: scalarPoint(ts, value)}))
 		return
 	default:
-		result := truncateSeries(toVector(samples, ts), limit)
-		writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "vector", Result: result}))
+		vector := truncateVector(toVector(samples, ts), limit, ordered)
+		writeJSON(w, http.StatusOK, notes.success(&QueryData{ResultType: "vector", Result: vector}))
 	}
+}
+
+// truncateVector is truncateSeries for an instant vector. ordered says the
+// query orders the vector (sort(), topk()), so the cut keeps its first series.
+// Any other vector arrives in the order ClickHouse produced it, so a vector
+// that is cut is first put in label order. For a selector and for functions
+// over one that is the order Prometheus answers in. Prometheus answers an
+// aggregation's groups and a vector match's pairs in the order its evaluation
+// first met them, which label order need not equal; the cut is then
+// deterministic, but may keep other series than Prometheus does.
+func truncateVector(vector []VectorSample, limit int, ordered bool) []VectorSample {
+	if !ordered && limit > 0 && len(vector) > limit {
+		sortSeriesByLabels(vector, vectorMetric)
+	}
+	return truncateSeries(vector, limit)
 }
 
 // truncateSeries is upstream web/api/v1's truncateResults for a vector or a
@@ -1071,7 +1087,8 @@ func (h *Handler) executeRangeStreaming(
 }
 
 // executeInstant runs a PromQL query through engine.Engine and returns
-// the row slice. start / end are the query's evaluation-range bookends,
+// its result, and whether the query orders the result's rows
+// ([chplan.RowsOrdered]). start / end are the query's evaluation-range bookends,
 // threaded into the Lang adapter so `@ start()` / `@ end()` modifiers
 // resolve against them. For instant queries the caller passes
 // start == end == ts.
@@ -1093,7 +1110,7 @@ func (h *Handler) executeRangeStreaming(
 // instant-exclusive — the range-vector name-drop guard reaches it from
 // query_range as well, so both this literal and executeRangeStreaming's own
 // carry it.
-func (h *Handler) executeInstant(ctx context.Context, query string, start, end time.Time, lookback time.Duration) ([]chclient.Sample, map[string]string, []engine.Annotation, error) {
+func (h *Handler) executeInstant(ctx context.Context, query string, start, end time.Time, lookback time.Duration) (res engine.Result, ordered bool, err error) {
 	l := &lang{
 		Parser:                 h.parser,
 		Schema:                 h.Schema,
@@ -1106,11 +1123,11 @@ func (h *Handler) executeInstant(ctx context.Context, query string, start, end t
 		ThrowDuplicateSeriesIf: h.ThrowDuplicateSeriesIf,
 		Strategies:             h.metricsStrategies(ctx),
 	}
-	res, err := runKnowingAbsentTables(ctx, h, func(ctx context.Context) (engine.Result, error) {
+	res, err = runKnowingAbsentTables(ctx, h, func(ctx context.Context) (engine.Result, error) {
 		return h.Engine.Query(h.withSampleDrainBudget(ctx), l, query)
 	})
 	if err != nil {
-		return nil, nil, nil, classifyEngineError(err)
+		return engine.Result{}, false, classifyEngineError(err)
 	}
 	h.Logger.Debug("cerberus query", "promql", telemetry.SanitizeForLog(query), "sql", res.SQL, "args", telemetry.SanitizeArgsForLog(res.Args))
 	// Engine times the execute stage uniformly; surface that to the
@@ -1125,7 +1142,7 @@ func (h *Handler) executeInstant(ctx context.Context, query string, start, end t
 	if h.onInstantDrain != nil {
 		h.onInstantDrain(res.Inspected)
 	}
-	return res.Samples, res.Headers, res.Meta.Annotations, nil
+	return res, l.rowsOrdered, nil
 }
 
 // promMaxSamplesMessage is upstream Prometheus's exact wire message for
@@ -2402,6 +2419,9 @@ type labelSortEntry[S any] struct {
 
 // matrixMetric is a matrix series' label set, for [sortSeriesByLabels].
 func matrixMetric(ms MatrixSample) map[string]string { return ms.Metric }
+
+// vectorMetric is a vector series' label set, for [sortSeriesByLabels].
+func vectorMetric(vs VectorSample) map[string]string { return vs.Metric }
 
 // sortMatrixSamplePoints restores ascending-timestamp order in ms.Values and
 // ms.Histograms independently. matrixFromCursor's happy path never needs

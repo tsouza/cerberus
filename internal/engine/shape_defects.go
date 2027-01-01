@@ -29,6 +29,14 @@ type shapeDefectFacts struct {
 	// verdict a join runtime filter writes into the condition cache on the
 	// builds chopt.ShapeDefectJoinRuntimeFilterConditionCache holds.
 	innerJoinOverMergeRead bool
+	// setSubqueryOverMergeRead: an IN of the plan has a subquery that reads
+	// through merge() (setSubqueryOverMergeRead), the read whose index
+	// verdict the condition cache keeps under the wrong predicate on the
+	// builds chopt.ShapeDefectSetSubqueryConditionCache holds.
+	setSubqueryOverMergeRead bool
+	// pruningSet: a set of the plan can select the granules of the read it
+	// filters (pruningSet).
+	pruningSet bool
 }
 
 // granuleFilterPredicate returns the WHERE predicate n carries, if any: a
@@ -49,13 +57,19 @@ func granuleFilterPredicate(n chplan.Node) (chplan.Expr, bool) {
 }
 
 // inspectShapeDefectFacts walks every node of plan, embedded subquery plans
-// included, for the shape-defect facts: its granule-filter predicates and its
-// INNER JOINs.
+// included, for the shape-defect facts: its granule-filter predicates, its
+// INNER JOINs and its set subqueries.
 func inspectShapeDefectFacts(plan chplan.Node, traceIDColumn string) shapeDefectFacts {
 	var d shapeDefectFacts
 	chplan.WalkDeep(plan, func(n chplan.Node) bool {
 		if !d.innerJoinOverMergeRead && innerJoinOverMergeRead(n) {
 			d.innerJoinOverMergeRead = true
+		}
+		if !d.setSubqueryOverMergeRead && setSubqueryOverMergeRead(n) {
+			d.setSubqueryOverMergeRead = true
+		}
+		if !d.pruningSet && pruningSet(n) {
+			d.pruningSet = true
 		}
 		pred, ok := granuleFilterPredicate(n)
 		if !ok {
@@ -126,23 +140,68 @@ func innerJoinOverMergeRead(n chplan.Node) bool {
 	default:
 		return false
 	}
-	mergeRead := false
-	for _, side := range n.Children() {
-		chplan.WalkDeep(side, func(m chplan.Node) bool {
-			if scan, ok := m.(*chplan.Scan); ok && len(scan.UnionTables) > 0 {
-				mergeRead = true
-			}
-			return !mergeRead
-		})
+	return slices.ContainsFunc(n.Children(), readsThroughMerge)
+}
+
+// setSubqueryOverMergeRead reports whether n renders an IN or NOT IN whose
+// subquery reads through merge(): the right operand of an `and` or `unless`
+// vector set operator, which is rendered as the set of its match keys, or a
+// chplan.InSubquery in any expression of n. An `or` (chplan.VectorSetOp) and
+// an `and` flattened into a chplan.NaryVectorSetOp mark their sides in one
+// pass and build no set. The IN of a range-mode absent_over_time filters a
+// synthetic step grid, which has neither an index nor a PREWHERE to build its
+// set early, and the sets the trace emitters build read plain tables.
+func setSubqueryOverMergeRead(n chplan.Node) bool {
+	if s, ok := n.(*chplan.VectorSetOp); ok && s.Op != chplan.VectorSetOr && readsThroughMerge(s.Right) {
+		return true
 	}
-	return mergeRead
+	return anyInSubquery(n, func(in *chplan.InSubquery) bool { return readsThroughMerge(in.Subquery) })
+}
+
+// pruningSet reports whether n renders an IN, whose set a read can prune by:
+// any chplan.InSubquery, and the set of an `and`. The NOT IN of an `unless`
+// excludes the match keys of the other operand, which no index of the metrics
+// tables holds.
+func pruningSet(n chplan.Node) bool {
+	if s, ok := n.(*chplan.VectorSetOp); ok && s.Op == chplan.VectorSetAnd {
+		return true
+	}
+	return anyInSubquery(n, func(*chplan.InSubquery) bool { return true })
+}
+
+// anyInSubquery reports whether any chplan.InSubquery in n's own expressions
+// satisfies want.
+func anyInSubquery(n chplan.Node, want func(*chplan.InSubquery) bool) bool {
+	found := false
+	chplan.InspectNodeExprs(n, func(e chplan.Expr) {
+		chplan.InspectExpr(e, func(sub chplan.Expr) bool {
+			if in, ok := sub.(*chplan.InSubquery); ok && !found && want(in) {
+				found = true
+			}
+			return !found
+		})
+	})
+	return found
+}
+
+// readsThroughMerge reports whether any read of plan, embedded subquery plans
+// included, goes through merge(): a chplan.Scan with UnionTables.
+func readsThroughMerge(plan chplan.Node) bool {
+	found := false
+	chplan.WalkDeep(plan, func(n chplan.Node) bool {
+		if scan, ok := n.(*chplan.Scan); ok && len(scan.UnionTables) > 0 {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // anyShapeDefect reports whether any shape defect is in force, so a fleet
 // without one never pays for the walk.
 func (r SettingsRules) anyShapeDefect() bool {
 	return r.ConversionConditionCacheDefect || r.JoinRuntimeFilterConditionCacheDefect ||
-		r.NegatedConjunctionProjectionDefect || r.TraceIDProjectionReadDefect
+		r.SetSubqueryConditionCacheDefect || r.NegatedConjunctionProjectionDefect || r.TraceIDProjectionReadDefect
 }
 
 // shapeDefectFactsOf returns the shape-defect facts of f's plan, or none when
@@ -157,12 +216,14 @@ func (r SettingsRules) shapeDefectFactsOf(f planShapeFacts) shapeDefectFacts {
 // conditionCacheUnsafe reports whether the condition cache would share or
 // write a wrong granule verdict for the plan d was read from: the fleet
 // carries ClickHouse#119168 and a granule filter of the plan parses a String
-// to a float, or the fleet carries the join runtime-filter defect and an INNER
-// JOIN of the plan reads through merge().
+// to a float, the fleet carries the join runtime-filter defect and an INNER
+// JOIN of the plan reads through merge(), or the fleet carries the set-subquery
+// defect and the subquery of an IN of the plan does.
 func (r SettingsRules) conditionCacheUnsafe(d shapeDefectFacts) bool {
 	conversion := r.ConversionConditionCacheDefect && d.filterStringToFloat
 	joinRuntimeFilter := r.JoinRuntimeFilterConditionCacheDefect && d.innerJoinOverMergeRead
-	return conversion || joinRuntimeFilter
+	setSubquery := r.SetSubqueryConditionCacheDefect && d.setSubqueryOverMergeRead
+	return conversion || joinRuntimeFilter || setSubquery
 }
 
 // projectionFilteringUnsafe reports whether the projection index would drop
@@ -184,13 +245,16 @@ func (r SettingsRules) projectionFilteringUnsafe(f planShapeFacts, d shapeDefect
 // conditionCacheUnsafe(d), computed once by the caller, which also
 // withholds the condition-cache rule's 1 on the same plan.
 //
-// The setting is stamped whatever the oldest node: a node too old to accept
+// The gate setting is stamped whatever the oldest node: a node too old to accept
 // it predates the defect, rejects the query with UNKNOWN_SETTING (which
 // chclient reports as a GateSettingUnsupportedError naming the upgrade), and
 // never answers it wrong.
 func (r SettingsRules) applyShapeDefects(ctx context.Context, f planShapeFacts, d shapeDefectFacts, cacheUnsafe bool) context.Context {
 	if cacheUnsafe {
 		ctx = chclient.WithQuerySetting(ctx, settingUseQueryConditionCache, 0)
+	}
+	if r.SetSubqueryConditionCacheDefect && d.setSubqueryOverMergeRead && !d.pruningSet {
+		ctx = chclient.WithQuerySetting(ctx, settingUseIndexForInWithSubqueries, 0)
 	}
 	if r.projectionFilteringUnsafe(f, d) {
 		ctx = chclient.WithQuerySetting(ctx, settingOptimizeUseProjectionFiltering, 0)

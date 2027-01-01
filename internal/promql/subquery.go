@@ -943,7 +943,7 @@ func lowerSubqueryOverCall(
 	// (no range windows, aggregations, or synthetic time-anchored
 	// sources, whose instant lowerings collapse the per-sample
 	// timestamps the Identity wrapper needs).
-	if isInstantTransformCall(call) && subqueryInstantSafe(call) {
+	if isInstantTransformCall(call) && subqueryInstantSafe(call, s, ctx) {
 		return lowerSubqueryOverInstantTransform(sub, call, step, s, ctx)
 	}
 	// `absent(<v>)[range:step]` — per-anchor absence indicator; needs
@@ -2382,7 +2382,8 @@ var instantTransformFns = map[string]struct{}{
 	fnSortByLabelDesc: {},
 
 	// Native-histogram value accessors: arithmetic over a single
-	// exp-histogram row's own columns.
+	// exp-histogram row's own columns, over a bare selector of native
+	// histograms alone ([histogramValueFnPerSample]).
 	"histogram_count":    {},
 	"histogram_sum":      {},
 	"histogram_avg":      {},
@@ -2417,11 +2418,15 @@ func isInstantTransformCall(c *parser.Call) bool {
 //     (a parse-time constant). `time()` / `vector()` / zero-arg date fns
 //     synthesise eval-anchored rows; `scalar()` binds an
 //     instant-anchored constant — all of which would diverge from the
-//     per-anchor re-evaluation reference performs.
+//     per-anchor re-evaluation reference performs;
+//   - no native-histogram value function that answers its evaluation
+//     instants rather than the stored samples ([histogramValueFnPerSample]):
+//     the subquery evaluates it at each of its own steps, as it does
+//     histogram_quantile.
 //
 // Nested calls are checked with the same call-shaped predicate the top
 // level uses, so `hour(hour(v))` is safe while `hour(hour())` is not.
-func subqueryInstantSafe(call *parser.Call) bool {
+func subqueryInstantSafe(call *parser.Call, s schema.Metrics, ctx lowerCtx) bool {
 	safe := true
 	parser.Inspect(call, func(n parser.Node, _ []parser.Node) error {
 		switch v := n.(type) {
@@ -2429,6 +2434,9 @@ func subqueryInstantSafe(call *parser.Call) bool {
 			safe = false
 		case *parser.Call:
 			if !isInstantTransformCall(v) && v.Func.Name != "pi" {
+				safe = false
+			}
+			if isHistogramValueFn(v.Func.Name) && !histogramValueFnPerSample(v, s, ctx) {
 				safe = false
 			}
 		}

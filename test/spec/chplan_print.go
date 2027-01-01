@@ -593,6 +593,9 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		if v.CandidatePrefilter {
 			b.WriteString(" candidatePrefilter")
 		}
+		if v.AnswerTraces != nil {
+			fmt.Fprintf(b, " answerTraces=%s", printExpr(v.AnswerTraces))
+		}
 		b.WriteString("\n")
 		printChild(b, visited, v.Left, depth+1)
 		printChild(b, visited, v.Right, depth+1)
@@ -602,10 +605,14 @@ func printNodeArm(b *strings.Builder, n chplan.Node, depth int, visited *[]chpla
 		printChild(b, visited, v.Right, depth+1)
 	case *chplan.NestedSetAnnotate:
 		if v.TraceLimit > 0 {
-			fmt.Fprintf(b, "%sNestedSetAnnotate table=%s traceLimit=%d\n", indent, v.SpansTable, v.TraceLimit)
+			fmt.Fprintf(b, "%sNestedSetAnnotate table=%s traceLimit=%d", indent, v.SpansTable, v.TraceLimit)
 		} else {
-			fmt.Fprintf(b, "%sNestedSetAnnotate table=%s\n", indent, v.SpansTable)
+			fmt.Fprintf(b, "%sNestedSetAnnotate table=%s", indent, v.SpansTable)
 		}
+		if v.AnswerTraces != nil {
+			fmt.Fprintf(b, " answerTraces=%s", printExpr(v.AnswerTraces))
+		}
+		b.WriteString("\n")
 		printChild(b, visited, v.Input, depth+1)
 	case *chplan.SearchTraceLimit:
 		if v.Rank == nil {

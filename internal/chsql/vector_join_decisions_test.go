@@ -232,38 +232,42 @@ func TestSideWireColumn(t *testing.T) {
 	}
 }
 
-// TestManyCollisionShortcut pins when a collision check lets the rows that
-// carry no include label skip the result-identity work: only with an
-// include label to test for, and not where the result drops the names
-// the side's series differ in.
-func TestManyCollisionShortcut(t *testing.T) {
+// TestManyCollisionKeys pins what a side under the collision check groups by
+// and what it counts: the labels but the include labels, dropped only from the
+// rows that carry one, and the include labels and varying names that tell the
+// group's series apart.
+func TestManyCollisionKeys(t *testing.T) {
 	t.Parallel()
+	const labels = "mapSort(`Attributes`)"
+	wire := joinSideNames{varies: true, wire: Col("WireName")}
 	cases := []struct {
 		name      string
 		collision manyCollision
-		varies    bool
-		want      bool
+		names     joinSideNames
+		splits    bool
+		wireKey   bool
+		series    string
 	}{
-		{"an include label over one name", manyCollision{include: []string{"extra"}}, false, true},
-		{"an include label, the result keeping varying names", manyCollision{include: []string{"extra"}, nameInIdentity: true}, true, true},
-		{"an include label, the result dropping varying names", manyCollision{include: []string{"extra"}}, true, false},
-		{"no include label", manyCollision{}, false, false},
+		{"an include label over one name", manyCollision{include: []string{"extra"}}, joinSideNames{}, true, false, "(mapContains(`Attributes`, ?), `Attributes`[?])"},
+		{"an include label, the result keeping varying names", manyCollision{include: []string{"extra"}, nameInIdentity: true}, wire, true, true, "(`WireName`, mapContains(`Attributes`, ?), `Attributes`[?])"},
+		{"no include label, the result dropping varying names", manyCollision{}, wire, false, false, "(`WireName`)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			names := joinSideNames{varies: c.varies}
-			if c.varies {
-				names.wire = Col("WireName")
+			keys := c.collision.groupFrags(chplan.VectorMatch{On: true, Labels: []string{"job"}}, "Attributes", c.names)
+			key := renderFrag(keys[0])
+			if split := strings.Contains(key, "mapContains("); split != c.splits {
+				t.Errorf("group key %s: tests for an include label = %v, want %v", key, split, c.splits)
 			}
-			if got := c.collision.shortcut(names); got != c.want {
-				t.Errorf("shortcut = %v, want %v", got, c.want)
+			if !strings.Contains(key, labels) {
+				t.Errorf("group key %s does not read a row without include labels whole (%s)", key, labels)
 			}
-			// Without the shortcut, the group key drops the include labels
-			// from every row; with it, only from the rows carrying one.
-			key := renderFrag(c.collision.reducedLabelsFrag("Attributes", names))
-			if split := strings.Contains(key, "mapContains("); split != c.want {
-				t.Errorf("reducedLabelsFrag = %s: splits the rows by include label = %v, want %v", key, split, c.want)
+			if got := len(keys) == 2; got != c.wireKey {
+				t.Errorf("groups by the wire name = %v, want %v", got, c.wireKey)
+			}
+			if got := renderFrag(c.collision.seriesFrag("Attributes", c.names)); got != c.series {
+				t.Errorf("seriesFrag = %s, want %s", got, c.series)
 			}
 		})
 	}
@@ -282,29 +286,33 @@ func TestNewManyCollision(t *testing.T) {
 		include        []string
 		nameInIdentity bool
 	}
+	onJob := chplan.VectorMatch{On: true, Labels: []string{"job"}}
 	cases := []struct {
 		name       string
 		card       chplan.VectorCard
+		match      chplan.VectorMatch
 		include    []string
 		manyVaries bool
 		dropsName  bool
 		want       *want
 	}{
-		{"one-to-one has no many side", chplan.CardOneToOne, []string{"a"}, true, false, nil},
-		{"no include label over one name", chplan.CardManyToOne, nil, false, false, nil},
-		{"no include label, the result keeping varying names", chplan.CardManyToOne, nil, true, false, nil},
-		{"no include label, the result dropping varying names", chplan.CardManyToOne, nil, true, true, &want{[]string{}, false}},
-		{"an include label over one name", chplan.CardManyToOne, []string{"a"}, false, false, &want{[]string{"a"}, false}},
-		{"an include label, the result keeping varying names", chplan.CardManyToOne, []string{"a"}, true, false, &want{[]string{"a"}, true}},
-		{"an include label, the result dropping varying names", chplan.CardManyToOne, []string{"a"}, true, true, &want{[]string{"a"}, false}},
-		{"group_right, the result keeping varying names", chplan.CardOneToMany, []string{"a"}, true, false, &want{[]string{"a"}, true}},
-		{"a __name__ include overwrites varying names", chplan.CardManyToOne, []string{metricNameLabel}, true, false, &want{[]string{}, false}},
-		{"a __name__ include beside a label", chplan.CardManyToOne, []string{metricNameLabel, "a"}, true, false, &want{[]string{"a"}, false}},
+		{"one-to-one has no many side", chplan.CardOneToOne, onJob, []string{"a"}, true, false, nil},
+		{"no include label over one name", chplan.CardManyToOne, onJob, nil, false, false, nil},
+		{"no include label, the result keeping varying names", chplan.CardManyToOne, onJob, nil, true, false, nil},
+		{"no include label, the result dropping varying names", chplan.CardManyToOne, onJob, nil, true, true, &want{[]string{}, false}},
+		{"an include label over one name", chplan.CardManyToOne, onJob, []string{"a"}, false, false, &want{[]string{"a"}, false}},
+		{"an include label, the result keeping varying names", chplan.CardManyToOne, onJob, []string{"a"}, true, false, &want{[]string{"a"}, true}},
+		{"an include label, the result dropping varying names", chplan.CardManyToOne, onJob, []string{"a"}, true, true, &want{[]string{"a"}, false}},
+		{"group_right, the result keeping varying names", chplan.CardOneToMany, onJob, []string{"a"}, true, false, &want{[]string{"a"}, true}},
+		{"a __name__ include overwrites varying names", chplan.CardManyToOne, onJob, []string{metricNameLabel}, true, false, &want{[]string{}, false}},
+		{"a __name__ include beside a label", chplan.CardManyToOne, onJob, []string{metricNameLabel, "a"}, true, false, &want{[]string{"a"}, false}},
+		{"an include label the match key holds", chplan.CardManyToOne, chplan.VectorMatch{Labels: []string{"job"}}, []string{"a"}, false, false, nil},
+		{"an ignored include label", chplan.CardManyToOne, chplan.VectorMatch{Labels: []string{"job", "a"}}, []string{"a"}, false, false, &want{[]string{"a"}, false}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got := newManyCollision(c.card, c.include, c.manyVaries, c.dropsName)
+			got := newManyCollision(c.card, c.match, c.include, c.manyVaries, c.dropsName)
 			switch {
 			case c.want == nil && got != nil:
 				t.Errorf("newManyCollision = %+v, want no check", *got)
@@ -326,7 +334,7 @@ func TestHistogramFieldsJoinSideFrag_CollisionPicksTheLabelSet(t *testing.T) {
 	const attrsCol = "Attributes"
 	j := &chplan.HistogramVectorJoin{MetricNameColumn: "MetricName", AttributesColumn: attrsCol, TimestampColumn: "TimeUnix"}
 	cols := histogramVectorJoinFieldCols(j)
-	collision := newManyCollision(chplan.CardManyToOne, []string{"extra"}, false, false)
+	collision := newManyCollision(chplan.CardManyToOne, chplan.VectorMatch{On: true, Labels: []string{"job"}}, []string{"extra"}, false, false)
 	names := joinSideNames{}
 	match := chplan.VectorMatch{On: true, Labels: []string{"job"}}
 	frag, err := newEmitter(context.Background()).histogramFieldsJoinSideFrag(match, attrsCol, "TimeUnix", false, cols, joinDecisionOperand(), roleOne, guardNone, names, collision)
@@ -337,7 +345,7 @@ func TestHistogramFieldsJoinSideFrag_CollisionPicksTheLabelSet(t *testing.T) {
 	for _, col := range cols {
 		want := renderFrag(As(Call("any", Col(col)), joinAlias(col)))
 		if col == attrsCol {
-			want = renderFrag(As(collision.attrsFrag(attrsCol), joinAlias(col)))
+			want = renderFrag(As(collision.labelsFrag(attrsCol), joinAlias(col)))
 		}
 		if !strings.Contains(sql, want) {
 			t.Errorf("the side does not select %s as %s; sql=%s", col, want, sql)

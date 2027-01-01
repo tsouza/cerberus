@@ -548,13 +548,14 @@ func readsOnlyColumn(x chplan.Expr, col string) bool {
 }
 
 // sameNumbering reports whether a and b number the spans alike: both nil,
-// or numberings that differ in their input alone.
+// or numberings that differ in their input and in the traces they number
+// alone.
 func sameNumbering(a, b *chplan.NestedSetAnnotate) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
 	x, y := *a, *b
-	y.Input = x.Input
+	y.Input, y.AnswerTraces = x.Input, x.AnswerTraces
 	return x.Equal(&y)
 }
 
@@ -597,6 +598,7 @@ func (c *spansetChain) numberedBase() bool {
 		return false
 	}
 	base := *c.annotate
+	base.AnswerTraces = nil
 	base.Input = &chplan.Filter{Input: c.scan, Predicate: conjoinExprs(input)}
 	c.base = &base
 	return true

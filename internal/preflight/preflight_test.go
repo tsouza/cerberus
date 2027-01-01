@@ -240,36 +240,43 @@ func TestMinVersionMaxOfApplicable(t *testing.T) {
 	if got := off.minVersion(); got != minCHBase {
 		t.Errorf("native-rate off: min=%v, want base %v", got, minCHBase)
 	}
-	// Native rate enabled → max(base, native). Native (25.9) > base (24.8),
-	// so enabling native rate raises the effective floor to the native one.
+	// Native rate enabled → max(base, native), whichever is the newer.
 	on := Requirements{NativeRateEnabled: true}
 	got := on.minVersion()
 	if !got.AtLeast(minCHBase) || !got.AtLeast(minCHNativeRate) {
 		t.Errorf("native-rate on: min=%v must be >= both base %v and native %v", got, minCHBase, minCHNativeRate)
 	}
-	if got != minCHNativeRate {
-		t.Errorf("native-rate on: min=%v, want max-of-applicable = %v (native dominates)", got, minCHNativeRate)
+	if got != minCHBase && got != minCHNativeRate {
+		t.Errorf("native-rate on: min=%v is neither the base %v nor the native floor %v", got, minCHBase, minCHNativeRate)
 	}
 }
 
+// TestRunVersionTooOld pins the refusal of a server below the minimum supported
+// version: the finding names the version found, the configured address and the
+// minimum.
 func TestRunVersionTooOld(t *testing.T) {
 	t.Parallel()
-	q := &stubQuerier{Version: "24.3.1.2557-stable", Columns: healthyColumns()}
-	err := Run(context.Background(), q, defaultReq()).Fatal
-	if err == nil {
-		t.Fatal("expected failure for too-old version, got nil")
-	}
-	if !strings.Contains(err.Error(), "24.3.1.2557-stable is below the required minimum 24.8") {
-		t.Errorf("message missing version diff: %v", err)
-	}
-	if !strings.Contains(err.Error(), "native rate disabled") {
-		t.Errorf("message missing rate note: %v", err)
+	req := defaultReq()
+	req.Addr = "clickhouse.example:9000"
+	for _, version := range []string{"24.3.1.2557-stable", "24.8.14.39", "25.9.7.56", "26.2.99.1", "25.8.16.10002.altinitystable"} {
+		q := &stubQuerier{Version: version, Columns: healthyColumns()}
+		err := Run(context.Background(), q, req).Fatal
+		if err == nil {
+			t.Fatalf("%s: expected failure for too-old version, got nil", version)
+		}
+		want := version + " at clickhouse.example:9000 is below the required minimum " + chopt.MinSupportedVersion().String()
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message missing %q: %v", want, err)
+		}
+		if !strings.Contains(err.Error(), "native rate disabled") {
+			t.Errorf("message missing rate note: %v", err)
+		}
 	}
 }
 
 func TestRunVersionOKAllPass(t *testing.T) {
 	t.Parallel()
-	q := &stubQuerier{Version: "25.8.2.1-lts", Columns: healthyColumns()}
+	q := &stubQuerier{Version: "26.3.2.1-lts", Columns: healthyColumns()}
 	if err := Run(context.Background(), q, defaultReq()).Fatal; err != nil {
 		t.Fatalf("expected pass, got: %v", err)
 	}
@@ -305,7 +312,7 @@ func TestRunDefectiveLineWarnsButPasses(t *testing.T) {
 // does not exist below 26.5 and is fixed above it — so neither may warn.
 func TestRunAdjacentLinesDoNotWarn(t *testing.T) {
 	t.Parallel()
-	for _, v := range []string{"26.4.5.143", "26.6.2.81", "25.8.2.1-lts"} {
+	for _, v := range []string{"26.4.5.143", "26.6.2.81", "26.3.2.1-lts"} {
 		q := &stubQuerier{Version: v, Columns: healthyColumns()}
 		res := Run(context.Background(), q, defaultReq())
 		if len(res.Warnings) != 0 {
@@ -358,33 +365,28 @@ func TestRunDefectiveLineWarnsAlongsideFatal(t *testing.T) {
 
 func TestRunVersionExactlyAtFloor(t *testing.T) {
 	t.Parallel()
-	q := &stubQuerier{Version: "24.8.0.0", Columns: healthyColumns()}
+	q := &stubQuerier{Version: chopt.MinSupportedVersion().String() + ".0.0", Columns: healthyColumns()}
 	if err := Run(context.Background(), q, defaultReq()).Fatal; err != nil {
 		t.Fatalf("version exactly at floor must pass, got: %v", err)
 	}
 }
 
-func TestRunNativeRateRaisesMin(t *testing.T) {
+// TestRunNativeRateAtMinimum pins that the minimum supported version satisfies
+// the native-rate path's own floor, and that a refusal names that the path is on.
+func TestRunNativeRateAtMinimum(t *testing.T) {
 	t.Parallel()
-	// Native rate raises the effective floor from base 24.8 to native 25.9.
-	// 25.9 meets the raised floor and passes; a 25.6 that clears the base
-	// floor (and even has the aggregate) must now fail because native rate is
-	// on and the Prometheus-correct window only lands at 25.9.
 	req := defaultReq()
 	req.NativeRateEnabled = true
 
-	atNative := &stubQuerier{Version: "25.9.0.0", Columns: healthyColumns()}
-	if err := Run(context.Background(), atNative, req).Fatal; err != nil {
-		t.Fatalf("native-rate on: 25.9 meets the raised floor and must pass, got: %v", err)
+	atMinimum := &stubQuerier{Version: chopt.MinSupportedVersion().String() + ".0.0", Columns: healthyColumns()}
+	if err := Run(context.Background(), atMinimum, req).Fatal; err != nil {
+		t.Fatalf("native-rate on: the minimum supported version must pass, got: %v", err)
 	}
 
-	belowNative := &stubQuerier{Version: "25.6.0.0", Columns: healthyColumns()}
-	err := Run(context.Background(), belowNative, req).Fatal
+	below := &stubQuerier{Version: "25.6.0.0", Columns: healthyColumns()}
+	err := Run(context.Background(), below, req).Fatal
 	if err == nil {
-		t.Fatal("native-rate on: 25.6 (above base 24.8 but below native 25.9) must fail")
-	}
-	if !strings.Contains(err.Error(), "below the required minimum 25.9") {
-		t.Errorf("message missing raised-floor diff: %v", err)
+		t.Fatal("native-rate on: 25.6 must fail")
 	}
 	if !strings.Contains(err.Error(), "native rate enabled") {
 		t.Errorf("message missing enabled rate note: %v", err)
@@ -442,7 +444,7 @@ func TestRunMissingColumnFails(t *testing.T) {
 	}
 	cols[tr.SpansTable] = pruned
 
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	err := Run(context.Background(), q, defaultReq()).Fatal
 	if err == nil {
 		t.Fatal("missing column must fail")
@@ -467,7 +469,7 @@ func TestRunMissingFlagsColumn(t *testing.T) {
 		t.Fatalf("a Result that never probed established Flags column %q", got)
 	}
 
-	healthy := Run(context.Background(), &stubQuerier{Version: "25.8.2.1", Columns: healthyColumns()}, defaultReq())
+	healthy := Run(context.Background(), &stubQuerier{Version: "26.3.2.1", Columns: healthyColumns()}, defaultReq())
 	if healthy.Fatal != nil || healthy.StaleMarkerFlagsMissing != nil || !healthy.StaleMarkerFlagsPresent {
 		t.Fatalf("every table carries Flags: fatal=%v missing=%v present=%v",
 			healthy.Fatal, healthy.StaleMarkerFlagsMissing, healthy.StaleMarkerFlagsPresent)
@@ -484,7 +486,7 @@ func TestRunMissingFlagsColumn(t *testing.T) {
 		}
 	}
 	cols[m.SumTable] = pruned
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal != nil {
@@ -506,7 +508,7 @@ func TestRunMissingFlagsColumn(t *testing.T) {
 
 	absentCols := healthyColumns()
 	delete(absentCols, m.GaugeTable)
-	if res := Run(context.Background(), &stubQuerier{Version: "25.8.2.1", Columns: absentCols}, defaultReq()); res.StaleMarkerFlagsPresent {
+	if res := Run(context.Background(), &stubQuerier{Version: "26.3.2.1", Columns: absentCols}, defaultReq()); res.StaleMarkerFlagsPresent {
 		t.Fatal("an absent gauge table cannot have established the Flags column")
 	}
 
@@ -533,7 +535,7 @@ func TestRunWrongAttributeTypeFails(t *testing.T) {
 			cols[m.GaugeTable][i].Type = "JSON"
 		}
 	}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, defaultReq())
 	err := res.Fatal
 	if err == nil {
@@ -568,7 +570,7 @@ func TestRunLogsJSONAttrMapPassesWithWarning(t *testing.T) {
 			cols[l.LogsTable][i].Type = "JSON"
 		}
 	}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal != nil {
 		t.Fatalf("JSON-typed logs attribute map must not be fatal, got: %v", res.Fatal)
@@ -612,7 +614,7 @@ func TestRunTracesJSONAttrMapPassesWithWarning(t *testing.T) {
 			cols[tr.SpansTable][i].Type = "JSON(max_dynamic_paths=100, `service.name` String)"
 		}
 	}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal != nil {
 		t.Fatalf("JSON-typed traces attribute map must not be fatal, got: %v", res.Fatal)
@@ -661,7 +663,7 @@ func TestRunMixedJSONAndFatalAreIndependent(t *testing.T) {
 	}
 	cols[tr.SpansTable] = pruned
 
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal == nil {
 		t.Fatal("the unrelated traces misconfiguration must still be fatal")
@@ -714,7 +716,7 @@ func TestIsJSONAttrType(t *testing.T) {
 func TestRunMaterializedAttrColumnMissingFails(t *testing.T) {
 	t.Parallel()
 	cols := healthyColumns()
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	req := defaultReq()
 	req.Traces.MaterializedSpanAttributeColumns = map[string]string{
@@ -740,7 +742,7 @@ func TestRunMaterializedAttrColumnWrongTypeFails(t *testing.T) {
 	tr := schema.DefaultOTelTraces()
 	const col = "__cerberus_materialized_rpc.method"
 	cols[tr.SpansTable] = append(cols[tr.SpansTable], chclient.NameTypePair{Name: col, Type: "String"})
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	req := defaultReq()
 	req.Traces.MaterializedSpanAttributeColumns = map[string]string{"rpc.method": col}
@@ -763,7 +765,7 @@ func TestRunMaterializedAttrColumnCorrectPasses(t *testing.T) {
 	tr := schema.DefaultOTelTraces()
 	const col = "__cerberus_materialized_rpc.method"
 	cols[tr.SpansTable] = append(cols[tr.SpansTable], chclient.NameTypePair{Name: col, Type: "LowCardinality(String)"})
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	req := defaultReq()
 	req.Traces.MaterializedSpanAttributeColumns = map[string]string{"rpc.method": col}
@@ -787,7 +789,7 @@ func TestRunNumericMaterializedAttrColumnWrongTypeFails(t *testing.T) {
 	tr := schema.DefaultOTelTraces()
 	const col = "__cerberus_materialized_http.status_code"
 	cols[tr.SpansTable] = append(cols[tr.SpansTable], chclient.NameTypePair{Name: col, Type: "LowCardinality(String)"})
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	req := defaultReq()
 	req.Traces.MaterializedSpanAttributeColumns = map[string]string{"http.status_code": col}
@@ -811,7 +813,7 @@ func TestRunNumericMaterializedAttrColumnCorrectPasses(t *testing.T) {
 	tr := schema.DefaultOTelTraces()
 	const col = "__cerberus_materialized_http.status_code"
 	cols[tr.SpansTable] = append(cols[tr.SpansTable], chclient.NameTypePair{Name: col, Type: "Nullable(Int32)"})
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	req := defaultReq()
 	req.Traces.MaterializedSpanAttributeColumns = map[string]string{"http.status_code": col}
@@ -840,7 +842,7 @@ func TestRunMixedKindMaterializedAttrColumnsBothValidated(t *testing.T) {
 		chclient.NameTypePair{Name: numericCol, Type: "Nullable(Int32)"},
 		chclient.NameTypePair{Name: stringCol, Type: "String"},
 	)
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 
 	req := defaultReq()
 	req.Traces.MaterializedSpanAttributeColumns = map[string]string{
@@ -869,7 +871,7 @@ func TestRunMixedKindMaterializedAttrColumnsBothValidated(t *testing.T) {
 func TestRunNoMaterializedAttrColumnsConfiguredUnaffected(t *testing.T) {
 	t.Parallel()
 	cols := healthyColumns()
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	if err := Run(context.Background(), q, defaultReq()).Fatal; err != nil {
 		t.Fatalf("nil materialized-attribute registries must not affect the gate, got: %v", err)
 	}
@@ -886,7 +888,7 @@ func TestRunLowCardinalityMapAccepted(t *testing.T) {
 			cols[m.SumTable][i].Type = "Map(String, LowCardinality(String))"
 		}
 	}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	if err := Run(context.Background(), q, defaultReq()).Fatal; err != nil {
 		t.Fatalf("LowCardinality map value should pass, got: %v", err)
 	}
@@ -900,7 +902,7 @@ func TestRunAbsentTableIsTransientNotFatal(t *testing.T) {
 	cols := healthyColumns()
 	l := schema.DefaultOTelLogs()
 	delete(cols, l.LogsTable)
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal != nil {
 		t.Fatalf("absent table must NOT be fatal (transient schema race), got: %v", res.Fatal)
@@ -925,7 +927,7 @@ func TestRunAbsentTableIsTransientNotFatal(t *testing.T) {
 // startup race — still transient, never fatal, with a plural reason.
 func TestRunAllTablesAbsentTransient(t *testing.T) {
 	t.Parallel()
-	q := &stubQuerier{Version: "25.8.2.1", Columns: map[string][]chclient.NameTypePair{}}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: map[string][]chclient.NameTypePair{}}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal != nil {
 		t.Fatalf("all-absent schema must NOT be fatal, got: %v", res.Fatal)
@@ -957,7 +959,7 @@ func TestRunSignalsScopeRequiredTables(t *testing.T) {
 	}
 	req := defaultReq()
 	req.Signals = Signals{Logs: true}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, req)
 	if res.Fatal != nil {
 		t.Fatalf("loki-only preflight must not fail, got fatal: %v", res.Fatal)
@@ -982,7 +984,7 @@ func TestRunSignalsZeroValueRequiresAllThree(t *testing.T) {
 		l.LogsTable: healthyColumns()[l.LogsTable],
 	}
 	req := defaultReq() // Signals left at the zero value.
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, req)
 	if res.SchemaProvisioned() {
 		t.Fatal("SchemaProvisioned() = true with only the logs table present; want false (metrics + traces still required by default)")
@@ -1013,7 +1015,7 @@ func TestRunSignalsDisabledMetricsNeverFatalOnExplicitName(t *testing.T) {
 		Traces:   schema.DefaultOTelTraces(),
 		Signals:  Signals{Traces: true},
 	}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, req)
 	if res.Fatal != nil {
 		t.Fatalf("disabled-metrics preflight must not fail on an explicit-but-unprobed metric table, got: %v", res.Fatal)
@@ -1039,7 +1041,7 @@ func TestRunWrongShapeFatalEvenIfOtherTableAbsent(t *testing.T) {
 			cols[m.GaugeTable][i].Type = "JSON"
 		}
 	}
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal == nil {
 		t.Fatal("wrong-shape table must be fatal even when another table is absent")
@@ -1062,7 +1064,7 @@ func TestRunIntrospectionErrorIsFatal(t *testing.T) {
 	// the check ran against a reachable server but couldn't read the columns.
 	// A dial / connection-refused error is transient, covered by
 	// TestRunUnreachableTableIsTransient.
-	q := &stubQuerier{Version: "25.8.2.1", ColumnsErr: errors.New("code 60: unknown table")}
+	q := &stubQuerier{Version: "26.3.2.1", ColumnsErr: errors.New("code 60: unknown table")}
 	res := Run(context.Background(), q, defaultReq())
 	if res.Fatal == nil {
 		t.Fatal("introspection query error must be fatal")
@@ -1085,7 +1087,7 @@ func TestRunRespectsOverrides(t *testing.T) {
 	cols["my_gauge"] = cols[m.GaugeTable]
 	delete(cols, m.GaugeTable) // the default name no longer exists
 
-	q := &stubQuerier{Version: "25.8.2.1", Columns: cols}
+	q := &stubQuerier{Version: "26.3.2.1", Columns: cols}
 	if err := Run(context.Background(), q, req).Fatal; err != nil {
 		t.Fatalf("override-resolved schema should pass, got: %v", err)
 	}
@@ -1121,7 +1123,7 @@ func TestRunAggregatesAllFailures(t *testing.T) {
 	msg := err.Error()
 	for _, want := range []string{
 		"requirements check failed:",
-		"clickhouse version 24.3.1 is below the required minimum 24.8",
+		"clickhouse version 24.3.1 is below the required minimum 26.3",
 		"table otel_metrics_gauge column Attributes: expected Map(String,String), found JSON",
 		"table otel_traces: missing required column ServiceName",
 	} {
@@ -1143,7 +1145,7 @@ func TestRunCollapsedGaugeSumIntrospectedOnce(t *testing.T) {
 	req.Metrics.SumTable = req.Metrics.GaugeTable
 
 	cols := healthyColumns()
-	counter := &countingQuerier{stubQuerier: stubQuerier{Version: "25.8.2.1", Columns: cols}}
+	counter := &countingQuerier{stubQuerier: stubQuerier{Version: "26.3.2.1", Columns: cols}}
 	if err := Run(context.Background(), counter, req).Fatal; err != nil {
 		t.Fatalf("collapsed gauge/sum should pass, got: %v", err)
 	}
@@ -1206,7 +1208,7 @@ func TestRunUnreachableVersionIsTransient(t *testing.T) {
 // error. That too is transient — abandon the shape gate and wait, don't crash.
 func TestRunUnreachableTableIsTransient(t *testing.T) {
 	t.Parallel()
-	q := &stubQuerier{Version: "25.8.2.1", ColumnsErr: dialRefusedErr()}
+	q := &stubQuerier{Version: "26.3.2.1", ColumnsErr: dialRefusedErr()}
 	assertTransient(t, Run(context.Background(), q, defaultReq()))
 }
 
@@ -1318,7 +1320,7 @@ func TestRunUnreachableSubstringFallback(t *testing.T) {
 
 // supportedVersion clears the preflight version floor so a storage-tiering test
 // exercises gate 3 rather than tripping gate 1 first.
-const supportedVersion = "25.8.1.1"
+const supportedVersion = "26.3.1.1"
 
 // tieringReq is defaultReq plus the storage-policy / tiering configuration
 // under test.

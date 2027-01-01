@@ -179,7 +179,7 @@ func vectorVectorArithmeticOverMixedExpHistogramSetOp(expr parser.Expr, s schema
 	if !rhsOk {
 		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false
 	}
-	return lhsSetOp, rhsSetOp, chOp, mixedExpHistogramMatch(b), card, include, true
+	return lhsSetOp, rhsSetOp, chOp, binaryMatchClause(b), card, include, true
 }
 
 // mixedVVJoinSideL / mixedVVJoinSideR name the two sides of a

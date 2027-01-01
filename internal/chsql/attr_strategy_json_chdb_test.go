@@ -4,7 +4,7 @@
 // decision: a raw ClickHouse JSON dynamic-subcolumn path read and a Map
 // subscript disagree on what a MISSING key returns (NULL vs the empty
 // string), and chsql's exprMapAccess JSON branch (builder.go) deliberately
-// normalises that difference away with a coalesce-to-empty-string wrap so
+// normalises that difference away, reading a missing key as the empty string, so
 // every existing chplan-level lowering — written against the Map contract
 // — keeps working unmodified against a JSON-typed column. This file pins
 // BOTH halves:
@@ -28,6 +28,8 @@ package chsql_test
 
 import (
 	"database/sql"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -204,6 +206,71 @@ func TestAttrStrategyJSON_MapAccessMatchesMapSemantics(t *testing.T) {
 					key, mapGot, jsonGot)
 			}
 		})
+	}
+}
+
+// TestAttrStrategyJSON_ReadsTheTextAMapHolds: a JSON path reads as the text a
+// Map(String, String) holds of its value, whatever type the column stores it
+// in and whether or not the column declares one, through chplan.MapAccess and
+// through Builder.MapAt.
+func TestAttrStrategyJSON_ReadsTheTextAMapHolds(t *testing.T) {
+	db := chsqltest.OpenIsolatedChDB(t)
+	values := []struct{ json, text string }{
+		{`"a"`, "a"},
+		{`""`, ""},
+		{`"say \"hi\""`, `say "hi"`},
+		{`"8080"`, "8080"},
+		{`8080`, "8080"},
+		{`-3`, "-3"},
+		{`1.5`, "1.5"},
+		{`true`, "true"},
+		{`false`, "false"},
+		{`[1,2]`, "[1,2]"},
+		{`["a","b"]`, `["a","b"]`},
+		{`"2026-01-01"`, "2026-01-01"},
+		{`"2026-01-01 10:00:00"`, "2026-01-01 10:00:00"},
+		{`null`, ""},
+	}
+	var want []sql.NullString
+	var seed strings.Builder
+	seed.WriteString("CREATE OR REPLACE TABLE attrs_values (id UInt32, ResourceAttributes JSON) ENGINE = MergeTree ORDER BY id;\n" +
+		"CREATE OR REPLACE TABLE attrs_declared (id UInt32, ResourceAttributes JSON(s String, l LowCardinality(String), n Int64)) ENGINE = MergeTree ORDER BY id;\n" +
+		`INSERT INTO attrs_declared SELECT 1, '{"s":"text","l":"low","n":7}';` + "\n" +
+		"INSERT INTO attrs_values VALUES ")
+	for i, v := range values {
+		fmt.Fprintf(&seed, "(%d, '{\"k\":%s}'), ", i, strings.ReplaceAll(v.json, `\`, `\\`))
+		want = append(want, ns(v.text))
+	}
+	fmt.Fprintf(&seed, "(%d, '{}');", len(values))
+	want = append(want, ns(""))
+	if _, err := db.Exec(seed.String()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	strategies := chsql.AttrStrategies{"ResourceAttributes": chsql.AttrStrategyJSON}
+	for _, tc := range []struct {
+		table, key string
+		want       []sql.NullString
+	}{
+		{"attrs_values", "k", want},
+		{"attrs_declared", "s", []sql.NullString{ns("text")}},
+		{"attrs_declared", "l", []sql.NullString{ns("low")}},
+		{"attrs_declared", "n", []sql.NullString{ns("7")}},
+	} {
+		access := &chplan.MapAccess{Map: &chplan.ColumnRef{Name: "ResourceAttributes"}, Key: &chplan.LitString{V: tc.key}}
+		query, args := renderAttrSelect(t, tc.table, strategies, access)
+		if got := queryStringColumn(t, db, query, args); !equalNullStrings(got, tc.want) {
+			t.Errorf("%s.%s: MapAccess = %v, want %v", tc.table, tc.key, got, tc.want)
+		}
+		query, args = chsql.NewQuery().
+			Select(func(b *chsql.Builder) { b.MapAt("ResourceAttributes", tc.key) }).
+			From(chsql.Col(tc.table)).
+			OrderBy(chsql.Col("id"), false).
+			WithSchemaStrategies(chsql.SchemaStrategies{Attrs: strategies}).
+			Build()
+		if got := queryStringColumn(t, db, query, args); !equalNullStrings(got, tc.want) {
+			t.Errorf("%s.%s: MapAt = %v, want %v", tc.table, tc.key, got, tc.want)
+		}
 	}
 }
 

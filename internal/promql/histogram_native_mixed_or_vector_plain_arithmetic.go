@@ -225,7 +225,7 @@ func vectorPlainArithmeticOverMixedExpHistogramSetOp(expr parser.Expr, s schema.
 		}
 		include = append([]string(nil), b.VectorMatching.Include...)
 	}
-	return mixedSetOp, plainExpr, mixedOnLeft, chOp, mixedExpHistogramMatch(b), card, include, true
+	return mixedSetOp, plainExpr, mixedOnLeft, chOp, binaryMatchClause(b), card, include, true
 }
 
 // lowerVectorPlainArithmeticOverMixedExpHistogramSetOp lowers the shape

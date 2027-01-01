@@ -26,7 +26,7 @@ import (
 const codeUnknownSetting = 115
 
 // settingFloorBuilds straddle both gate settings' first accepting releases:
-// the boot floor (24.8, below the minimum supported version) predates both, 25.3 accepts
+// the oldest server cerberus emits SQL for (24.8) predates both, 25.3 accepts
 // use_query_condition_cache only, and 25.10 accepts both.
 var settingFloorBuilds = []string{
 	"clickhouse/clickhouse-server:24.8.14.39-alpine",
@@ -77,7 +77,7 @@ func TestShapeDefectGates_SettingFloors(t *testing.T) {
 
 // assertStampSettingClasses checks the classes of the settings the engine
 // stamps against s's system.settings: every engine.FloorKnownStampSettings
-// entry is known, s being at or above the boot floor, and each
+// entry is known, s being at or above 24.8, and each
 // chopt.DroppableSettings and chopt.GateSettings entry is known exactly when
 // s is at or above its Since.
 func assertStampSettingClasses(ctx context.Context, t *testing.T, s *server) {
@@ -110,7 +110,7 @@ func assertStampSettingClasses(ctx context.Context, t *testing.T, s *server) {
 }
 
 // TestShapeDefectGates_MixedFleetNeverAnswersWrong is the production wiring on
-// a fleet mixing the boot floor (24.8) with a node carrying
+// a fleet mixing 24.8 with a node carrying
 // ClickHouse#119168. Both nodes get the same settings rules — the fleet
 // decision puts the defect in force, as one affected node does — and so the
 // same use_query_condition_cache=0 on the conversion shape, a LogQL numeric

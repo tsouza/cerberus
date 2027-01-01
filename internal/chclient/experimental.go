@@ -74,5 +74,5 @@ func WithTSGridSetting(ctx context.Context) context.Context {
 // SettingParallelReplicas is ClickHouse's parallel-replicas master switch.
 // This is the canonical name: enable_parallel_replicas is its alias
 // (system.settings.alias_for), and only the canonical name exists on every
-// supported server from 24.8 on.
+// supported server.
 const SettingParallelReplicas = "allow_experimental_parallel_reading_from_replicas"

@@ -136,7 +136,7 @@ func TestAttrStrategy_JSONMapAccess(t *testing.T) {
 			Key: &chplan.LitString{V: "http.status_code"},
 		}
 		sql, args := renderExpr(t, strategies, mapAccess)
-		const want = "coalesce(`ResourceAttributes`.`http.status_code`.:String, '')"
+		const want = "if(isNull(dynamicElement(CAST(`ResourceAttributes`.`http.status_code` AS Dynamic), 'String')), ifNull(JSONExtractString(toJSONString(`ResourceAttributes`.`http.status_code`)), ''), assumeNotNull(dynamicElement(CAST(`ResourceAttributes`.`http.status_code` AS Dynamic), 'String')))"
 		if sql != want {
 			t.Errorf("SQL = %q, want %q", sql, want)
 		}
@@ -192,7 +192,7 @@ func TestAttrStrategy_JSONMapAccess(t *testing.T) {
 			Key: &chplan.LitString{V: "service.name"},
 		}
 		sql, _ := renderExpr(t, strategies, mapAccess)
-		const want = "coalesce(`L`.`ResourceAttributes`.`service.name`.:String, '')"
+		const want = "if(isNull(dynamicElement(CAST(`L`.`ResourceAttributes`.`service.name` AS Dynamic), 'String')), ifNull(JSONExtractString(toJSONString(`L`.`ResourceAttributes`.`service.name`)), ''), assumeNotNull(dynamicElement(CAST(`L`.`ResourceAttributes`.`service.name` AS Dynamic), 'String')))"
 		if sql != want {
 			t.Errorf("SQL = %q, want %q", sql, want)
 		}
@@ -205,11 +205,79 @@ func TestAttrStrategy_JSONMapAccess(t *testing.T) {
 			Key: &chplan.LitString{V: "weird`key"},
 		}
 		sql, _ := renderExpr(t, strategies, mapAccess)
-		const want = "coalesce(`ResourceAttributes`.`weird``key`.:String, '')"
+		const want = "if(isNull(dynamicElement(CAST(`ResourceAttributes`.`weird``key` AS Dynamic), 'String')), ifNull(JSONExtractString(toJSONString(`ResourceAttributes`.`weird``key`)), ''), assumeNotNull(dynamicElement(CAST(`ResourceAttributes`.`weird``key` AS Dynamic), 'String')))"
 		if sql != want {
 			t.Errorf("SQL = %q, want %q", sql, want)
 		}
 	})
+}
+
+// TestAttrStrategy_JSONEquality pins which read of a JSON path an equality
+// with a literal renders: the path's strings alone where only a string reads
+// as the literal, in the operand itself and in what if, multiIf or the end of
+// a coalesce answers, and the value's text in every other place.
+func TestAttrStrategy_JSONEquality(t *testing.T) {
+	t.Parallel()
+
+	strategies := chsql.AttrStrategies{"R": chsql.AttrStrategyJSON}
+	key := func(k string) chplan.Expr {
+		return &chplan.MapAccess{Map: &chplan.ColumnRef{Name: "R"}, Key: &chplan.LitString{V: k}}
+	}
+	fn := func(f chplan.Fn, args ...chplan.Expr) chplan.Expr { return &chplan.FuncCall{Fn: f, Args: args} }
+	str := func(v string) chplan.Expr { return &chplan.LitString{V: v} }
+	text := func(k string) string {
+		s := "dynamicElement(CAST(`R`.`" + k + "` AS Dynamic), 'String')"
+		return "if(isNull(" + s + "), ifNull(JSONExtractString(toJSONString(`R`.`" + k + "`)), ''), assumeNotNull(" + s + "))"
+	}
+	alone := func(k string) string { return "coalesce(`R`.`" + k + "`.:String, '')" }
+
+	for _, tc := range []struct {
+		name        string
+		op          chplan.BinaryOp
+		left, right chplan.Expr
+		want        string
+	}{
+		{"a text", chplan.OpEq, key("a"), str("z1"), "(" + alone("a") + " = ?)"},
+		{"a text on the left", chplan.OpEq, str("z1"), key("a"), "(? = " + alone("a") + ")"},
+		{"another text", chplan.OpNe, key("a"), str("z1"), "(" + alone("a") + " != ?)"},
+		{"the empty text", chplan.OpEq, key("a"), str(""), "(" + text("a") + " = ?)"},
+		{"any text", chplan.OpNe, key("a"), str(""), "(" + text("a") + " != ?)"},
+		{"a number", chplan.OpEq, key("a"), str("8080"), "(" + text("a") + " = ?)"},
+		{"a negative number", chplan.OpNe, key("a"), str("-3"), "(" + text("a") + " != ?)"},
+		{"a boolean", chplan.OpEq, key("a"), str("true"), "(" + text("a") + " = ?)"},
+		{"the other boolean", chplan.OpEq, key("a"), str("false"), "(" + text("a") + " = ?)"},
+		{"an array", chplan.OpEq, key("a"), str("[1,2]"), "(" + text("a") + " = ?)"},
+		{"an object", chplan.OpEq, key("a"), str(`{"b":1}`), "(" + text("a") + " = ?)"},
+		{"an order", chplan.OpLt, key("a"), str("z1"), "(" + text("a") + " < ?)"},
+		{"another path", chplan.OpEq, key("a"), key("b"), "(" + text("a") + " = " + text("b") + ")"},
+		{
+			"the branches of an if",
+			chplan.OpEq,
+			fn(chplan.FnIf, &chplan.Binary{Op: chplan.OpNe, Left: key("a"), Right: str("")}, key("a"), key("b")), str("z1"),
+			"(if((" + text("a") + " != ?), " + alone("a") + ", " + alone("b") + ") = ?)",
+		},
+		{
+			"the branches of a multiIf",
+			chplan.OpNe,
+			fn(chplan.FnMultiIf, key("a"), key("b"), key("c"), key("d"), key("e")), str("z1"),
+			"(multiIf(" + text("a") + ", " + alone("b") + ", " + text("c") + ", " + alone("d") + ", " + alone("e") + ") != ?)",
+		},
+		{
+			"a coalesce, which tests all but its last argument",
+			chplan.OpEq,
+			fn(chplan.FnCoalesce, fn(chplan.FnNullIf, key("a"), str("")), key("b")), str("z1"),
+			"(coalesce(nullIf(" + text("a") + ", ?), " + alone("b") + ") = ?)",
+		},
+		{"another function", chplan.OpEq, fn(chplan.FnLower, key("a")), str("z1"), "(lower(" + text("a") + ") = ?)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, _ := renderExpr(t, strategies, &chplan.Binary{Op: tc.op, Left: tc.left, Right: tc.right})
+			if got != tc.want {
+				t.Errorf("SQL = %s\nwant  %s", got, tc.want)
+			}
+		})
+	}
 }
 
 // TestAttrStrategy_JSONMapContainsKey pins the JSON-strategy rendering of
@@ -319,7 +387,7 @@ func TestAttrStrategy_JSONRedefinedNameReadsAsMap(t *testing.T) {
 	}
 	outer, _, _ := strings.Cut(sql, " FROM ")
 	if !strings.Contains(outer, "`ResourceAttributes`[?]") || !strings.Contains(outer, "mapContains(`ResourceAttributes`, ?)") ||
-		strings.Contains(outer, "JSONAllPaths") || strings.Contains(outer, ".:String") {
+		strings.Contains(outer, "JSONAllPaths") || strings.Contains(outer, "toJSONString") {
 		t.Fatalf("the Aggregate must read the redefined name as a Map: %s", sql)
 	}
 
@@ -329,7 +397,7 @@ func TestAttrStrategy_JSONRedefinedNameReadsAsMap(t *testing.T) {
 		t.Fatalf("emit: %v", err)
 	}
 	outer, _, _ = strings.Cut(sql, " FROM ")
-	if !strings.Contains(outer, "`job`.:String") || !strings.Contains(outer, "JSONAllPaths(`ResourceAttributes`)") {
+	if !strings.Contains(outer, "toJSONString(`ResourceAttributes`.`job`)") || !strings.Contains(outer, "JSONAllPaths(`ResourceAttributes`)") {
 		t.Fatalf("the Aggregate must read the stored column passed through as JSON: %s", sql)
 	}
 }

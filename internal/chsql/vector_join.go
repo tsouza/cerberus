@@ -2,6 +2,7 @@ package chsql
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -52,7 +53,7 @@ func (e *emitter) emitVectorJoin(j *chplan.VectorJoin) error {
 	if err != nil {
 		return err
 	}
-	rightFrag, err := e.vectorJoinSideFrag(j, j.Right, "R", rightRole, rightGuard, sideCollision(j.Card, "R", collision))
+	rightFrag, err := e.rightOperand().vectorJoinSideFrag(j, j.Right, "R", rightRole, rightGuard, sideCollision(j.Card, "R", collision))
 	if err != nil {
 		return err
 	}
@@ -75,34 +76,23 @@ func (e *emitter) emitVectorJoin(j *chplan.VectorJoin) error {
 			aliasedFrag(rightFrag, "R"),
 			guardedMatchPredicateFrag(j.Match, j.AttributesColumn, j.TimestampColumn, j.StepAligned, leftGuard, rightGuard),
 		)
-	var where []Frag
-	if leftGuard != guardNone {
-		// The guard must precede the comparison filter below: Prometheus
-		// rejects a duplicated match group before it decides whether the
-		// pair survives the comparison, and ClickHouse evaluates the
-		// conjuncts left to right, skipping the later ones on rows an
-		// earlier one rejects.
-		where = append(where, duplicateSeriesGuardFrag(leftGuard, rightGuard, j.Card))
-	}
 	// Bare V-V comparison (no `bool` modifier): PromQL's
 	// "preserve LHS where comparison holds" rule applies. The Value
 	// expression (set by vectorJoinValueExprFrag) already projects
-	// `L.Value` for this case, so add the comparison as a WHERE filter
-	// so rows where the comparison is false are dropped. Without the
-	// filter the join keeps every matched pair, producing rows whose
-	// Value is the LHS even when the comparison would have dropped
-	// them in Prometheus.
+	// `L.Value` for this case, so the pairs the comparison is false for
+	// are dropped by the join's WHERE clause. Without the filter the join
+	// keeps every matched pair, producing rows whose Value is the LHS even
+	// when the comparison would have dropped them in Prometheus.
 	//
 	// Without `bool` the emit would otherwise project a UInt8 column
 	// (CH's `Float64 <cmp> Float64` return type) into Value, which
 	// clickhouse-go cannot scan into `*float64` — surfacing as a 502
 	// at the compat lane for every plain V-V comparison with `on(...)`.
+	var keep Frag
 	if isComparisonOp(j.Op) && !j.ReturnBool {
-		where = append(where, vectorJoinCompareFilterFrag(j))
+		keep = vectorJoinCompareFilterFrag(j)
 	}
-	if len(where) > 0 {
-		sb.Where(where...)
-	}
+	e.filterJoinedPairs(sb, leftGuard, rightGuard, j.Card, keep)
 	return e.emitSelect(sb)
 }
 
@@ -363,7 +353,7 @@ func (e *emitter) joinSideFrag(match chplan.VectorMatch, metricNameCol, attrsCol
 		if j.StepAligned {
 			groupFrags = append(groupFrags, Col(j.TimestampColumn))
 		}
-		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names)
+		seriesCount := joinSeriesCountFrag(j.AttributesColumn, names, collision)
 		// argMax picks the representative label set of a match group by
 		// its latest sample (oneAttrsFrag).
 		groupAttrs := func(pick Frag) Frag {
@@ -752,14 +742,14 @@ func pairsDuplicates(leftGuard, rightGuard joinGuardRole) bool {
 // too: two series that differ only in it are two members of the group
 // (#4793).
 //
-// A "many" side under manyCollision counts its result-identity groups the
-// same way. Under the collision shortcut the rows of such a group that
-// carry no include label all hold the group key as their label set, one
-// series, and every row carrying one differs from the key in that label,
-// so the distinct label sets are the group's distinct series.
-func joinSeriesCountFrag(attrsCol string, names joinSideNames) Frag {
+// A "many" side under manyCollision groups by all but the include labels and
+// the name, so it counts by those alone (manyCollision.seriesFrag).
+func joinSeriesCountFrag(attrsCol string, names joinSideNames, collision *manyCollision) Frag {
 	identity := canonicalMatchKeyFrag(Col(attrsCol))
-	if names.varies {
+	switch {
+	case collision != nil:
+		identity = collision.seriesFrag(attrsCol, names)
+	case names.varies:
 		identity = Tuple(names.wire, identity)
 	}
 	return As(Parametric("uniqUpTo", []Frag{joinSingleSeries}, identity), joinSeriesCountAlias)
@@ -864,6 +854,10 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 // over the fill values: arithmetic on NULL never does. Over 0 the clause
 // still depends on the "one" side's throwIf, so the join keeps its kind.
 //
+// keep, when not nil, is a filtering comparison's condition on the pair,
+// and joins the same single conjunct (keptPairFrag): `= 0` becomes
+// `< <keep>`, and <paired> becomes <paired> times keep.
+//
 // The other side's message is MultipleMatchesMessage for one-to-one
 // matching and GroupingLabelsMessage for group_x (otherSideMessage). A
 // joined row whose side count exceeds one is a duplicated group with a row
@@ -888,11 +882,12 @@ func guardedMatchPredicateFrag(m chplan.VectorMatch, attrsCol, tsCol string, ste
 //
 // The messages are inlined rather than bound as a positional `?` because
 // ClickHouse requires `throwIf`'s message to be a compile-time constant.
-func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.VectorCard) Frag {
+func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.VectorCard, keep Frag) Frag {
 	other := otherSideMessage(card)
 	keeps := keepsOneSide(leftGuard, rightGuard)
 	if !keeps && !pairsDuplicates(leftGuard, rightGuard) {
-		return seriesCountGuardFrag(Call("greatest", qualColFrag("L", joinSeriesCountAlias), qualColFrag("R", joinSeriesCountAlias)), other)
+		counts := Call("greatest", qualColFrag("L", joinSeriesCountAlias), qualColFrag("R", joinSeriesCountAlias))
+		return keptPairFrag(seriesCountCheckFrag(counts, other), keep)
 	}
 	oneAlias, otherAlias := oneSide(leftGuard)
 	oneMessage := chplan.ManyToManyMatchMessage
@@ -903,20 +898,81 @@ func duplicateSeriesGuardFrag(leftGuard, rightGuard joinGuardRole, card chplan.V
 	otherCount := qualColFrag(otherAlias, joinSeriesCountAlias)
 	if keeps {
 		paired := Call("ifNull", otherCount, InlineLit(int64(0)))
-		return Lt(seriesCountCheckFrag(Add(paired, oneCheck), other), paired)
+		check := seriesCountCheckFrag(Add(paired, oneCheck), other)
+		if keep != nil {
+			paired = Mul(paired, Call("ifNull", keep, InlineLit(int64(0))))
+		}
+		return Lt(check, paired)
 	}
-	return seriesCountGuardFrag(Add(otherCount, oneCheck), other)
+	return keptPairFrag(seriesCountCheckFrag(Add(otherCount, oneCheck), other), keep)
+}
+
+// keptPairFrag is the condition a joined pair passes when check does not
+// raise and keep, a comparison answering 0 or 1, holds: `<check> < <keep>`,
+// or `<check> = 0` where every pair is kept. check answers 0 or raises, so
+// the comparison reads as the conjunction of the two. It is one function call
+// over both operands, which ClickHouse evaluates both of; the conjuncts of an
+// AND it may reorder, skip, or move into the join.
+func keptPairFrag(check, keep Frag) Frag {
+	if keep == nil {
+		return Eq(check, InlineLit(int64(0)))
+	}
+	return Lt(check, keep)
+}
+
+// joinResultBarrier is the LIMIT of a guarded join's SELECT, which no result
+// reaches.
+const joinResultBarrier = math.MaxInt64
+
+// joinResultBarrierKey is the one LIMIT BY key every row of a guarded join's
+// result shares. It is a string because ClickHouse reads an integer literal
+// there as the position of a SELECT column.
+const joinResultBarrierKey = ""
+
+// filterJoinedPairs gives sb, a vector join under these guard roles, its
+// WHERE clause: the duplicate-series guard (duplicateSeriesGuardFrag) and the
+// pairs keep holds for (nil keeps every pair).
+//
+// A guarded join also gets the joinResultBarrier LIMIT. ClickHouse moves a
+// filter of an enclosing SELECT (a comparison with a scalar, a set operation's
+// or a further join's match keys) below this one and, where it reads one
+// side's columns, below the JOIN. It would then drop the rows a duplicated
+// group pairs with, and the guard with them, where Prometheus evaluates the
+// whole operand first. A filter does not commute with a LIMIT, so none passes
+// it; a LIMIT that is never reached costs a row count per block.
+//
+// Under another join's right operand it is a LIMIT BY one key. ClickHouse
+// reads a plain LIMIT as a row estimate, takes the operand for the larger
+// one, and builds the hash table from the left operand where it knows that
+// one's size; when the left operand is empty it then never reads the right
+// one, and the guard never runs. A LIMIT BY has no estimate, so the right
+// operand is the one the hash table is built from. It also merges the join's
+// streams into one, which costs time and memory, so no other join has it.
+func (e *emitter) filterJoinedPairs(sb *QueryBuilder, leftGuard, rightGuard joinGuardRole, card chplan.VectorCard, keep Frag) {
+	if leftGuard == guardNone {
+		if keep != nil {
+			sb.Where(keep)
+		}
+		return
+	}
+	sb.Where(duplicateSeriesGuardFrag(leftGuard, rightGuard, card, keep)).Limit(joinResultBarrier)
+	if e.inRightOperand {
+		sb.LimitBy(InlineLit(joinResultBarrierKey))
+	}
+}
+
+// rightOperand is an emitter for a vector join's right operand, which
+// filterJoinedPairs tells from the rest of the statement.
+func (e *emitter) rightOperand() *emitter {
+	right := e.sub()
+	right.inRightOperand = true
+	return right
 }
 
 // seriesCountCheckFrag is `throwIf(<count> > 1, '<message>')`: 0 unless it
 // raises.
 func seriesCountCheckFrag(count Frag, message string) Frag {
 	return Call("throwIf", Gt(count, joinSingleSeries), InlineLit(message))
-}
-
-// seriesCountGuardFrag is `throwIf(<count> > 1, '<message>') = 0`.
-func seriesCountGuardFrag(count Frag, message string) Frag {
-	return Eq(seriesCountCheckFrag(count, message), InlineLit(int64(0)))
 }
 
 // otherSideMessage is the reference's error for a duplicate on the side
@@ -971,8 +1027,8 @@ func matchesOnName(m chplan.VectorMatch) bool {
 	return m.On && slices.Contains(m.Labels, metricNameLabel)
 }
 
-// labelsWithoutName returns labels without `__name__`, which no label set
-// of the Attributes map holds.
+// labelsWithoutName returns labels without `__name__`, which a match reads
+// from the series' metric name rather than from its Attributes map.
 func labelsWithoutName(labels []string) []string {
 	out := make([]string, 0, len(labels))
 	for _, l := range labels {
@@ -1019,13 +1075,12 @@ func manyArmKeys(armKey Frag, names joinSideNames) []Frag {
 	return []Frag{armKey}
 }
 
-// oneAttrsFrag is a roleOne side's representative label set: pick for a
-// match group, or any() of its rows' labels for a group under manyCollision
-// (manyCollision.attrsFrag), which holds one series wherever it survives
-// the guard and the join.
+// oneAttrsFrag is a roleOne side's label set: pick, a representative of a
+// match group, or the group key itself under manyCollision
+// (manyCollision.labelsFrag).
 func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 	if collision != nil {
-		return collision.attrsFrag(attrsCol)
+		return collision.labelsFrag(attrsCol)
 	}
 	return pick
 }
@@ -1044,97 +1099,62 @@ func oneAttrsFrag(attrsCol string, collision *manyCollision, pick Frag) Frag {
 // (joinSeriesCountFrag): a group holding one series is that series' own
 // row, and a group holding two is a collision the guard rejects wherever
 // the other operand pairs with it, which is where Prometheus rejects it.
+//
+// The side publishes the identity's labels as its label set. The include
+// labels it leaves out are read by nothing: the ON clause reads the match
+// key, which holds none of them, and the output takes them from the "one"
+// side. So the group key is the only label map the side holds per series
+// and step (#5195).
 type manyCollision struct {
-	// include are the group_x include labels other than `__name__`.
+	// include are the group_x include labels a match group's series can
+	// differ in: those the match key does not hold, other than `__name__`.
 	include []string
 	// nameInIdentity: the side's names vary and the result label set keeps
 	// each series' own name.
 	nameInIdentity bool
 }
 
-// shortcut reports whether the side's rows that carry none of the include
-// labels can skip the result-identity work: such a row's result identity
-// is its own label set (and name, where the result keeps it), so the rows
-// of one group lacking every include label are one series. A side whose
-// names vary under a result that drops them has no such rows: two of them
-// can differ in the name alone.
-func (c *manyCollision) shortcut(names joinSideNames) bool {
-	return len(c.include) > 0 && (c.nameInIdentity || !names.varies)
-}
-
-// carriesIncludeFrag holds for a row carrying an include label.
-func (c *manyCollision) carriesIncludeFrag(attrsCol string) Frag {
-	carries := make([]Frag, len(c.include))
-	for i, l := range c.include {
-		carries[i] = Call("mapContains", Col(attrsCol), Lit(l))
-	}
-	if len(carries) == 1 {
-		return carries[0]
-	}
-	return Paren(Or(carries...))
-}
-
-// reducedLabelsFrag is a row's labels but the include labels: computed for
-// the rows carrying one under the shortcut, the row's own canonical label
-// set for every other row.
-func (c *manyCollision) reducedLabelsFrag(attrsCol string, names joinSideNames) Frag {
+// labelsFrag is a row's result-identity label set: its labels but the
+// include labels, in canonical key order. A row carrying none of them, the
+// usual case, is read whole rather than filtered label by label.
+func (c *manyCollision) labelsFrag(attrsCol string) Frag {
 	labels := canonicalMatchKeyFrag(Col(attrsCol))
 	if len(c.include) == 0 {
 		return labels
 	}
-	reduced := canonicalMatchKeyFrag(func(b *Builder) { b.MapFilterExcept(attrsCol, c.include...) })
-	if !c.shortcut(names) {
-		return reduced
+	carries := make([]Frag, len(c.include))
+	for i, l := range c.include {
+		carries[i] = Call("mapContains", Col(attrsCol), Lit(l))
 	}
-	return Call("if", c.carriesIncludeFrag(attrsCol), reduced, labels)
+	carried := carries[0]
+	if len(carries) > 1 {
+		carried = Paren(Or(carries...))
+	}
+	return Call("if", carried, canonicalMatchKeyFrag(func(b *Builder) { b.MapFilterExcept(attrsCol, c.include...) }), labels)
 }
 
-// groupFrags are the GROUP BY keys of a side under the collision check:
-// its labels but the include labels (reducedLabelsFrag), its wire name
-// when the result keeps it, and its match key where those do not already
-// determine it.
+// groupFrags are the GROUP BY keys of a side under the collision check: its
+// result-identity labels (labelsFrag), which hold every label of the match
+// key, and its wire name where the result or the match key reads it.
 func (c *manyCollision) groupFrags(m chplan.VectorMatch, attrsCol string, names joinSideNames) []Frag {
-	keys := []Frag{c.reducedLabelsFrag(attrsCol, names)}
-	if c.nameInIdentity {
+	keys := []Frag{c.labelsFrag(attrsCol)}
+	if c.nameInIdentity || matchesOnName(m) {
 		keys = append(keys, names.wire)
 	}
-	if c.determinesMatchKey(m) {
-		return keys
-	}
-	return append(matchKeyGroupFrags(m, attrsCol, names.wire), keys...)
+	return keys
 }
 
-// attrsFrag is a group's representative label set: any() of its rows'
-// labels. Wherever the group holds more than one series, the guard rejects
-// it or the join drops it, so the label set any() picks is the one series'
-// own.
-func (c *manyCollision) attrsFrag(attrsCol string) Frag {
-	return Call("any", canonicalMatchKeyFrag(Col(attrsCol)))
-}
-
-// determinesMatchKey reports whether the result identity alone determines
-// the match key: on(labels) reads only labels the include list leaves in
-// place (and the wire name only where the identity holds it); ignoring
-// and default matching read every label outside a list the include list
-// stays within.
-func (c *manyCollision) determinesMatchKey(m chplan.VectorMatch) bool {
-	if matchesOnName(m) && !c.nameInIdentity {
-		return false
-	}
-	if m.On {
-		for _, l := range labelsWithoutName(m.Labels) {
-			if slices.Contains(c.include, l) {
-				return false
-			}
-		}
-		return true
+// seriesFrag tells the series of one result-identity group apart: by the
+// include labels they carry and, where the side's names vary, by name.
+func (c *manyCollision) seriesFrag(attrsCol string, names joinSideNames) Frag {
+	parts := make([]Frag, 0, 2*len(c.include)+1)
+	if names.varies {
+		parts = append(parts, names.wire)
 	}
 	for _, l := range c.include {
-		if !slices.Contains(m.Labels, l) {
-			return false
-		}
+		parts = append(parts, Call("mapContains", Col(attrsCol), Lit(l)), Subscript(Col(attrsCol), Lit(l)))
 	}
-	return true
+	return Tuple(parts...)
 }
 
 // oneGroupFrags are a roleOne side's GROUP BY keys: its result identity
@@ -1161,18 +1181,24 @@ func collisionRoles(card chplan.VectorCard, collision *manyCollision) func(left,
 	}
 }
 
-// newManyCollision returns the manyCollision of a group_x join with
-// include labels include, whose "many" side's names vary (manyVaries) and
-// whose result drops the "many" side's name (dropsName), or nil when no two
-// of its series can collide: their label sets differ in some label that is
-// neither an include label nor, when it is overwritten, the metric name.
-func newManyCollision(card chplan.VectorCard, include []string, manyVaries, dropsName bool) *manyCollision {
+// newManyCollision returns the manyCollision of a group_x join matching
+// under m with include labels include, whose "many" side's names vary
+// (manyVaries) and whose result drops the "many" side's name (dropsName), or
+// nil when no two of its series in one match group can collide: their label
+// sets differ in some label that is neither an include label nor, when it is
+// overwritten, the metric name. An include label the match key holds tells no
+// two series of a group apart.
+func newManyCollision(card chplan.VectorCard, m chplan.VectorMatch, include []string, manyVaries, dropsName bool) *manyCollision {
 	if card == chplan.CardOneToOne {
 		return nil
 	}
-	labels := labelsWithoutName(include)
-	nameOverwritten := len(labels) < len(include)
-	nameInIdentity := manyVaries && !dropsName && !nameOverwritten
+	labels := make([]string, 0, len(include))
+	for _, l := range labelsWithoutName(include) {
+		if slices.Contains(m.Labels, l) != m.On {
+			labels = append(labels, l)
+		}
+	}
+	nameInIdentity := manyVaries && !dropsName && !slices.Contains(include, metricNameLabel)
 	if len(labels) == 0 && (!manyVaries || nameInIdentity) {
 		return nil
 	}
@@ -1181,7 +1207,7 @@ func newManyCollision(card chplan.VectorCard, include []string, manyVaries, drop
 
 // vectorJoinCollision is j's manyCollision, nil where none applies.
 func vectorJoinCollision(j *chplan.VectorJoin) *manyCollision {
-	return newManyCollision(j.Card, j.Include, manySideVaries(j.Match.Names, j.Card), vectorJoinDropsName(j))
+	return newManyCollision(j.Card, j.Match, j.Include, manySideVaries(j.Match.Names, j.Card), vectorJoinDropsName(j))
 }
 
 // manySideVaries reports whether the series of a join's "many" side —
@@ -1223,8 +1249,8 @@ func setOpMatchKeyFrag(m chplan.VectorMatch, metricNameCol, attrsCol string) Fra
 	labels := make([]string, 0, len(m.Labels))
 	matchMetricName := false
 	for _, label := range m.Labels {
-		if label == metricNameLabel {
-			matchMetricName = m.On
+		if label == metricNameLabel && m.On {
+			matchMetricName = true
 			continue
 		}
 		labels = append(labels, label)

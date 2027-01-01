@@ -2,7 +2,9 @@ package promql
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -117,12 +119,115 @@ func lowerLabelCall(c *parser.Call, s schema.Metrics, load func() (chplan.Node, 
 	if err != nil {
 		return nil, err
 	}
-	project, err := projectAttributesOverInner(inner, s, mixedLabelFamily, func(refs sampleRoleRefs) chplan.Expr { return attrs(refs.Attributes) })
+	rewrite := func(refs sampleRoleRefs) sampleRoleRewrite {
+		return rewriteLabels(c, attrs, refs.MetricName, refs.Attributes)
+	}
+	if callWritesMetricName(c) {
+		inner, err = projectLabelsOverInner(inner, s, mixedLabelFamily, func(refs sampleRoleRefs) sampleRoleRewrite {
+			return sampleRoleRewrite{name: rewrite(refs).name}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	project, err := projectAttributesOverInner(inner, s, mixedLabelFamily, func(refs sampleRoleRefs) chplan.Expr { return rewrite(refs).attributes })
 	if err != nil {
 		return nil, err
 	}
 	return guardLabelRewriteCollision(project, s), nil
 }
+
+// rewriteLabels applies build, the label-map rewrite of the validated
+// label_replace or label_join call c, to one series: attrs is its label map
+// and name its stored metric name, nil where it has none.
+//
+// Prometheus keeps the metric name among the labels and a stored series keeps
+// it in a column of its own, so the name a call writes, and the labels of a
+// call that only reads `__name__`, are built from a label map the name was added
+// to ([labelsWithName]). The labels of a call that writes it are built from
+// attrs alone, so the `__name__` they hold lacks a name the call also reads
+// (#5231).
+//
+// A call that writes it gives the series that metric name, which is where a
+// vector match, a comparison's result and the response read it. The caller
+// projects the name below the attributes: ClickHouse resolves a column that one
+// SELECT both reads and redefines to the new definition, so a name projected
+// beside the rewritten label map would be computed from that map.
+func rewriteLabels(c *parser.Call, build func(chplan.Expr) chplan.Expr, name, attrs *chplan.ColumnRef) sampleRoleRewrite {
+	switch {
+	case callWritesMetricName(c):
+		return sampleRoleRewrite{
+			name: overNamedLabels(labelsWithName(attrs, name), func(labels chplan.Expr) chplan.Expr {
+				return &chplan.Subscript{Container: build(labels), Key: &chplan.InlineString{V: model.MetricNameLabel}}
+			}),
+			attributes: build(attrs),
+		}
+	case callReadsMetricName(c):
+		return sampleRoleRewrite{attributes: withoutAddedName(overNamedLabels(labelsWithName(attrs, name), build), attrs)}
+	}
+	return sampleRoleRewrite{attributes: build(attrs)}
+}
+
+// callReadsMetricName reports whether the label_replace or label_join call c
+// names `__name__` as a source label.
+func callReadsMetricName(c *parser.Call) bool {
+	return slices.ContainsFunc(labelArgPositions(c.Func.Name, len(c.Args)), func(i int) bool {
+		src, ok := tryStringLiteral(c.Args[i])
+		return ok && i != labelFunctionDstArg && src == model.MetricNameLabel
+	})
+}
+
+// labelsWithName is the label map attrs with the wire spelling of the stored
+// metric name name under `__name__`. A series without a stored name keeps the
+// `__name__` its map holds: an aggregation by(__name__) leaves the name there.
+func labelsWithName(attrs, name *chplan.ColumnRef) chplan.Expr {
+	if name == nil {
+		return chplan.CloneExpr(attrs)
+	}
+	named := &chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{
+		&chplan.InlineString{V: model.MetricNameLabel},
+		&chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{wireNameExpr(name)}},
+	}}
+	return &chplan.FuncCall{Fn: chplan.FnMapUpdate, Args: []chplan.Expr{
+		chplan.CloneExpr(attrs),
+		&chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+			&chplan.Lambda{
+				Params: []string{"k", "v"},
+				Body:   &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: "v"}, Right: &chplan.InlineString{V: ""}},
+			},
+			named,
+		}},
+	}}
+}
+
+// overNamedLabels applies build to labels. A rewrite reads its label map many
+// times, so it runs in a lambda over that map, as [wireNameExpr] does over the
+// name.
+func overNamedLabels(labels chplan.Expr, build func(chplan.Expr) chplan.Expr) chplan.Expr {
+	rewritten := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{namedLabelsParam}, Body: build(&chplan.BareIdent{Name: namedLabelsParam})},
+		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{labels}},
+	}}
+	return &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{rewritten, &chplan.LitInt{V: 1}}}
+}
+
+// withoutAddedName is labels, rewritten from the label map attrs with the name
+// added to it, without `__name__` unless attrs holds one.
+func withoutAddedName(labels chplan.Expr, attrs *chplan.ColumnRef) chplan.Expr {
+	nameKey := &chplan.InlineString{V: model.MetricNameLabel}
+	return &chplan.FuncCall{Fn: chplan.FnMapFilter, Args: []chplan.Expr{
+		&chplan.Lambda{Params: []string{"k", "v"}, Body: &chplan.Binary{
+			Op:    chplan.OpOr,
+			Left:  &chplan.Binary{Op: chplan.OpNe, Left: &chplan.BareIdent{Name: "k"}, Right: nameKey},
+			Right: &chplan.Binary{Op: chplan.OpNe, Left: &chplan.Subscript{Container: attrs, Key: nameKey}, Right: &chplan.InlineString{V: ""}},
+		}},
+		labels,
+	}}
+}
+
+// namedLabelsParam is [overNamedLabels]' lambda parameter, a label map that
+// holds the metric name.
+const namedLabelsParam = "named_labels"
 
 // labelJoinAttributes validates label_join's string arguments and builds the
 // label-map expression shared by ordinary float rows and histogram rows.
@@ -188,6 +293,14 @@ func stringArg(e parser.Expr, fnName, paramName string) (string, error) {
 // payload policies while replacing only its label map. Pure histogram inputs
 // remain on their existing histogram-aware lowering path.
 func projectAttributesOverInner(inner chplan.Node, s schema.Metrics, family mixedWrapperFamily, build func(sampleRoleRefs) chplan.Expr) (*chplan.Project, error) {
+	return projectLabelsOverInner(inner, s, family, func(refs sampleRoleRefs) sampleRoleRewrite {
+		return sampleRoleRewrite{attributes: build(refs)}
+	})
+}
+
+// projectLabelsOverInner is projectAttributesOverInner for a rewrite that
+// may also give the series a new metric name.
+func projectLabelsOverInner(inner chplan.Node, s schema.Metrics, family mixedWrapperFamily, rewrite func(sampleRoleRefs) sampleRoleRewrite) (*chplan.Project, error) {
 	payload := preserveMixedSamplePayload
 	if mixedRowsNeedPreparation(inner) && family == mixedLabelFamily {
 		var err error
@@ -203,7 +316,7 @@ func projectAttributesOverInner(inner chplan.Node, s schema.Metrics, family mixe
 	return projectSampleRoles(inner, s,
 		sampleProjectionPolicy{name: preserveSampleName, payload: payload},
 		derivedSampleProjectionLayout(inner),
-		func(refs sampleRoleRefs) sampleRoleRewrite { return sampleRoleRewrite{attributes: build(refs)} }), nil
+		rewrite), nil
 }
 
 // labelPayloadPolicy maps this family's table mode to the forwarder's actual

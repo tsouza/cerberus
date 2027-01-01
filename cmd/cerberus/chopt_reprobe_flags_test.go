@@ -136,7 +136,12 @@ func TestBoot_ResolutionCarriesTheFleet(t *testing.T) {
 	builds := []chopt.Version{rollbackFromBuild, argAndMaxFloorBuild}
 	for _, complete := range []bool{true, false} {
 		var logs syncBuffer
-		res, _ := bootAgainst(t, chclient.FleetVersions{Versions: builds, Complete: complete}, &logs)
+		// Both builds are below the minimum supported version, so only a boot
+		// with the requirements check off starts on them.
+		res, _, err := bootResolution(t, chclient.FleetVersions{Versions: builds, Complete: complete}, &logs, false)
+		if err != nil {
+			t.Fatalf("boot: %v", err)
+		}
 		if got := res.fleet(); !slices.Equal(got.Versions, builds) || got.Complete != complete {
 			t.Errorf("boot fleet = %+v; want builds %v, complete %v", got, builds, complete)
 		}

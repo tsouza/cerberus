@@ -31,11 +31,10 @@ import "time"
 // counts: a relation's partner side, the other operand of a spanset
 // operation, the recursive spans scans the emitter synthesises inside a WITH
 // RECURSIVE (the relation's root walk and closure, the numbering walk).
-// Every read of such an inner takes the input span widened by the lookback
-// (WindowTraceEvaluation through metricsTraceWindow), and the RangeWindow
-// emitter keeps the rows the metric counts inside the input span, so a child
-// inside the span whose parent or root precedes it keeps its parent and its
-// root.
+// Every such read takes the input span widened by the lookback, and the
+// spans the metric counts the input span itself (WindowTraceEvaluation
+// through metricsTraceWindow), so a child inside the span whose parent or
+// root precedes it keeps its parent and its root.
 
 // rangeWindowInputSpan returns the instants of rw's input span,
 // (lower, upper], and whether rw carries a request window. A zero Range reads
@@ -188,7 +187,7 @@ func windowCohortSubqueries(e, window Expr) (Expr, bool) {
 // per-trace subqueries.
 func windowMetricsInner(rw *RangeWindow, inner Node, tsCol string, lookback time.Duration) (Node, bool) {
 	if inner != nil && evaluatesTraces(inner) {
-		w, ok := metricsTraceWindow(rw, tsCol, lookback)
+		w, ok := metricsTraceWindow(rw, inner, tsCol, lookback)
 		if !ok {
 			return inner, false
 		}
@@ -199,29 +198,35 @@ func windowMetricsInner(rw *RangeWindow, inner Node, tsCol string, lookback time
 }
 
 // metricsTraceWindow is the TraceWindow of a metrics inner under rw over
-// tsCol: rw's input span (Start - Offset - Range, End - Offset] widened by
-// lookback on both sides, for its rows and for everything a trace is
-// evaluated against alike. Reference Tempo time-checks only the spans a
-// metric counts, and the RangeWindow emitter already bounds those to the
-// input span around the inner; every read inside it — both operands of a
-// spanset operation as well as a relation's partner side — evaluates the
-// trace. A TraceWindow is inclusive at both ends, so the exclusive lower
-// instant becomes the nanosecond after it. ok is false when rw carries no
-// request window or tsCol is empty.
-func metricsTraceWindow(rw *RangeWindow, tsCol string, lookback time.Duration) (TraceWindow, bool) {
+// tsCol: its rows in rw's input span (Start - Offset - Range, End - Offset],
+// and everything a trace is evaluated against in that span widened by
+// lookback on both sides. Reference Tempo time-checks only the spans a metric
+// counts, and the RangeWindow emitter keeps those inside the input span
+// around the inner (RowsKept), so an operand whose spans the metric counts
+// needs no other, while a relation's partner side and both operands of a
+// `&&` read the whole trace. An inner that raises evaluation errors reads the
+// widened span throughout: a span outside the input span raises too. A
+// TraceWindow is inclusive at both ends, so the exclusive lower instant
+// becomes the nanosecond after it. ok is false when rw carries no request
+// window or tsCol is empty.
+func metricsTraceWindow(rw *RangeWindow, inner Node, tsCol string, lookback time.Duration) (TraceWindow, bool) {
 	lower, upper, ok := rangeWindowInputSpan(rw)
 	if !ok || tsCol == "" {
 		return TraceWindow{}, false
 	}
 	const afterExclusiveBound = 1 // nanosecond
-	start, end := lower.Add(-lookback).UnixNano()+afterExclusiveBound, upper.Add(lookback).UnixNano()
-	return TraceWindow{
-		RowsStartNano:   start,
-		RowsEndNano:     end,
-		TraceStartNano:  start,
-		TraceEndNano:    end,
+	w := TraceWindow{
+		RowsStartNano:   lower.UnixNano() + afterExclusiveBound,
+		RowsEndNano:     upper.UnixNano(),
+		TraceStartNano:  lower.Add(-lookback).UnixNano() + afterExclusiveBound,
+		TraceEndNano:    upper.Add(lookback).UnixNano(),
 		TimestampColumn: tsCol,
-	}, true
+		RowsKept:        true,
+	}
+	if carriesRaise(inner) {
+		w.RowsStartNano, w.RowsEndNano, w.RowsKept = w.TraceStartNano, w.TraceEndNano, false
+	}
+	return w, true
 }
 
 // WindowPerTraceSubqueries returns a copy of n in which perTrace bounds every

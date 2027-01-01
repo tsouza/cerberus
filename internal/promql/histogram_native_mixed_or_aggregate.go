@@ -163,7 +163,7 @@ func shadowResolveMixedExpHistogramOperands(b *parser.BinaryExpr, s schema.Metri
 		// tables: no series of one shadows a series of the other.
 		return histForAgg, floatForAgg, nil
 	}
-	orMatch := mixedExpHistogramMatch(b)
+	orMatch := vectorSetOpMatch(b)
 	if histOnLeft {
 		floatForAgg = mixedOrShadowUnless(floatNode, histNode, false, orMatch, s, ctx.step > 0)
 	} else {

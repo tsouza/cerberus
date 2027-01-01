@@ -45,6 +45,30 @@ func vectorMatchNames(lhs, rhs parser.Expr, vm *parser.VectorMatching, s schema.
 	return names
 }
 
+// binaryMatchClause is b's on or ignoring clause, the default match on every
+// label when b has none.
+func binaryMatchClause(b *parser.BinaryExpr) chplan.VectorMatch {
+	match := chplan.VectorMatch{}
+	if b.VectorMatching != nil {
+		match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
+		match.On = b.VectorMatching.On
+	}
+	return match
+}
+
+// vectorSetOpMatch is b's on or ignoring clause as a set operator matches
+// under it ([binaryMatchClause]). Only on(__name__) matches on the metric
+// name, while the label map of a series whose name was written holds it
+// ([rewriteLabels]), so any other match over such an operand leaves
+// `__name__` out.
+func vectorSetOpMatch(b *parser.BinaryExpr) chplan.VectorMatch {
+	match := binaryMatchClause(b)
+	if !match.On && (writesMetricName(b.LHS) || writesMetricName(b.RHS)) {
+		match.Labels = append(match.Labels, model.MetricNameLabel)
+	}
+	return match
+}
+
 // wireMetricNameExpr is the SQL mirror of format.WireMetricName over the
 // stored name name: its Prometheus-grammar spelling where the wire spells it
 // so ([grammarWireSpelling]), the stored name otherwise. A name the wire
@@ -151,10 +175,8 @@ var nameKeepingRangeFunctions = map[string]bool{"last_over_time": true, "first_o
 // its arguments carry.
 func callNameState(c *parser.Call) nameState {
 	name := c.Func.Name
-	if name == "label_replace" || name == "label_join" {
-		if dst, ok := c.Args[labelFunctionDstArg].(*parser.StringLiteral); !ok || dst.Val == model.MetricNameLabel {
-			return namesVary
-		}
+	if callWritesMetricName(c) {
+		return namesVary
 	}
 	if nameDroppingFunctions[name] {
 		return namesNone
@@ -170,6 +192,29 @@ func callNameState(c *parser.Call) nameState {
 		state = combineNameStates(state, exprNameState(arg))
 	}
 	return state
+}
+
+// callWritesMetricName reports whether c is a label_replace or label_join
+// whose destination label is `__name__`.
+func callWritesMetricName(c *parser.Call) bool {
+	if c.Func.Name != fnLabelReplace && c.Func.Name != fnLabelJoin {
+		return false
+	}
+	dst, ok := tryStringLiteral(c.Args[labelFunctionDstArg])
+	return ok && dst == model.MetricNameLabel
+}
+
+// writesMetricName reports whether e calls a label function that writes
+// `__name__` anywhere.
+func writesMetricName(e parser.Expr) bool {
+	found := false
+	parser.Inspect(e, func(n parser.Node, _ []parser.Node) error {
+		if c, ok := n.(*parser.Call); ok && callWritesMetricName(c) {
+			found = true
+		}
+		return nil
+	})
+	return found
 }
 
 // labelFunctionDstArg is the position of label_replace's and label_join's

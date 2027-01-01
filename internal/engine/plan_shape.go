@@ -63,6 +63,14 @@ type planShapeFacts struct {
 	// sampleWindow: a node that reduces every series' samples over a window
 	// (sampleWindowNode) somewhere in the plan.
 	sampleWindow bool
+	// stagingWindow: a sample window other than a selector's latest-sample
+	// grid. That grid keys on the metric name, which its lowering reads as a
+	// LowCardinality whatever the stored column's type is (internal/promql's
+	// closedStaleResampleInput), and the adaptive aggregator takes no such key.
+	stagingWindow bool
+	// histogramWindow: an exponential-histogram counter window
+	// (histogramSampleWindowNode), whose rows carry whole bucket arrays.
+	histogramWindow bool
 	// foreignSampleReduction: a node that reduces samples (an Aggregate, a
 	// reducing RangeBucketFanout) with no sample window at or beneath it — a
 	// cross-series merge over raw rows, an instant histogram selector's
@@ -71,6 +79,13 @@ type planShapeFacts struct {
 	// applyHistogramAdaptiveAggregatorOff stamps only a plan where this is
 	// false.
 	foreignSampleReduction bool
+	// wideWindowReduction: above a sample window evaluated at several steps, a
+	// reduction that keeps a group per step of each series or of each group
+	// another reduction reads again: a vector match that groups its operands
+	// (groupsOperands), or an aggregate over an aggregate. Its groups can
+	// outnumber the window's series many times over, which decides how
+	// applyHistogramAdaptiveAggregatorOff stamps the plan.
+	wideWindowReduction bool
 	// tsGridNative: a node from the experimental timeSeries*ToGrid family —
 	// see planHasTSGridNative for the member list.
 	tsGridNative bool
@@ -165,39 +180,107 @@ func inspectPlanShape(plan chplan.Node, traceIDColumn string) planShapeFacts {
 // chplan.WalkDeep composed with chplan.InspectNodeExprs + chplan.InspectExpr
 // has.
 //
-// It reports whether n's subtree, n and its embedded plans included, holds a
-// sample window (sampleWindowNode), which is how the walk tells a merge
-// above a window (allowed under the adaptive-aggregator stamp) from a sample
-// reduction with no window beneath it (foreignSampleReduction).
-func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) bool {
+// It reports what n's subtree, n and its embedded plans included, holds of
+// sample windows and of the reductions above them (windowReach), which is how
+// the walk tells a merge above a window (allowed under the adaptive-aggregator
+// stamp) from a sample reduction with no window beneath it
+// (foreignSampleReduction).
+func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) windowReach {
 	if n == nil {
-		return false
+		return windowReach{}
 	}
 	f.recordNode(n, spine)
-	windowBelow := false
+	var below windowReach
 	for _, c := range n.Children() {
-		if f.visit(c, spine, traceIDColumn) {
-			windowBelow = true
+		reach := f.visit(c, spine, traceIDColumn)
+		if (reach.stepSeries || reach.stepGroups) && groupsOperands(n) {
+			f.wideWindowReduction = true
 		}
+		below = below.or(reach)
 	}
 	chplan.InspectNodeExprs(n, func(e chplan.Expr) {
 		chplan.InspectExprNodes(e, func(sub chplan.Expr) bool {
 			f.recordExpr(sub, traceIDColumn)
 			return true
 		}, func(embedded chplan.Node) {
-			if f.visit(embedded, false, traceIDColumn) {
-				windowBelow = true
-			}
+			below = below.or(f.visit(embedded, false, traceIDColumn))
 		})
 	})
 	if sampleWindowNode(n) {
 		f.sampleWindow = true
-		return true
+		if _, latest := n.(*chplan.RangeWindowStaleResample); !latest {
+			f.stagingWindow = true
+		}
+		f.histogramWindow = f.histogramWindow || histogramSampleWindowNode(n)
+		if folded, ok := n.(*chplan.RangeWindowGridNativeVectorAgg); ok {
+			return windowReach{window: true, stepGroups: evaluatesSteps(folded.Input)}
+		}
+		return windowReach{window: true, stepSeries: evaluatesSteps(n)}
 	}
-	if !windowBelow && reducesSamples(n) {
+	if !reducesSamples(n) {
+		return below
+	}
+	if !below.window {
 		f.foreignSampleReduction = true
+		return below
 	}
-	return windowBelow
+	if below.stepGroups {
+		f.wideWindowReduction = true
+	}
+	return windowReach{window: true, stepGroups: below.stepSeries || below.stepGroups}
+}
+
+// windowReach is what a plan subtree holds of sample windows
+// (sampleWindowNode).
+type windowReach struct {
+	// window: the subtree holds one.
+	window bool
+	// stepSeries: the rows of one evaluated at several steps leave the
+	// subtree unreduced, one per series and step.
+	stepSeries bool
+	// stepGroups: such rows leave the subtree reduced into groups, one per
+	// group and step.
+	stepGroups bool
+}
+
+// or is the reach of two subtrees together.
+func (r windowReach) or(o windowReach) windowReach {
+	return windowReach{
+		window:     r.window || o.window,
+		stepSeries: r.stepSeries || o.stepSeries,
+		stepGroups: r.stepGroups || o.stepGroups,
+	}
+}
+
+// evaluatesSteps reports whether n is evaluated at the steps of a range
+// rather than at one instant.
+func evaluatesSteps(n chplan.Node) bool {
+	grid, ok := n.(chplan.GridCarrier)
+	if !ok {
+		return false
+	}
+	_, _, step := grid.EvalGrid()
+	return step > 0
+}
+
+// groupsOperands reports whether n is a vector match that aggregates an
+// operand by a key it computes from the labels: one on(...) or ignoring(...)
+// some labels. A match on every label, and a set operator, do not count: above
+// a window the adaptive aggregator stages, they can peak higher with it off when
+// they keep many groups, and peak lower when they keep few
+// (applyHistogramAdaptiveAggregatorOff has the measurements).
+func groupsOperands(n chplan.Node) bool {
+	switch v := n.(type) {
+	case *chplan.VectorJoin:
+		return v.Match.On || len(v.Match.Labels) > 0
+	case *chplan.HistogramVectorJoin:
+		return v.Match.On || len(v.Match.Labels) > 0
+	case *chplan.HistogramFloatVectorJoin:
+		return v.Match.On || len(v.Match.Labels) > 0
+	case *chplan.MixedVectorJoin:
+		return v.Match.On || len(v.Match.Labels) > 0
+	}
+	return false
 }
 
 // sampleWindowNode reports whether n reduces every series' samples over a

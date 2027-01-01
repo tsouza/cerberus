@@ -39,12 +39,12 @@ func (c *Client) ProbeVersion(ctx context.Context) (chopt.Version, error) {
 // serverUUID() is the UUID the server generated on first start and keeps in its
 // data directory, so it names one server across restarts and builds and tells
 // apart servers that share a host name.
-const nodeSQL = `SELECT toString(serverUUID()), version()`
+const nodeSQL = `SELECT toString(serverUUID()), version(), hostName()`
 
-// clusterNodesSQL reads the identity and build of every replica of one
-// cluster. clusterAllReplicas fails the statement when a replica cannot be
+// clusterNodesSQL reads the identity, build and host name of every replica of
+// one cluster. clusterAllReplicas fails the statement when a replica cannot be
 // reached, so a success reports every replica.
-const clusterNodesSQL = `SELECT DISTINCT toString(serverUUID()), version() FROM clusterAllReplicas(?, system.one)`
+const clusterNodesSQL = `SELECT DISTINCT toString(serverUUID()), version(), hostName() FROM clusterAllReplicas(?, system.one)`
 
 // ProbeNode reads the identity and build of the server the connection
 // reached, the build parsed like ProbeVersion. The fleet probe runs it on
@@ -69,13 +69,13 @@ func (c *Client) ProbeClusterNodes(ctx context.Context, cluster string) ([]Fleet
 	return nodes, nil
 }
 
-// probeNodes runs a (serverUUID, version) statement and parses every row,
+// probeNodes runs a (serverUUID, version, hostName) statement and parses every row,
 // failing on an empty result or an unparseable version.
 func (c *Client) probeNodes(ctx context.Context, sql string, args ...any) ([]FleetNode, error) {
-	type row struct{ id, version string }
+	type row struct{ id, version, host string }
 	rows, err := queryScanRows(ctx, c, sql, args, func(rows driver.Rows) (row, error) {
 		var r row
-		err := rows.Scan(&r.id, &r.version)
+		err := rows.Scan(&r.id, &r.version, &r.host)
 		return r, err
 	})
 	if err != nil {
@@ -90,7 +90,7 @@ func (c *Client) probeNodes(ctx context.Context, sql string, args ...any) ([]Fle
 		if !ok {
 			return nil, fmt.Errorf("unparseable version %q", strings.TrimSpace(r.version))
 		}
-		out = append(out, FleetNode{ID: r.id, Version: v})
+		out = append(out, FleetNode{ID: r.id, Addr: r.host, Version: v})
 	}
 	return out, nil
 }

@@ -52,6 +52,7 @@ log_comment=cerb:rw;rw;sg
 max_bytes_before_external_group_by=536870912
 max_bytes_before_external_sort=536870912
 query_cache_nondeterministic_function_handling=ignore
+query_cache_system_table_handling=ignore
 query_cache_ttl=300
 use_query_cache=1
 -- sql --

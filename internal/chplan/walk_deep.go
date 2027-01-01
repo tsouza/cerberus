@@ -31,10 +31,10 @@ package chplan
 // cannot fall behind the IR.
 func nodeExprs(n Node, visit func(Expr)) {
 	switch v := n.(type) {
-	case *Scan, *OneRow, *StepGrid, *NestedSetAnnotate, *SearchTraceLimit, *ChosenTraces,
+	case *Scan, *OneRow, *StepGrid, *SearchTraceLimit,
 		*Limit, *AbsentOverTime, *RangeLWR,
 		*MetricsSecondStage, *InfoJoin,
-		*CrossJoin, *StructuralJoin, *SetOperation:
+		*CrossJoin, *SetOperation:
 		// Nodes with no Expr-typed field. Their plan subtrees are entirely
 		// reachable through Children().
 	case *UnionAll:
@@ -44,6 +44,12 @@ func nodeExprs(n Node, visit func(Expr)) {
 		visitSeriesKey(v.SeriesKey, visit)
 	case *VectorJoin, *HistogramVectorJoin, *HistogramFloatVectorJoin, *MixedVectorJoin, *VectorSetOp, *NaryVectorSetOp:
 		visitExpr(vectorMatchOf(v).Names.Wire, visit)
+	case *ChosenTraces:
+		visitExpr(v.Overlapping, visit)
+	case *StructuralJoin:
+		visitExpr(v.AnswerTraces, visit)
+	case *NestedSetAnnotate:
+		visitExpr(v.AnswerTraces, visit)
 	case *Filter:
 		visitExpr(v.Predicate, visit)
 	case *TraceLookupFilter:
@@ -83,10 +89,7 @@ func nodeExprs(n Node, visit func(Expr)) {
 		visitExprs(v.GroupBy, visit)
 	case *HistogramQuantile:
 		visitExpr(v.PhiExpr, visit)
-		if v.Fraction != nil {
-			visitExpr(v.Fraction.Lower, visit)
-			visitExpr(v.Fraction.Upper, visit)
-		}
+		visitFraction(v.Fraction, visit)
 		visitExprs(v.GroupBy, visit)
 	case *HistogramQuantileNative:
 		visitExpr(v.PhiExpr, visit)
@@ -135,6 +138,14 @@ func visitExprs(es []Expr, visit func(Expr)) {
 func visitProjections(ps []Projection, visit func(Expr)) {
 	for _, p := range ps {
 		visitExpr(p.Expr, visit)
+	}
+}
+
+// visitFraction feeds the bounds of an optional histogram_fraction to visit.
+func visitFraction(f *HistogramFraction, visit func(Expr)) {
+	if f != nil {
+		visitExpr(f.Lower, visit)
+		visitExpr(f.Upper, visit)
 	}
 }
 

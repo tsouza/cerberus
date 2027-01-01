@@ -170,15 +170,16 @@ func guardKeysOnTimestamp(inner chplan.Node, s schema.Metrics) bool {
 }
 
 // isTimestampAlias reports whether alias identifies the per-step timestamp
-// column on a [chplan.Aggregate] that [guardKeysOnTimestamp] is inspecting —
-// either the schema's canonical timestamp column, or [rangeBucketAlias], the
-// internal name [lowerAggregate] gives that same column before
-// [wrapAggregateForSample] renames it one layer up. Recognizing exactly
-// these two spellings (and nothing broader) is what keeps the guard honest:
-// it closes this one known alias gap without ever making the check
-// vacuously true for a genuinely ambiguous shape.
+// column on a [chplan.Aggregate] that [guardKeysOnTimestamp] is inspecting:
+// the schema's canonical timestamp column, [rangeBucketAlias], the internal
+// name [lowerAggregate] gives that same column before
+// [wrapAggregateForSample] renames it one layer up, or
+// [chplan.RangeWindowAnchorColumn], the grid anchor a count of native
+// histograms groups by. Recognizing exactly these spellings (and nothing
+// broader) is what keeps the guard honest: no other group key makes the
+// check true for a genuinely ambiguous shape.
 func isTimestampAlias(alias string, s schema.Metrics) bool {
-	return alias == s.TimestampColumn || alias == rangeBucketAlias
+	return alias == s.TimestampColumn || alias == rangeBucketAlias || alias == chplan.RangeWindowAnchorColumn
 }
 
 // guardNameDropCollision re-collapses `inner`'s per-(label set, name) rows

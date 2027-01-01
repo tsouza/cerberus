@@ -52,6 +52,15 @@ const (
 // matters for a trace none of whose spans starts there. Each of alsoRead is
 // conjoined into the spans read's condition.
 func (o TraceOverlap) Of(candidates Node, candidateTraceID string, alsoRead ...Expr) *InSubquery {
+	return o.among(&InSubquery{Left: &ColumnRef{Name: o.TraceIDColumn}, Subquery: &Project{
+		Input:       candidates,
+		Projections: []Projection{{Expr: &ColumnRef{Name: candidateTraceID}}},
+	}}, alsoRead...)
+}
+
+// among is Of over the traces candidates, a predicate on the spans table's
+// trace-id column, selects.
+func (o TraceOverlap) among(candidates Expr, alsoRead ...Expr) *InSubquery {
 	traceID := func() Expr { return &ColumnRef{Name: o.TraceIDColumn} }
 	spanStart := func() Expr {
 		return &FuncCall{Fn: FnToUnixNanos, Args: []Expr{&ColumnRef{Name: o.TimestampColumn}}}
@@ -72,10 +81,7 @@ func (o TraceOverlap) Of(candidates Node, candidateTraceID string, alsoRead ...E
 		},
 		Predicate: conjoinScanPred(
 			nanoWindow(o.TraceStartNano, o.TraceEndNano, o.TimestampColumn),
-			&InSubquery{Left: traceID(), Subquery: &Project{
-				Input:       candidates,
-				Projections: []Projection{{Expr: &ColumnRef{Name: candidateTraceID}}},
-			}},
+			candidates,
 		),
 	}
 	for _, e := range alsoRead {
@@ -128,6 +134,11 @@ func (o TraceOverlap) InWindow() Expr {
 // traces that have an answer, those with an answer inside W first. The
 // complement is computed only when Rank leaves places free.
 //
+// Overlapping, when set, is the membership test, on TraceIDColumn, of the
+// overlapping traces Complement can answer with, read from the spans table
+// alone (ConfineToOverlapping): the choice tests it in place of the extents
+// of Complement's own traces, so it refers to Complement once.
+//
 // With no Rank, Chosen holds the trace ids already chosen, and the choice is
 // the places they leave free: the newest overlapping Complement traces
 // outside Chosen, up to TraceLimit - len(Chosen) of them (Rest).
@@ -137,6 +148,8 @@ type ChosenTraces struct {
 	Chosen     []string
 	TraceLimit int64
 	Overlap    TraceOverlap
+	// Overlapping is nil unless ConfineToOverlapping set it.
+	Overlapping Expr
 	// TraceIDColumn and TimestampColumn are the columns of Rank's and
 	// Complement's rows holding a row's trace id and the instant a trace is
 	// ranked by.
@@ -161,6 +174,10 @@ func (n *ChosenTraces) Equal(other Node) bool {
 	if !ok || n.TraceLimit != o.TraceLimit || n.Overlap != o.Overlap ||
 		n.TraceIDColumn != o.TraceIDColumn || n.TimestampColumn != o.TimestampColumn ||
 		!slices.Equal(n.Chosen, o.Chosen) {
+		return false
+	}
+	if (n.Overlapping == nil) != (o.Overlapping == nil) ||
+		n.Overlapping != nil && !n.Overlapping.Equal(o.Overlapping) {
 		return false
 	}
 	return equalOptional(n.Rank, o.Rank) && equalOptional(n.Complement, o.Complement)
@@ -193,6 +210,7 @@ func (n *ChosenTraces) Rest(first []string) *ChosenTraces {
 		Chosen:          slices.Clone(first),
 		TraceLimit:      n.TraceLimit,
 		Overlap:         n.Overlap,
+		Overlapping:     cloneExpr(n.Overlapping),
 		TraceIDColumn:   n.TraceIDColumn,
 		TimestampColumn: n.TimestampColumn,
 	}
@@ -201,6 +219,34 @@ func (n *ChosenTraces) Rest(first []string) *ChosenTraces {
 // Ranked is n without its Complement: the newest TraceLimit traces of Rank.
 func (n *ChosenTraces) Ranked() *ChosenTraces {
 	out := *n
-	out.Complement = nil
+	out.Complement, out.Overlapping = nil, nil
 	return &out
+}
+
+// ConfineToOverlapping confines every walk of n's Complement to the traces
+// it can be chosen with, and sets Overlapping to their membership test: those
+// that overlap W and hold a span an operand Complement answers from matches.
+// Complement's operands read W+, so without it a walk covers every trace of
+// W+, however few of them overlap W. A choice whose Complement walks no trace
+// (walksTraces) is left as it is: the test reads the extents of every trace
+// its operand matches, where a direct relation answers from its pairs alone.
+// So is one that raises evaluation errors, since a span of any overlapping
+// trace may raise.
+//
+// It modifies the relations of Complement in place, so the caller passes a
+// choice that solely owns it.
+func (n *ChosenTraces) ConfineToOverlapping() {
+	if n.Complement == nil || !holds(n.Complement, walksTraces) || carriesRaise(n.Complement) {
+		return
+	}
+	w := TraceWindow{TimestampColumn: n.Overlap.TimestampColumn}
+	reads := nanoWindow(n.Overlap.TraceStartNano, n.Overlap.TraceEndNano, w.TimestampColumn)
+	t := &traceWindower{rows: reads, trace: reads, window: &w, confine: true}
+	matching := t.answerTraces(n.Complement)
+	if matching == nil {
+		return
+	}
+	overlapping := n.Overlap.among(matching)
+	stampAnswerTraces(n.Complement, overlapping)
+	n.Overlapping = &InSubquery{Left: &ColumnRef{Name: n.TraceIDColumn}, Subquery: CloneNode(overlapping.Subquery)}
 }

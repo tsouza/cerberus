@@ -120,8 +120,8 @@ func TestConditionCache_JoinRuntimeFilterAcrossBuilds(t *testing.T) {
 
 			raw := newProbeMux(t, s.client(t, adminUser, adminPassword, chclient.Config{}), engine.SettingsRules{})
 			s.dropConditionCache(ctx, t)
-			raw.joinSeries(ctx, t, joinRuntimeFilterPromQL[0], 1)
-			if poisoned := !slices.Equal(raw.joinSeries(ctx, t, joinRuntimeFilterPromQL[1], 1), joinRuntimeFilterSecondSeries); poisoned != build.poisons {
+			raw.joinSeries(ctx, t, joinRuntimeFilterAt, joinRuntimeFilterPromQL[0], 1)
+			if poisoned := !slices.Equal(raw.joinSeries(ctx, t, joinRuntimeFilterAt, joinRuntimeFilterPromQL[1], 1), joinRuntimeFilterSecondSeries); poisoned != build.poisons {
 				t.Errorf("cerberus-shaped reproduction with the cache pinned on poisoned = %v; want %v", poisoned, build.poisons)
 			}
 
@@ -136,8 +136,8 @@ func TestConditionCache_JoinRuntimeFilterAcrossBuilds(t *testing.T) {
 
 			s.dropConditionCache(ctx, t)
 			firstID := fmt.Sprintf("rf-probe-first-%d", time.Now().UnixNano())
-			prod.joinSeries(chclient.WithQueryID(ctx, firstID), t, joinRuntimeFilterPromQL[0], -1)
-			if got := prod.joinSeries(ctx, t, joinRuntimeFilterPromQL[1], -1); !slices.Equal(got, joinRuntimeFilterSecondSeries) {
+			prod.joinSeries(chclient.WithQueryID(ctx, firstID), t, joinRuntimeFilterAt, joinRuntimeFilterPromQL[0], -1)
+			if got := prod.joinSeries(ctx, t, joinRuntimeFilterAt, joinRuntimeFilterPromQL[1], -1); !slices.Equal(got, joinRuntimeFilterSecondSeries) {
 				t.Errorf("production answer to %s after %s = %v; want %v", joinRuntimeFilterPromQL[1], joinRuntimeFilterPromQL[0], got, joinRuntimeFilterSecondSeries)
 			}
 			if build.poisons {
@@ -184,14 +184,14 @@ func (s *server) rawJoinRuntimeFilterPoisoned(ctx context.Context, t *testing.T,
 	return n != joinRuntimeFilterRawMatches
 }
 
-// joinSeries runs the instant PromQL query q at joinRuntimeFilterAt and
-// returns each sample as <i label>=<value>, sorted. qcc pins
-// use_query_condition_cache, or leaves it to the handler when negative.
-func (p probeMux) joinSeries(ctx context.Context, t *testing.T, q string, qcc int) []string {
+// joinSeries runs the instant PromQL query q at at and returns each sample as
+// <i label>=<value>, sorted. qcc pins use_query_condition_cache, or leaves it to
+// the handler when negative.
+func (p probeMux) joinSeries(ctx context.Context, t *testing.T, at time.Time, q string, qcc int) []string {
 	t.Helper()
 	params := url.Values{}
 	params.Set("query", q)
-	params.Set("time", strconv.FormatInt(joinRuntimeFilterAt.Unix(), 10))
+	params.Set("time", strconv.FormatInt(at.Unix(), 10))
 	var resp struct {
 		Data struct {
 			Result []struct {

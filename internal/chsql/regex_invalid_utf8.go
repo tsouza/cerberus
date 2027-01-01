@@ -738,7 +738,7 @@ type regexFn struct {
 	// eitherDot marks a function ClickHouse builds may read `.` in
 	// either way: matching a newline or not. Every other function reads
 	// it matching one. replaceRegexpOne and replaceRegexpAll read it one
-	// way on 26.7 and 26.8 and the other on the 24.8 floor.
+	// way on 26.7 and 26.8 and the other on 24.8.
 	eitherDot bool
 	// allMatches marks a function that scans for every match. ClickHouse
 	// steps one byte past an empty match, where Go steps one rune, so the

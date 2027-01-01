@@ -22,10 +22,11 @@
 //
 //   (a) the root docker-compose quickstart `clickhouse` image tag
 //       == quickstart_clickhouse.
-//   (b) preflight minCHBase == boot_floor_clickhouse, and minCHNativeRate
-//       == min_native_rate (the two preflight floors are the SoT mirror).
+//   (b) cmd/cerberus probeFallbackVersion == probe_fallback_clickhouse,
+//       preflight minCHNativeRate == min_native_rate, and preflight minCHBase
+//       is chopt.MinSupportedVersion(), never a literal of its own.
 //   (i) chopt MinSupportedMajor.MinSupportedMinor == min_clickhouse, the
-//       minimum supported version cerberus warns below.
+//       minimum supported version cerberus refuses to start below.
 //   (c) the compatibility prometheus/loki/tempo image tags
 //       == quickstart_clickhouse. The differential harnesses are the source
 //       of truth for all three heads, so they run on the server operators
@@ -65,7 +66,7 @@
 //       escape hatch from (c).
 //   (h) perf-nightly's sentinel matrix measures both of move_to_prewhere's
 //       PREWHERE paths on the servers that matter: it contains
-//       boot_floor_clickhouse (the boot check's floor) and quickstart_clickhouse (the
+//       probe_fallback_clickhouse (the oldest server cerberus emits SQL for) and quickstart_clickhouse (the
 //       deployment pin), at least one server inside move_to_prewhere's
 //       AutoRange (read from the registry, where ClickHouse places PREWHERE)
 //       and one outside it (where the emitter does), and one at or past
@@ -209,9 +210,9 @@ function readComposeOptimizations(text) {
   return { mode: 'explicit', ids: raw.filter((s) => s !== 'auto' && s !== 'off') };
 }
 
-// preflight minCHBase / minCHNativeRate from their Version struct literals:
-//   var minCHBase = chopt.Version{Major: 24, Minor: 8}
-function readPreflightFloor(text, name) {
+// A `var <name> = chopt.Version{…}` struct literal, e.g.
+//   var minCHNativeRate = chopt.Version{Major: 25, Minor: 9}
+function readVersionVar(text, name) {
   const re = new RegExp(`var ${name} = chopt\\.Version\\{Major:\\s*(\\d+),\\s*Minor:\\s*(\\d+)\\}`);
   const m = re.exec(text);
   return m ? { major: Number(m[1]), minor: Number(m[2]) } : null;
@@ -287,7 +288,7 @@ export function runChecks(sources) {
 
   const quickstart = want('quickstart_clickhouse');
   const minCH = want('min_clickhouse');
-  const bootFloor = want('boot_floor_clickhouse');
+  const probeFallback = want('probe_fallback_clickhouse');
   const minNative = want('min_native_rate');
 
   // (a) docker-compose quickstart image tag == quickstart_clickhouse.
@@ -302,15 +303,21 @@ export function runChecks(sources) {
     notes.push(`(a) quickstart image == ${vstr(quickstart)}`);
   }
 
-  // (b) preflight minCHBase == boot_floor_clickhouse; minCHNativeRate == min_native_rate.
-  const base = readPreflightFloor(sources.preflight, 'minCHBase');
-  const native = readPreflightFloor(sources.preflight, 'minCHNativeRate');
-  if (!base) {
-    failures.push('internal/preflight: could not read minCHBase');
-  } else if (bootFloor && !sameMM(base, bootFloor)) {
-    failures.push(`(b) preflight minCHBase ${vstr(base)} != versions.yaml boot_floor_clickhouse ${vstr(bootFloor)}`);
-  } else if (bootFloor) {
-    notes.push(`(b) boot_floor_clickhouse == ${vstr(bootFloor)}`);
+  // (b) probeFallbackVersion == probe_fallback_clickhouse; minCHNativeRate ==
+  // min_native_rate; minCHBase is chopt's minimum supported version.
+  const fallback = readVersionVar(sources.main, 'probeFallbackVersion');
+  const native = readVersionVar(sources.preflight, 'minCHNativeRate');
+  if (!fallback) {
+    failures.push('cmd/cerberus/main.go: could not read probeFallbackVersion');
+  } else if (probeFallback && !sameMM(fallback, probeFallback)) {
+    failures.push(
+      `(b) cmd/cerberus probeFallbackVersion ${vstr(fallback)} != versions.yaml probe_fallback_clickhouse ${vstr(probeFallback)}`,
+    );
+  } else if (probeFallback) {
+    notes.push(`(b) probe_fallback_clickhouse == ${vstr(probeFallback)}`);
+  }
+  if (!/^var minCHBase = chopt\.MinSupportedVersion\(\)$/m.test(sources.preflight)) {
+    failures.push('(b) preflight minCHBase is not chopt.MinSupportedVersion(), the one minimum supported version');
   }
 
   // (i) chopt's minimum supported version == min_clickhouse.
@@ -442,7 +449,7 @@ export function runChecks(sources) {
     notes.push(`(f) prometheus-floor CH_IMAGE == min_clickhouse ${vstr(minCH)}`);
   }
 
-  checkPerfNightlyMatrix(sources, { bootFloor, quickstart, registry }, failures, notes);
+  checkPerfNightlyMatrix(sources, { probeFallback, quickstart, registry }, failures, notes);
 
   return { failures, notes };
 }
@@ -465,7 +472,7 @@ function readAnalyzerMandatorySince(text) {
 }
 
 // (h) — see the header.
-function checkPerfNightlyMatrix(sources, { bootFloor, quickstart, registry }, failures, notes) {
+function checkPerfNightlyMatrix(sources, { probeFallback, quickstart, registry }, failures, notes) {
   const failuresBefore = failures.length;
   const matrix = readClickHouseMatrix(sources.perfNightlyWorkflow, PERF_NIGHTLY_JOB);
   if (!matrix || matrix.length === 0) {
@@ -482,7 +489,7 @@ function checkPerfNightlyMatrix(sources, { bootFloor, quickstart, registry }, fa
   }
   const has = (want) => servers.some((v) => sameMM(v, want));
   for (const [key, want] of [
-    ['boot_floor_clickhouse', bootFloor],
+    ['probe_fallback_clickhouse', probeFallback],
     ['quickstart_clickhouse', quickstart],
   ]) {
     if (want && !has(want)) {
@@ -569,6 +576,7 @@ function loadSources() {
   return {
     versionsYaml: readFile('versions.yaml'),
     compose: readFile('docker-compose.yml'),
+    main: readFile('cmd/cerberus/main.go'),
     preflight: readFile('internal/preflight/preflight.go'),
     minSupported: readFile('internal/chopt/floor.go'),
     registry: readFile('internal/chopt/registry.go'),
@@ -717,11 +725,12 @@ var AnalyzerMandatorySince = Version{Major: 26, Minor: 9}`;
   // --- integration: a consistent fixture set passes with zero failures ---
   const goodSources = {
     versionsYaml:
-      'min_clickhouse: "26.3"\nboot_floor_clickhouse: "24.8"\nmin_native_rate: "25.6"\nquickstart_clickhouse: "26.5"\nchdb_substrate: "25.8"\n',
+      'min_clickhouse: "26.3"\nprobe_fallback_clickhouse: "24.8"\nmin_native_rate: "25.6"\nquickstart_clickhouse: "26.5"\nchdb_substrate: "25.8"\n',
     compose:
       'services:\n  clickhouse:\n    image: clickhouse/clickhouse-server:26.5\n  cerberus:\n    environment:\n      CERBERUS_CH_OPTIMIZATIONS: "aggregation_in_order,condition_cache,ts_grid_range"\n',
+    main: 'var probeFallbackVersion = chopt.Version{Major: 24, Minor: 8}\n',
     preflight:
-      'var minCHBase = chopt.Version{Major: 24, Minor: 8}\nvar minCHNativeRate = chopt.Version{Major: 25, Minor: 6}\n',
+      'var minCHBase = chopt.MinSupportedVersion()\nvar minCHNativeRate = chopt.Version{Major: 25, Minor: 6}\n',
     minSupported: 'const (\n\tMinSupportedMajor = 26\n\tMinSupportedMinor = 3\n)\n',
     registry: fakeRegistry,
     compatibility: {
@@ -740,7 +749,7 @@ var AnalyzerMandatorySince = Version{Major: 26, Minor: 9}`;
     chartValues: '  bundled:\n    image: clickhouse/clickhouse-server:26.5\n',
     compatibilityWorkflow:
       'jobs:\n  prometheus-floor:\n    steps:\n      - run: echo seed\n        env:\n          CH_IMAGE: "clickhouse/clickhouse-server:26.3"\n',
-    // perf-nightly runs the boot floor, one server inside move_to_prewhere's auto
+    // perf-nightly runs the probe fallback, one server inside move_to_prewhere's auto
     // range, the quickstart and the first analyzer-mandatory line, each pinned
     // in just/common.just and each with a bound set.
     perfNightlyWorkflow:
@@ -772,10 +781,10 @@ var AnalyzerMandatorySince = Version{Major: 26, Minor: 9}`;
     drift((s) => (s.compose = s.compose.replace('26.5', '25.3'))).some((f) => f.startsWith('(a)')),
   );
   ok(
-    '(b) preflight minCHBase drift is caught',
-    drift((s) => (s.preflight = s.preflight.replace('Major: 24, Minor: 8', 'Major: 23, Minor: 8'))).some((f) =>
-      f.startsWith('(b)'),
-    ),
+    '(b) a preflight minCHBase with a literal of its own is caught',
+    drift(
+      (s) => (s.preflight = s.preflight.replace('chopt.MinSupportedVersion()', 'chopt.Version{Major: 26, Minor: 3}')),
+    ).some((f) => f.startsWith('(b)')),
   );
   ok(
     '(i) chopt minimum supported version drift is caught',
@@ -788,10 +797,8 @@ var AnalyzerMandatorySince = Version{Major: 26, Minor: 9}`;
     drift((s) => (s.minSupported = 'package chopt\n')).some((f) => f.includes('MinSupportedMajor')),
   );
   ok(
-    '(b) preflight minCHBase is held to boot_floor_clickhouse, not min_clickhouse',
-    drift((s) => (s.versionsYaml = s.versionsYaml.replace('boot_floor_clickhouse: "24.8"', 'boot_floor_clickhouse: "25.3"'))).some(
-      (f) => f.startsWith('(b)'),
-    ),
+    '(b) probeFallbackVersion drift is caught',
+    drift((s) => (s.main = s.main.replace('Major: 24, Minor: 8', 'Major: 25, Minor: 3'))).some((f) => f.startsWith('(b)')),
   );
   ok(
     '(c) compatibility tag drift is caught',
@@ -893,9 +900,9 @@ var AnalyzerMandatorySince = Version{Major: 26, Minor: 9}`;
     }).some((f) => f.includes('quickstart_clickhouse')),
   );
   ok(
-    '(h) a matrix without the boot floor is caught',
+    '(h) a matrix without the probe fallback is caught',
     hFails((s) => (s.perfNightlyWorkflow = s.perfNightlyWorkflow.replace("'24.8', ", ''))).some((f) =>
-      f.includes('boot_floor_clickhouse'),
+      f.includes('probe_fallback_clickhouse'),
     ),
   );
   ok(

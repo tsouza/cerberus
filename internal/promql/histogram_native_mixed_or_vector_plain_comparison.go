@@ -96,7 +96,7 @@ func comparisonVectorPlainOverMixedExpHistogramSetOp(expr parser.Expr, s schema.
 			include = append([]string(nil), b.VectorMatching.Include...)
 		}
 	}
-	return mixedSetOp, plainExpr, mixedOnLeft, chOp, mixedExpHistogramMatch(b), card, include, b.ReturnBool, true
+	return mixedSetOp, plainExpr, mixedOnLeft, chOp, binaryMatchClause(b), card, include, b.ReturnBool, true
 }
 
 // lowerComparisonVectorPlainOverMixedExpHistogramSetOp lowers the shape
