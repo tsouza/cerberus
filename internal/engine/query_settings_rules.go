@@ -1157,8 +1157,8 @@ const adaptiveAggregatorNoByteLimit = 0
 // (planShapeFacts.sampleWindow, the nodes sampleWindowNode matches) and no
 // sample reduction without a window beneath it
 // (planShapeFacts.foreignSampleReduction). A PromQL or TraceQL plan that
-// reduces its windows' output into many groups gets neither setting (see
-// below). It applies only when the
+// reduces its windows' output into many groups, or whose windows stage
+// nothing, gets neither setting (see below). It applies only when the
 // boot-resolved chopt.FeatureHistogramAdaptiveAggregatorOff verdict
 // (SettingsRules.HistogramAdaptiveAggregatorOff) is on.
 //
@@ -1207,32 +1207,50 @@ const adaptiveAggregatorNoByteLimit = 0
 //
 // # Many groups above a window
 //
-// A range query's vector match on(...) some labels keeps a group per series
-// and step, and an aggregate another aggregate reads again one per inner group
-// and step (planShapeFacts.wideWindowReduction). Those groups outnumber the
-// window's series many times over: per-thread tables keep up to one copy per
-// thread of each, the adaptive aggregator one in all. The setting covers the
-// whole statement, so such a plan is left as the server runs it. Measured on
-// 26.8.48.11, query_range at a 60 s step over gauges scraped every 60 s into
-// several parts, 8 threads, with no hash-table statistics and exact
-// accounting, peak in MiB and CPU in seconds:
+// A range query keeps one group per step of everything it groups by, so the
+// groups above a window can outnumber its series many times over. Per-thread
+// tables keep up to one copy per thread of each, the adaptive aggregator one
+// in all. The setting covers the whole statement, so it is left as the server
+// runs it where such groups are expected:
 //
-//	query, series, range                             unstamped    aggregator off
-//	count(count by (namespace, pod) (g)), 3k, 6 h    141 / 3.8    231 / 3.8
-//	max(sum by (instance) (g)), 20k, 1 h             185 / 4.5    269 / 4.7
-//	max(sum by (instance) (g)), 60k, 30 min          257 / 7.2    420 / 7.3
-//	sum by (job) (g * on(namespace) group_left()
-//	    sum by (namespace) (g)), 20k, 1 h            390 / 10.6   535 / 15.6
+//   - where a vector match on(...) or ignoring(...) some labels, or another
+//     aggregate, groups the output of a window again
+//     (planShapeFacts.wideWindowReduction);
+//   - where no window gains from the stamp (planShapeFacts.stagingWindow). The
+//     adaptive aggregator takes no LowCardinality key, and a range query's
+//     latest-sample grid keys on the metric name, which is one: the stored
+//     column, or a constant that keeps its type for that reason
+//     (internal/promql's seriesNameExpr). Over a String constant the second
+//     query below stages its window's rows and peaks at 318 MiB.
 //
-// The windows beneath such groups need no stamp where a LowCardinality column
-// is among their keys, which the adaptive aggregator does not take: a
-// latest-sample read groups by the metric name, whose constant keeps the
-// column's type for that reason (internal/promql's seriesNameExpr), and a
-// rate() by the service name. Over a String constant the second query's window
-// stages its rows and the query peaks at 318 MiB. No setting stands in for the
-// key: adaptive_aggregator_freeze_threshold_bytes=0 leaves the third query's
-// window staging, at 400 MiB, and a higher key limit keeps more copies of the
-// groups above.
+// Measured on 26.8.48.11, query_range over 1 h at a 60 s step, 20,000 series
+// scraped every 60 s into four parts, 8 threads, with no hash-table statistics
+// and exact accounting, median of 3 runs, peak in MiB and CPU in seconds:
+//
+//	query, x a gauge, c a counter                     groups   unstamped   aggregator off
+//	max by (instance) (x)                             10,000   170 / 5     299 / 6
+//	max(sum by (instance) (x))                        20,000   185 / 5     269 / 5
+//	max by (instance) (x) + on(instance)
+//	    max by (instance) (x)                         10,000   391 / 24    528 / 38
+//	max by (instance) (x) and on(instance)
+//	    max by (instance) (x)                         10,000   311 / 20    528 / 25
+//	sum by (instance) (rate(c[5m])) / on(instance)
+//	    sum by (instance) (rate(c[5m]))               10,000   435 / 21    542 / 33
+//	the same match                                       500   288 / 9     260 / 7
+//	the same match over increase()                    10,000   406 / 22    529 / 40
+//	the same match over increase()                       500   263 / 9     192 / 10
+//
+// A match on every label and a set operator keep the stamp above a window that
+// gains from it: sum by (instance) (increase(c[5m])) divided by itself peaks at
+// 432 MiB unstamped and 453 stamped over 10,000 groups, 263 and 201 over 500;
+// joined to itself by `and`, at 495 and 475, 480 and 344.
+//
+// The plan does not show the number of groups. No other setting tells the two
+// ends apart: adaptive_aggregator_freeze_threshold_bytes=0 leaves the windows
+// staging, and a higher key limit keeps more copies of the groups above.
+//
+// An exponential-histogram window keeps the aggregator off whatever reads it,
+// because each row it would stage carries whole bucket arrays.
 //
 // A classic histogram_quantile keeps the aggregator off: its lowering stacks
 // aggregates too, but over the merged buckets, whose groups are few.
@@ -1276,7 +1294,8 @@ func applyHistogramAdaptiveAggregatorOff(ctx context.Context, f planShapeFacts, 
 	if f.planLanguage == telemetry.QLLogQL {
 		return chclient.WithQuerySetting(ctx, settingAdaptiveAggregatorFreezeThresholdBytes, adaptiveAggregatorNoByteLimit)
 	}
-	if f.wideWindowReduction && !f.classicHistogramQuantile {
+	histogram := f.classicHistogramQuantile || f.histogramWindow
+	if !histogram && (f.wideWindowReduction || !f.stagingWindow) {
 		return ctx
 	}
 	return chclient.WithQuerySetting(ctx, settingEnableAdaptiveAggregator, histogramAdaptiveAggregatorDisabled)

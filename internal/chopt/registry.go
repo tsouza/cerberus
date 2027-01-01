@@ -2307,10 +2307,13 @@ const (
 	// on; without the byte limit, a window of few series and many samples no
 	// longer freezes on the size of its samples.
 	//
-	// A PromQL or TraceQL range query that keeps a group per step of each
-	// series, or of each group another aggregate reads again, gets neither
-	// setting (#5196): its groups far outnumber the window's series, and
-	// per-thread tables hold several copies of them.
+	// A PromQL or TraceQL range query whose windows feed a vector match on
+	// some labels or an aggregate over an aggregate gets neither setting
+	// (#5196): its groups, one per step, can far outnumber the windows'
+	// series, and per-thread tables hold several copies of them. Neither does
+	// a range query over latest samples alone, whose windows key on the
+	// metric name, a LowCardinality column the adaptive aggregator does not
+	// take.
 	//
 	// It is RESULT-EQUIVALENT: the adaptive aggregator is an execution
 	// strategy, and either path emits the same groups with the same states.

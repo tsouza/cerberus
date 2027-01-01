@@ -80,7 +80,8 @@ func lowerPromQLWith(t *testing.T, lowerers promql.RangeLowerers, q string, rang
 // classic-histogram window, a histogram selector's lookback and a histogram
 // merge with no window beneath it are no such window, so a statement carrying one of
 // them is not stamped, because the setting covers every subquery (#3986,
-// #4934).
+// #4934). A range query's latest-sample grid is a window that stages nothing,
+// so a statement of those alone is not stamped either (#5196).
 func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 	lowerers, rules := adaptiveDispatch(t, adaptiveServer268)
 	if !rules.HistogramAdaptiveAggregatorOff {
@@ -93,7 +94,7 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 	classicMerge := `histogram_quantile(0.95, sum by (http_route, le) (` + adaptiveClassicMetric + `))`
 	bareExp := `histogram_quantile(0.9, sum by (http_route) (` + adaptiveExpMetric + `))`
 
-	const both, rangeOnly, neither = "instant range", "range", ""
+	const both, instantOnly, rangeOnly, neither = "instant range", "instant", "range", ""
 	tests := []struct {
 		name    string
 		query   string
@@ -104,6 +105,7 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 		{"quantile over increase", `histogram_quantile(0.5, sum by (http_route) (increase(` + adaptiveExpMetric + `[5m])))`, both},
 		{"quantile over irate", `histogram_quantile(0.5, sum by (http_route) (irate(` + adaptiveExpMetric + `[5m])))`, both},
 		{"two counter windows", single + ` / on(http_route) ` + plural, both},
+		{"aggregate over a counter window's aggregate", `max(sum by (http_route) (histogram_count(rate(` + adaptiveExpMetric + `[5m]))))`, both},
 		{"classic quantile over rate", classicRate, rangeOnly},
 		{"classic merge", classicMerge, neither},
 		{"bare exponential selector", bareExp, neither},
@@ -111,7 +113,7 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 		{"scalar rate", `sum by (job) (rate(http_requests_total[5m]))`, both},
 		{"scalar avg_over_time", `sum by (job) (avg_over_time(up[5m]))`, both},
 		{"scalar max_over_time", `max by (job) (max_over_time(up[5m]))`, both},
-		{"scalar bare selector", `sum by (job) (up)`, both},
+		{"scalar bare selector", `sum by (job) (up)`, instantOnly},
 		{"scalar bare selector beside a bare exponential selector", bareExp + ` / on() count(up)`, neither},
 		{"classic merge beside a counter window", classicMerge + ` / on(http_route) ` + single, neither},
 		{"bare exponential selector beside a counter window", bareExp + ` / on(http_route) ` + single, neither},
@@ -139,10 +141,12 @@ func TestHistogramAdaptiveAggregatorOff_RealLowerings(t *testing.T) {
 
 // TestManyGroupsAboveAWindowKeepTheAdaptiveAggregator lowers PromQL as
 // production does on 26.8 and requires a range query that keeps a group per
-// step of each series, or of each group another aggregate reads again, to
-// carry neither adaptive-aggregator setting: per-thread tables would hold a
-// copy of each group per thread (#5196). The same query at one instant, and a
-// query whose groups nothing reads again, switches the aggregator off.
+// step of each series, or of each group another aggregate or a match on some
+// labels reads again, to carry neither adaptive-aggregator setting:
+// per-thread tables would hold a copy of each group per thread (#5196). A
+// range query over latest samples alone carries neither whatever it groups,
+// because its windows stage nothing. The same query at one instant, and any
+// other query whose groups nothing reads again, switches the aggregator off.
 func TestManyGroupsAboveAWindowKeepTheAdaptiveAggregator(t *testing.T) {
 	lowerers, rules := adaptiveDispatch(t, adaptiveServer268)
 	const wide, narrow = true, false
@@ -155,10 +159,15 @@ func TestManyGroupsAboveAWindowKeepTheAdaptiveAggregator(t *testing.T) {
 		{`up * on(pod) group_left(node) kube_pod_info`, wide},
 		{`sum by (node) (up * on(pod) group_left(node) kube_pod_info)`, wide},
 		{`rate(a_total[5m]) / ignoring(code) rate(b_total[5m])`, wide},
-		{`sum by (namespace, pod) (up)`, narrow},
+		{`sum by (namespace, pod) (up)`, wide},
+		{`max by (instance) (up) + on(instance) max by (instance) (up)`, wide},
+		{`max by (instance) (up) and max by (instance) (up)`, wide},
+		{`sum by (job) (avg_over_time(up[5m]))`, narrow},
 		{`topk(5, sum by (pod) (rate(http_requests_total[5m])))`, narrow},
 		{`rate(a_total[5m]) / rate(b_total[5m])`, narrow},
-		{`sum by (job) (rate(a_total[5m])) / on(job) sum by (job) (rate(b_total[5m]))`, narrow},
+		{`sum by (job) (rate(a_total[5m])) / on(job) sum by (job) (rate(b_total[5m]))`, wide},
+		{`sum by (job) (rate(a_total[5m])) / sum by (job) (rate(b_total[5m]))`, narrow},
+		{`sum by (job) (increase(a_total[5m])) or sum by (job) (increase(b_total[5m]))`, narrow},
 		{`histogram_quantile(0.95, sum by (http_route, le) (rate(` + adaptiveClassicMetric + `[5m])))`, narrow},
 	} {
 		for _, rangeQuery := range []bool{false, true} {

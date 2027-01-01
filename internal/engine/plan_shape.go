@@ -63,6 +63,13 @@ type planShapeFacts struct {
 	// sampleWindow: a node that reduces every series' samples over a window
 	// (sampleWindowNode) somewhere in the plan.
 	sampleWindow bool
+	// stagingWindow: a sample window other than a selector's latest-sample
+	// grid. That grid keys on the metric name, a LowCardinality column, and
+	// the adaptive aggregator takes no such key.
+	stagingWindow bool
+	// histogramWindow: an exponential-histogram counter window
+	// (histogramSampleWindowNode), whose rows carry whole bucket arrays.
+	histogramWindow bool
 	// foreignSampleReduction: a node that reduces samples (an Aggregate, a
 	// reducing RangeBucketFanout) with no sample window at or beneath it — a
 	// cross-series merge over raw rows, an instant histogram selector's
@@ -73,10 +80,10 @@ type planShapeFacts struct {
 	foreignSampleReduction bool
 	// wideWindowReduction: above a sample window evaluated at several steps, a
 	// reduction that keeps a group per step of each series or of each group
-	// another reduction reads again: a vector match that groups an operand
-	// whose series nothing reduced, or an aggregate over an aggregate. Its
-	// groups can outnumber the window's series many times over, which decides
-	// how applyHistogramAdaptiveAggregatorOff stamps the plan.
+	// another reduction reads again: a vector match that groups its operands
+	// (groupsOperands), or an aggregate over an aggregate. Its groups can
+	// outnumber the window's series many times over, which decides how
+	// applyHistogramAdaptiveAggregatorOff stamps the plan.
 	wideWindowReduction bool
 	// tsGridNative: a node from the experimental timeSeries*ToGrid family —
 	// see planHasTSGridNative for the member list.
@@ -185,7 +192,7 @@ func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) 
 	var below windowReach
 	for _, c := range n.Children() {
 		reach := f.visit(c, spine, traceIDColumn)
-		if reach.stepSeries && groupsOperands(n) {
+		if (reach.stepSeries || reach.stepGroups) && groupsOperands(n) {
 			f.wideWindowReduction = true
 		}
 		below = below.or(reach)
@@ -200,6 +207,10 @@ func (f *planShapeFacts) visit(n chplan.Node, spine bool, traceIDColumn string) 
 	})
 	if sampleWindowNode(n) {
 		f.sampleWindow = true
+		if _, latest := n.(*chplan.RangeWindowStaleResample); !latest {
+			f.stagingWindow = true
+		}
+		f.histogramWindow = f.histogramWindow || histogramSampleWindowNode(n)
 		if folded, ok := n.(*chplan.RangeWindowGridNativeVectorAgg); ok {
 			return windowReach{window: true, stepGroups: evaluatesSteps(folded.Input)}
 		}
@@ -252,8 +263,9 @@ func evaluatesSteps(n chplan.Node) bool {
 }
 
 // groupsOperands reports whether n is a vector match that aggregates an
-// operand by its match key: one on(...) or ignoring(...) some labels. A match
-// on every label pairs the operands' rows as they are.
+// operand by a key it computes from the labels: one on(...) or ignoring(...)
+// some labels. A match on every label, and a set operator, peak no higher with
+// the adaptive aggregator off.
 func groupsOperands(n chplan.Node) bool {
 	switch v := n.(type) {
 	case *chplan.VectorJoin:
