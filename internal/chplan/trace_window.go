@@ -211,55 +211,11 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		}
 		return &out
 	case *StructuralJoin:
-		partner := t.perTrace(read)
-		if t.window != nil {
-			v.TimestampColumn = t.window.TimestampColumn
-			v.WindowStartNano = t.window.TraceStartNano
-			v.WindowEndNano = t.window.TraceEndNano
-			if v.Op.IsUnion() && read == readAnswer {
-				v.RowsStartNano = t.window.RowsStartNano
-				v.RowsEndNano = t.window.RowsEndNano
-			}
-		}
-		v.Left = t.walk(v.Left, partner)
-		if v.Op.IsUnion() {
-			v.Right = t.walk(v.Right, partner)
-		} else {
-			v.Right = t.walk(v.Right, read)
-		}
-		if read == readAnswer {
-			t.confineRelation(v)
-		}
-		return v
+		return t.walkRelation(v, read)
 	case *NestedSetAnnotate:
-		if t.window != nil {
-			v.ScanStartNano = t.window.TraceStartNano
-			v.ScanEndNano = t.window.TraceEndNano
-		}
-		v.Input = t.walk(v.Input, read)
-		// Without a relation beneath it a numbering's own scope is the traces
-		// of the rows it numbers.
-		if t.confine && read == readAnswer && v.TraceLimit == 0 && holds(v.Input, isRelation) {
-			v.AnswerTraces = t.answerTraces(v.Input)
-		}
-		return v
+		return t.walkNumbering(v, read)
 	case *Aggregate:
-		out, _ := RewriteChildren(v, func(c Node) (Node, bool) {
-			return t.walk(c, read), true
-		})
-		agg := out.(*Aggregate)
-		if t.window != nil && t.window.Evaluated != nil {
-			// A spanset aggregate's argument raises too (`avg(1 / span.n)`).
-			exprs := make([]Expr, 0, len(agg.AggFuncs)+1)
-			for _, af := range agg.AggFuncs {
-				exprs = append(exprs, af.Args...)
-			}
-			if agg.Having != nil {
-				exprs = append(exprs, agg.Having)
-			}
-			t.scopeRaises(exprs, agg.Input, read)
-		}
-		return agg
+		return t.walkAggregate(v, read)
 	default:
 		// Every other node recurses into all its children through the
 		// exhaustively tested generic rewrite, so no node type — an
@@ -270,6 +226,66 @@ func (t *traceWindower) walk(n Node, read traceRead) Node {
 		})
 		return out
 	}
+}
+
+// walkRelation windows a structural relation: its partner side per trace, its
+// answer operand as read.
+func (t *traceWindower) walkRelation(v *StructuralJoin, read traceRead) Node {
+	partner := t.perTrace(read)
+	if t.window != nil {
+		v.TimestampColumn = t.window.TimestampColumn
+		v.WindowStartNano = t.window.TraceStartNano
+		v.WindowEndNano = t.window.TraceEndNano
+		if v.Op.IsUnion() && read == readAnswer {
+			v.RowsStartNano = t.window.RowsStartNano
+			v.RowsEndNano = t.window.RowsEndNano
+		}
+	}
+	v.Left = t.walk(v.Left, partner)
+	if v.Op.IsUnion() {
+		v.Right = t.walk(v.Right, partner)
+	} else {
+		v.Right = t.walk(v.Right, read)
+	}
+	if read == readAnswer {
+		t.confineRelation(v)
+	}
+	return v
+}
+
+// walkNumbering windows a nested-set numbering and its recursive scans.
+func (t *traceWindower) walkNumbering(v *NestedSetAnnotate, read traceRead) Node {
+	if t.window != nil {
+		v.ScanStartNano = t.window.TraceStartNano
+		v.ScanEndNano = t.window.TraceEndNano
+	}
+	v.Input = t.walk(v.Input, read)
+	// Without a relation beneath it a numbering's own scope is the traces
+	// of the rows it numbers.
+	if t.confine && read == readAnswer && v.TraceLimit == 0 && holds(v.Input, isRelation) {
+		v.AnswerTraces = t.answerTraces(v.Input)
+	}
+	return v
+}
+
+// walkAggregate windows an aggregate and scopes the raises of its arguments.
+func (t *traceWindower) walkAggregate(v *Aggregate, read traceRead) Node {
+	out, _ := RewriteChildren(v, func(c Node) (Node, bool) {
+		return t.walk(c, read), true
+	})
+	agg := out.(*Aggregate)
+	if t.window != nil && t.window.Evaluated != nil {
+		// A spanset aggregate's argument raises too (`avg(1 / span.n)`).
+		exprs := make([]Expr, 0, len(agg.AggFuncs)+1)
+		for _, af := range agg.AggFuncs {
+			exprs = append(exprs, af.Args...)
+		}
+		if agg.Having != nil {
+			exprs = append(exprs, agg.Having)
+		}
+		t.scopeRaises(exprs, agg.Input, read)
+	}
+	return agg
 }
 
 // evaluatesReadRows reports whether n evaluates a trace over the rows it

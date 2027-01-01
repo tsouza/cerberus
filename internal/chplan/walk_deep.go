@@ -89,10 +89,7 @@ func nodeExprs(n Node, visit func(Expr)) {
 		visitExprs(v.GroupBy, visit)
 	case *HistogramQuantile:
 		visitExpr(v.PhiExpr, visit)
-		if v.Fraction != nil {
-			visitExpr(v.Fraction.Lower, visit)
-			visitExpr(v.Fraction.Upper, visit)
-		}
+		visitFraction(v.Fraction, visit)
 		visitExprs(v.GroupBy, visit)
 	case *HistogramQuantileNative:
 		visitExpr(v.PhiExpr, visit)
@@ -141,6 +138,14 @@ func visitExprs(es []Expr, visit func(Expr)) {
 func visitProjections(ps []Projection, visit func(Expr)) {
 	for _, p := range ps {
 		visitExpr(p.Expr, visit)
+	}
+}
+
+// visitFraction feeds the bounds of an optional histogram_fraction to visit.
+func visitFraction(f *HistogramFraction, visit func(Expr)) {
+	if f != nil {
+		visitExpr(f.Lower, visit)
+		visitExpr(f.Upper, visit)
 	}
 }
 
