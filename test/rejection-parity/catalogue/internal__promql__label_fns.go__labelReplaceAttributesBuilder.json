@@ -4,7 +4,8 @@
       "head": "promql",
       "site": "internal/promql/label_fns.go:labelReplaceAttributesBuilder#8c37a823",
       "message": "promql: label_replace expects 5 arguments, got %d",
-      "class": "",
+      "class": "internal",
+      "rationale": "Parser-enforced arity: label_replace requires exactly five arguments. labelReplaceAttributes forwards the same parsed Call for histogram-only lowering. lowerLabelCallOverExpHistogram passes the same parsed Call before it lowers its histogram operand. lowerLabelCall receives the original Call from lowerLabelReplace or from the root adapter whose labelCallOverMixedExpHistogramSetOp recognizer checks the same exact arity. The shared kernel selects this builder only for label_replace and validates before operand lowering, so the caller consolidation introduces no new argument shapes.",
       "evidence": {
         "guard": [
           "if len(c.Args) != 5"
@@ -13,6 +14,13 @@
           "labelReplaceAttributes",
           "lowerLabelCall",
           "lowerLabelCallOverExpHistogram"
+        ],
+        "cited": [
+          "labelCallOverMixedExpHistogramSetOp",
+          "labelReplaceAttributes",
+          "lowerLabelCall",
+          "lowerLabelCallOverExpHistogram",
+          "lowerLabelReplace"
         ]
       }
     },
