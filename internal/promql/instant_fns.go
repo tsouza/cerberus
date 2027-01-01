@@ -528,6 +528,10 @@ func reducedWindowLayoutSpine(inner chplan.Node) bool {
 		return reducedWindowLayoutSpine(node.Input)
 	case *chplan.TopK:
 		return reducedWindowLayoutSpine(node.Input)
+	case *chplan.Aggregate:
+		// A label call's collision guard ([guardLabelRewriteCollision])
+		// keeps the reduced window's columns.
+		return reducedWindowLayoutSpine(node.Input)
 	default:
 		return false
 	}

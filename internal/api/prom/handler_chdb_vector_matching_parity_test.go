@@ -422,6 +422,13 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`topk(1, label_replace(sum_over_time(dup_b[2m]), "__name__", "foo", "", ""))`,
 		`sum(label_replace(sum_over_time(dup_b[2m]), "__name__", "foo", "", ""))`,
 		`count by (__name__) (label_replace(sum_over_time(dup_b[2m]), "__name__", "n$1", "i", "(.*)"))`,
+		// A label function over another one's range function rows, and over a
+		// count of native histograms, one row per step.
+		`label_replace(label_replace(rate(dup_c[2m]), "foo", "x", "", ""), "bar", "y", "", "")`,
+		`label_replace(label_join(sum_over_time(dup_b[2m]), "foo", "-", "job", "i"), "__name__", "n1", "", "")`,
+		`label_replace(count(hdup_exp_hist), "foo", "x", "", "")`,
+		`label_join(count by (job) (hdup_exp_hist), "foo", "-", "job")`,
+		`label_replace(label_replace(sum_over_time(dup_b[2m]), "i", "1", "", ""), "foo", "x", "", "")`,
 	}
 	var queries []vmQuery
 	for _, expr := range exprs {
