@@ -107,6 +107,19 @@
 //      single-phi quantile over the same input on 25.9. Peak memory does not rise, so the nightly
 //      native_histogram_quantiles_rate sentinel goes red on its planning prong.
 //
+//   6. many-groups-adaptive-aggregator-off — internal/engine/
+//      query_settings_rules.go's applyHistogramAdaptiveAggregatorOff, stamping
+//      enable_adaptive_aggregator=0 on a plan that keeps many groups above its
+//      sample window as well, which then holds them once per thread: 1.6x the
+//      peak. The nightly count_over_count_every_series sentinel goes red on
+//      its settings prong and on its committed ceiling.
+//
+//   6b. pinned-name-plain-string — internal/promql/stored_spellings.go's
+//      seriesNameExpr, projecting the metric name as a String constant, which
+//      ClickHouse drops from the window's keys, so the adaptive aggregator
+//      stages the window's rows: 2.1x the peak. The same sentinel goes red on
+//      its committed ceiling.
+//
 // Each mutation names the perf-nightly ClickHouse release lines whose
 // self-check leg applies it (`clickhouse`): the self-check runs once per
 // server of perf-nightly.yml's matrix, the leg's server named by
@@ -266,6 +279,32 @@ export const MUTATIONS = [
     sentinels: ['native_histogram_quantiles_rate'],
     find: 'case *HistogramQuantileNative, *HistogramQuantilesNative, *HistogramProjection:\n',
     replace: 'case *HistogramQuantileNative, *HistogramProjection:\n',
+  },
+  {
+    id: 'many-groups-adaptive-aggregator-off',
+    clickhouse: ['26.8'],
+    description:
+      "Have internal/engine/query_settings_rules.go's applyHistogramAdaptiveAggregatorOff stamp " +
+      'enable_adaptive_aggregator=0 on a plan that keeps many groups above its sample window too. The nightly ' +
+      'count_over_count_every_series sentinel must go red on its settings prong and its committed memory ceiling.',
+    recipe: 'perf-nightly-integration',
+    file: 'internal/engine/query_settings_rules.go',
+    sentinels: ['count_over_count_every_series'],
+    find: '\tif !histogram && (f.wideWindowReduction || !f.stagingWindow) {\n',
+    replace: '\tif !histogram && !f.sampleWindow {\n',
+  },
+  {
+    id: 'pinned-name-plain-string',
+    clickhouse: ['26.9'],
+    description:
+      "Have internal/promql/stored_spellings.go's seriesNameExpr project the metric name as a plain String " +
+      "constant, which leaves a latest-sample window's rows to the adaptive aggregator. The nightly " +
+      'count_over_count_every_series sentinel must go red on its committed memory ceiling.',
+    recipe: 'perf-nightly-integration',
+    file: 'internal/promql/stored_spellings.go',
+    sentinels: ['count_over_count_every_series'],
+    find: 'return &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{&chplan.LitString{V: metricName}}}\n',
+    replace: 'return &chplan.LitString{V: metricName}\n',
   },
 ];
 

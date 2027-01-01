@@ -159,6 +159,17 @@ const (
 	// (1.03x), so 00cd08110 passes on 25.9. The topk sentinel does not run
 	// on 24.8 (NotOn).
 	classicRangeBaselineHeadroom = 1.30
+	// countOverCountBaselineHeadroom (count_over_count_every_series):
+	// max-of-5 peaks under this harness, with the server held to 3 CPUs on
+	// one host. Six rounds on two 26.8 servers measured 195.0M-200.1M bytes
+	// and five on one 26.9 server 181.4M-188.9M, max/min = 1.03x and 1.04x;
+	// v1.25.0 measured 194.3M-201.3M over five on 26.8. With
+	// enable_adaptive_aggregator=0 on the statement it peaks at 329.1M and
+	// 330.2M on 26.8 and 306.2M on 26.9, at least 1.62x the highest round
+	// without the setting; with the metric name a String constant at 410.6M
+	// and 412.3M, and 407.1M, at least 2.05x. So 1.30x clears the noise and
+	// both defects exceed the ceiling.
+	countOverCountBaselineHeadroom = 1.30
 )
 
 // queryRangePath is the Prometheus range-query endpoint most sentinels ask.
@@ -280,6 +291,11 @@ type Sentinel struct {
 	// server's own default allows, which a committed ceiling calibrated with
 	// headroom can miss.
 	WantSettings []WantSetting
+	// AbsentQuerySettings names ClickHouse settings the statement cerberus
+	// dispatched for this sentinel must not carry, read back like
+	// WantSettings on every server: the check for a stamp the engine
+	// withholds because this shape costs more with it.
+	AbsentQuerySettings []string
 }
 
 // WantSetting is one setting a sentinel's dispatched statement must carry:
@@ -322,17 +338,23 @@ func carriesExplicitPrewhere(statement string) bool {
 
 // histogramAdaptiveAggregatorOff is the stamp
 // chopt.FeatureHistogramAdaptiveAggregatorOff puts on a statement whose sample
-// reductions are all per-series windows. Its line is written out rather than
+// reductions are all per-series windows, one of them at least staging rows in
+// the adaptive aggregator. A range query's latest-sample window stages none, so
+// pod_status_reason_gauge does not want it. Its line is written out rather than
 // read from the registry, so a floor that drifts upward fails here instead of
 // moving the check with it. Without it the sentinels' peaks depend on whether
 // the server remembers the statement's group count: measured on 26.8.36.3,
 // the classic by-route quantile peaks at 541 MiB on a first run and 200 MiB
 // on a repeat, and at 210 MiB on a first run with the stamp.
 var histogramAdaptiveAggregatorOff = WantSetting{
-	Name:  "enable_adaptive_aggregator",
+	Name:  settingEnableAdaptiveAggregator,
 	Value: "0",
 	Since: chopt.Version{Major: 26, Minor: 8},
 }
+
+// settingEnableAdaptiveAggregator is the setting histogramAdaptiveAggregatorOff
+// stamps, and the one a plan with many groups above its window goes without.
+const settingEnableAdaptiveAggregator = "enable_adaptive_aggregator"
 
 // SentinelsFor is the sentinel set of ClickHouse release line version: every
 // sentinel whose NotOn does not name it.
@@ -392,6 +414,22 @@ var stockKeyRenamedTables = map[string]string{
 // off on a sentinel whose peak memory would otherwise depend on what earlier
 // repeats left in it.
 const settingUseQueryConditionCache = "use_query_condition_cache"
+
+// The settings count_over_count_every_series fixes so that its peak is the
+// statement's own. The server remembers the group count of a statement it has
+// run and sizes the next run's tables by it, which a dashboard's moving window
+// does not get; each thread aggregates into a table of its own, so the peak
+// follows the host's core count; and a thread accounts its memory only past
+// max_untracked_memory.
+const (
+	settingCollectAggregationStats = "collect_hash_table_stats_during_aggregation"
+	settingMaxThreads              = "max_threads"
+	settingMaxUntrackedMemory      = "max_untracked_memory"
+)
+
+// countOverCountThreads is the max_threads count_over_count_every_series runs
+// with: the core count of the perf-nightly runners.
+const countOverCountThreads = 4
 
 // The sample slice the label-matcher sentinels read: one real, scrubbed
 // method value of sumMetric over the last five minutes before 12:30, a span
@@ -502,7 +540,6 @@ var Sentinels = []Sentinel{
 		Path:             queryRangePath,
 		ExpectedStatus:   http.StatusOK,
 		BaselineHeadroom: gaugeBaselineHeadroom,
-		WantSettings:     []WantSetting{histogramAdaptiveAggregatorOff},
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{
 				"query": {`sum by (reason) (` + gaugeMetric + `)`},
@@ -763,6 +800,41 @@ var Sentinels = []Sentinel{
 		Params: func(start, end time.Time) url.Values {
 			return url.Values{"query": {`histogram_quantile(0.9, topk by (le) (` + strconv.Itoa(classicTopKKeepsEverySeries) +
 				`, rate(` + histogramMetric + `_bucket{http_route="` + scrubbedHistogramRoute + `"}[5m])))`}}
+		},
+	},
+	{
+		// An aggregate over an aggregate that keeps a group per series and
+		// step, over a latest-sample window (#5196). On 26.8 the engine leaves
+		// such a plan's groups to the adaptive aggregator
+		// (planShapeFacts.wideWindowReduction): with
+		// enable_adaptive_aggregator=0 on the statement each thread holds its
+		// own table of them. The window beneath must then stay out of the
+		// aggregator by its LowCardinality metric name (internal/promql's
+		// seriesNameExpr): over a String constant it stages the window's rows.
+		// gaugeMetric has an underscore, so its selector covers several stored
+		// spellings and reads the name as a constant.
+		//
+		// The query groups by every label that tells the sample's 7,024 series
+		// apart, over the shared window: at 80 of its 260 steps the stamp costs
+		// 1.2x, not 1.6x. The ceiling catches both defects;
+		// AbsentQuerySettings names the first one.
+		Name:             "count_over_count_every_series",
+		Family:           "count over a count by every series label — the groups kept above a latest-sample window, and the window's own",
+		Path:             queryRangePath,
+		ExpectedStatus:   http.StatusOK,
+		BaselineHeadroom: countOverCountBaselineHeadroom,
+		QuerySettings: map[string]any{
+			settingCollectAggregationStats: 0,
+			settingMaxThreads:              countOverCountThreads,
+			settingMaxUntrackedMemory:      0,
+		},
+		AbsentQuerySettings: []string{settingEnableAdaptiveAggregator},
+		NotOn: map[string]string{
+			"24.8": "the adaptive aggregator arrived in 26.8",
+			"25.9": "the adaptive aggregator arrived in 26.8",
+		},
+		Params: func(start, end time.Time) url.Values {
+			return url.Values{"query": {`count(count by (namespace, pod, uid, reason) (` + gaugeMetric + `))`}}
 		},
 	},
 }
