@@ -378,6 +378,24 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`label_replace(rate(dup_c[2m]), "__name__", "foo", "", "") * on(__name__) dup_c`,
 		`label_replace(hb_exp_hist, "__name__", "foo", "", "") + on(__name__) hb_exp_hist`,
 		`label_replace(hb_exp_hist, "__name__", "foo", "", "") and on(__name__) hb_exp_hist`,
+		// `__name__` as the source label reads the series' metric name.
+		`label_replace(dup_c, "__name__", "foo", "__name__", "")`,
+		`label_replace(hb_exp_hist, "__name__", "foo", "__name__", "")`,
+		`label_replace(dup_c, "__name__", "new_$1", "__name__", "(.*)")`,
+		`label_replace(hb_exp_hist, "__name__", "new_$1", "__name__", "(.*)")`,
+		`label_replace({__name__=~"nm_a|nm_b"}, "__name__", "pre_$1", "__name__", "(.*)")`,
+		`label_join(dup_c, "__name__", "_", "__name__", "job")`,
+		`label_join(hb_exp_hist, "__name__", "_", "__name__", "job")`,
+		`label_join(label_replace(dup_c, "__name__", "foo", "", ""), "__name__", "_", "__name__", "job")`,
+		`label_join(count by (__name__) (label_replace(dup_c, "__name__", "foo", "", "")), "__name__", "-", "__name__", "__name__")`,
+		`label_replace({__name__=~"nm_a|nm_b"}, "metric", "$1", "__name__", "(.*)")`,
+		`label_replace(hb_exp_hist, "metric", "$1", "__name__", "(.*)")`,
+		`label_replace(hb_exp_hist or ha_exp_hist or dup_a, "metric", "$1", "__name__", "(.*)")`,
+		`label_join({__name__=~"nm_a|nm_b"}, "job", "-", "__name__", "job")`,
+		`label_replace(rate(dup_c[2m]), "metric", "<$1>", "__name__", "(.*)")`,
+		`label_replace(label_replace(dup_c, "__name__", "foo", "", ""), "metric", "$1", "__name__", "(.*)")`,
+		`count by (__name__, metric) (label_replace(label_replace(dup_c, "__name__", "foo", "", ""), "metric", "$1", "__name__", "(.*)"))`,
+		`sum by (metric) (label_replace({__name__=~"nm_a|nm_b"}, "metric", "$1", "__name__", "(.*)"))`,
 	}
 	var queries []vmQuery
 	for _, expr := range exprs {
