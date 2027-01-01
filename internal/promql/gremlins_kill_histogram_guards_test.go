@@ -251,7 +251,7 @@ func TestIsExpHistogramValuedShape_ScalarLiteralOnTheLeftIsMulOnly(t *testing.T)
 // TestLowerExpHistogramSetOp_OnClauseReachesTheVectorMatch kills the
 // CONDITIONALS_NEGATION mutant on
 //
-//	histogram_native_set_op.go:`if b.VectorMatching != nil {`
+//	vector_match_names.go:binaryMatchClause:`if b.VectorMatching != nil {`
 //
 // rewritten to `b.VectorMatching == nil`.
 //
@@ -291,7 +291,7 @@ func TestLowerExpHistogramSetOp_OnClauseReachesTheVectorMatch(t *testing.T) {
 	if len(setOp.Match.Labels) != 1 || setOp.Match.Labels[0] != "service" || !setOp.Match.On {
 		t.Fatalf("lowerExpHistogramSetOp(%q) produced Match %#v; want On=true with labels "+
 			"[service] — the query's own `on(service)` clause (mutant `!=`->`==` at "+
-			"histogram_native_set_op.go:`if b.VectorMatching != nil {` copies it only when there is nothing to copy, "+
+			"vector_match_names.go:binaryMatchClause:`if b.VectorMatching != nil {` copies it only when there is nothing to copy, "+
 			"leaving the zero Match)", q, setOp.Match)
 	}
 }
