@@ -396,6 +396,19 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		`label_replace(label_replace(dup_c, "__name__", "foo", "", ""), "metric", "$1", "__name__", "(.*)")`,
 		`count by (__name__, metric) (label_replace(label_replace(dup_c, "__name__", "foo", "", ""), "metric", "$1", "__name__", "(.*)"))`,
 		`sum by (metric) (label_replace({__name__=~"nm_a|nm_b"}, "metric", "$1", "__name__", "(.*)"))`,
+		// A set operator without on(__name__) leaves a written name out of
+		// its match, whatever its operands' sample kinds.
+		`hb_exp_hist or label_replace(hb_exp_hist, "__name__", "foo", "", "")`,
+		`label_replace(hb_exp_hist, "__name__", "foo", "", "") or hb_exp_hist`,
+		`hb_exp_hist and label_replace(hb_exp_hist, "__name__", "foo", "", "")`,
+		`hb_exp_hist unless label_replace(hb_exp_hist, "__name__", "foo", "", "")`,
+		`hb_exp_hist or on(__name__) label_replace(hb_exp_hist, "__name__", "foo", "", "")`,
+		`hb_exp_hist or label_replace(dup_c, "__name__", "foo", "", "")`,
+		`dup_c or label_replace(hb_exp_hist, "__name__", "foo", "", "")`,
+		`label_replace(dup_c, "__name__", "foo", "", "") or hb_exp_hist`,
+		`sum(hb_exp_hist or label_replace(dup_c, "__name__", "foo", "", ""))`,
+		`count(label_replace(hb_exp_hist, "__name__", "foo", "", "") or dup_c)`,
+		`label_replace(dup_c, "metric", "$1", "__name__", "(.*)") and label_replace(nm_a, "__name__", "foo", "", "")`,
 	}
 	var queries []vmQuery
 	for _, expr := range exprs {

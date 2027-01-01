@@ -45,6 +45,30 @@ func vectorMatchNames(lhs, rhs parser.Expr, vm *parser.VectorMatching, s schema.
 	return names
 }
 
+// binaryMatchClause is b's on or ignoring clause, the default match on every
+// label when b has none.
+func binaryMatchClause(b *parser.BinaryExpr) chplan.VectorMatch {
+	match := chplan.VectorMatch{}
+	if b.VectorMatching != nil {
+		match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
+		match.On = b.VectorMatching.On
+	}
+	return match
+}
+
+// vectorSetOpMatch is b's on or ignoring clause as a set operator matches
+// under it ([binaryMatchClause]). Only on(__name__) matches on the metric
+// name, while the label map of a series whose name was written holds it
+// ([rewriteLabels]), so any other match over such an operand leaves
+// `__name__` out.
+func vectorSetOpMatch(b *parser.BinaryExpr) chplan.VectorMatch {
+	match := binaryMatchClause(b)
+	if !match.On && (writesMetricName(b.LHS) || writesMetricName(b.RHS)) {
+		match.Labels = append(match.Labels, model.MetricNameLabel)
+	}
+	return match
+}
+
 // wireMetricNameExpr is the SQL mirror of format.WireMetricName over the
 // stored name name: its Prometheus-grammar spelling where the wire spells it
 // so ([grammarWireSpelling]), the stored name otherwise. A name the wire

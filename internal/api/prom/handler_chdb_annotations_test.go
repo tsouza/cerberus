@@ -177,6 +177,7 @@ func TestTrimInfosMatchReference_ChDB(t *testing.T) {
 		{`vector(1) </ 1`, true},
 		{`trim_float >/ trim_float`, true},
 		{`trim_float </ on(series) trim_float`, true},
+		{`label_replace(trim_float, "__name__", "foo", "", "") </ trim_float`, true},
 		{`trim_exp_hist </ trim_exp_hist`, true},
 		{`3 >/ trim_exp_hist`, true},
 		{`trim_float >/ trim_exp_hist`, true},
