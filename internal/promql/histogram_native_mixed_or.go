@@ -78,8 +78,8 @@ import (
 // leaf Mixed node or through a generic forwarder. See that file's header
 // for the reduction (reference Prometheus drops a sum()/avg() output
 // group whose members mix float and histogram samples — this
-// recognizer's [mixedExpHistogramMatch] doc reuse covers the shadow
-// resolution the wrapped case still needs first).
+// recognizer's [vectorSetOpMatch] covers the shadow resolution the wrapped
+// case still needs first).
 //
 // `label_replace`/`label_join` wrapping a mixed `or` ALSO compose, since
 // cerberus issue #2449: histogram_native_mixed_or_label.go's own
@@ -214,7 +214,7 @@ func lowerMixedExpHistogramSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx low
 		Left:                  left,
 		Right:                 right,
 		Op:                    chplan.VectorSetOr,
-		Match:                 mixedExpHistogramMatch(b),
+		Match:                 vectorSetOpMatch(b),
 		StepAligned:           ctx.step > 0,
 		Mixed:                 true,
 		MixedHistogramOnLeft:  histOnLeft,
@@ -303,19 +303,4 @@ func lowerMixedFloatArm(expr parser.Expr, s schema.Metrics, ctx lowerCtx) (chpla
 		return nil, err
 	}
 	return provenFloatRowsSchema(plan, s), nil
-}
-
-// mixedExpHistogramMatch translates b's `on`/`ignoring` vector-matching
-// clause (or the default, when absent) into the [chplan.VectorMatch] the
-// mixed `or`'s own shadow resolution needs — shared by
-// [lowerMixedExpHistogramSetOp] and histogram_native_mixed_or_aggregate.go's
-// `sum`/`avg`-wrapped lowering, which needs the identical shadow test
-// before it ever reaches its own aggregation-level grouping.
-func mixedExpHistogramMatch(b *parser.BinaryExpr) chplan.VectorMatch {
-	match := chplan.VectorMatch{}
-	if b.VectorMatching != nil {
-		match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
-		match.On = b.VectorMatching.On
-	}
-	return match
 }

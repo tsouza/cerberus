@@ -54,8 +54,9 @@ type sampleRoleRefs struct {
 // forwards the input's.
 type sampleRoleRewrite struct {
 	// name is the series' new metric name. It gives the projection a
-	// metric-name column where the input has none, unless the input has no
-	// timestamp either: a sample layout names only timed rows.
+	// metric-name column where the input has none, and a timestamp column
+	// too where the input is an instant range function's: a sample layout
+	// names only timed rows.
 	name       chplan.Expr
 	attributes chplan.Expr
 	value      chplan.Expr
@@ -205,7 +206,7 @@ func projectSampleRoles(
 		panic("promql: mixed payload preservation cannot rewrite the float placeholder; use an explicit payload-transform lowering")
 	}
 	var projections []chplan.Projection
-	if changed.name != nil && refs.Timestamp != nil {
+	if changed.name != nil {
 		projections = append(projections, chplan.Projection{Expr: changed.name, Alias: s.MetricNameColumn})
 	} else if layout.canonical || refs.MetricName != nil {
 		if policy.name == dropSampleName || refs.MetricName == nil {
@@ -224,6 +225,8 @@ func projectSampleRoles(
 	}
 	if refs.Timestamp != nil {
 		projections = append(projections, sampleForwardColumn(refs.Timestamp, s.TimestampColumn, layout.anchored || layout.materializeAliases))
+	} else if changed.name != nil {
+		projections = append(projections, chplan.Projection{Expr: chplan.NowNanoMinusStaleness(), Alias: s.TimestampColumn})
 	}
 	if changed.value != nil {
 		projections = append(projections, chplan.Projection{Expr: changed.value, Alias: s.ValueColumn})

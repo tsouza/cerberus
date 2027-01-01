@@ -174,7 +174,7 @@ func comparisonVectorVectorOverMixedExpHistogramSetOp(expr parser.Expr, s schema
 	if !rhsOk {
 		return nil, nil, "", chplan.VectorMatch{}, chplan.CardOneToOne, nil, false, false
 	}
-	return lhsSetOp, rhsSetOp, chOp, mixedExpHistogramMatch(b), card, include, b.ReturnBool, true
+	return lhsSetOp, rhsSetOp, chOp, binaryMatchClause(b), card, include, b.ReturnBool, true
 }
 
 // lowerComparisonVectorVectorOverMixedExpHistogramSetOp lowers the shape

@@ -1218,9 +1218,9 @@ const adaptiveAggregatorNoByteLimit = 0
 //     (planShapeFacts.wideWindowReduction);
 //   - where no window gains from the stamp (planShapeFacts.stagingWindow). The
 //     adaptive aggregator takes no LowCardinality key, and a range query's
-//     latest-sample grid keys on the metric name, which is one: the stored
-//     column, or a constant that keeps its type for that reason
-//     (internal/promql's seriesNameExpr). Over a String constant the second
+//     latest-sample grid keys on the metric name, which its lowering casts to
+//     one (internal/promql's closedStaleResampleInput): the column is a String
+//     in the stock collector exporter's tables. Over a String name the second
 //     query below stages its window's rows and peaks at 318 MiB.
 //
 // Measured on 26.8.48.11, query_range over 1 h at a 60 s step, 20,000 series
@@ -1241,9 +1241,10 @@ const adaptiveAggregatorNoByteLimit = 0
 //	the same match over increase()                       500   263 / 9     192 / 10
 //
 // A match on every label and a set operator keep the stamp above a window that
-// gains from it: sum by (instance) (increase(c[5m])) divided by itself peaks at
-// 432 MiB unstamped and 453 stamped over 10,000 groups, 263 and 201 over 500;
-// joined to itself by `and`, at 495 and 475, 480 and 344.
+// gains from it, which costs many groups less than it saves few. Unstamped and
+// stamped, sum by (instance) (increase(c[5m])) divided by itself peaks at 432
+// and 453 MiB over 10,000 groups, 263 and 201 over 500; joined to itself by
+// `and`, at 495 and 475, 480 and 344.
 //
 // The plan does not show the number of groups. No other setting tells the two
 // ends apart: adaptive_aggregator_freeze_threshold_bytes=0 leaves the windows

@@ -149,16 +149,11 @@ func namedTrimRows(node chplan.Node, names map[chplan.SampleKind]string, other c
 	}
 	rows := trimKindRows(node, kinds, s)
 	if other != nil {
-		match := chplan.VectorMatch{}
-		if b.VectorMatching != nil {
-			match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
-			match.On = b.VectorMatching.On
-		}
 		rows = &chplan.VectorSetOp{
 			Left:             rows,
 			Right:            other,
 			Op:               chplan.VectorSetAnd,
-			Match:            match,
+			Match:            vectorSetOpMatch(b),
 			StepAligned:      ctx.step > 0,
 			MetricNameColumn: s.MetricNameColumn,
 			AttributesColumn: s.AttributesColumn,

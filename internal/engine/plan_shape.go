@@ -64,8 +64,9 @@ type planShapeFacts struct {
 	// (sampleWindowNode) somewhere in the plan.
 	sampleWindow bool
 	// stagingWindow: a sample window other than a selector's latest-sample
-	// grid. That grid keys on the metric name, a LowCardinality column, and
-	// the adaptive aggregator takes no such key.
+	// grid. That grid keys on the metric name, which its lowering reads as a
+	// LowCardinality whatever the stored column's type is (internal/promql's
+	// closedStaleResampleInput), and the adaptive aggregator takes no such key.
 	stagingWindow bool
 	// histogramWindow: an exponential-histogram counter window
 	// (histogramSampleWindowNode), whose rows carry whole bucket arrays.
@@ -264,8 +265,10 @@ func evaluatesSteps(n chplan.Node) bool {
 
 // groupsOperands reports whether n is a vector match that aggregates an
 // operand by a key it computes from the labels: one on(...) or ignoring(...)
-// some labels. A match on every label, and a set operator, peak no higher with
-// the adaptive aggregator off.
+// some labels. A match on every label, and a set operator, do not count: above
+// a window the adaptive aggregator stages, they can peak higher with it off when
+// they keep many groups, and peak lower when they keep few
+// (applyHistogramAdaptiveAggregatorOff has the measurements).
 func groupsOperands(n chplan.Node) bool {
 	switch v := n.(type) {
 	case *chplan.VectorJoin:
