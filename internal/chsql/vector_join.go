@@ -1027,8 +1027,8 @@ func matchesOnName(m chplan.VectorMatch) bool {
 	return m.On && slices.Contains(m.Labels, metricNameLabel)
 }
 
-// labelsWithoutName returns labels without `__name__`, which no label set
-// of the Attributes map holds.
+// labelsWithoutName returns labels without `__name__`, which a match reads
+// from the series' metric name rather than from its Attributes map.
 func labelsWithoutName(labels []string) []string {
 	out := make([]string, 0, len(labels))
 	for _, l := range labels {
@@ -1249,8 +1249,8 @@ func setOpMatchKeyFrag(m chplan.VectorMatch, metricNameCol, attrsCol string) Fra
 	labels := make([]string, 0, len(m.Labels))
 	matchMetricName := false
 	for _, label := range m.Labels {
-		if label == metricNameLabel {
-			matchMetricName = m.On
+		if label == metricNameLabel && m.On {
+			matchMetricName = true
 			continue
 		}
 		labels = append(labels, label)

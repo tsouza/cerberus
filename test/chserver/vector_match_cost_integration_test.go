@@ -38,7 +38,9 @@ var matchCostBuilds = []string{
 // match_instance_bytes has matchCostInstances series, one per instance and pod,
 // more than the 16,384 keys at which ClickHouse's adaptive aggregator freezes a
 // thread's table, in matchCostParts parts as a table still being written has.
-// The queries on it range over the last matchCostInstanceWindow.
+// The queries on it range over the last matchCostInstanceWindow, and the match
+// of two aggregates, whose join ClickHouse 26.3 takes about 70 s of CPU for at
+// that window, over the last matchCostMatchWindow.
 const (
 	matchCostPods       = 1000
 	matchCostContainers = 3
@@ -55,6 +57,7 @@ const (
 
 	matchCostInstances      = 20_000
 	matchCostInstanceWindow = time.Hour
+	matchCostMatchWindow    = 15 * time.Minute
 	matchCostParts          = 4
 )
 
@@ -96,6 +99,11 @@ var matchCostQueries = []struct {
 		matchCostInstanceWindow,
 		"testdata/max_over_sum_v1.25.0.sql",
 	},
+	{
+		`max by (instance) (match_instance_bytes) + on(instance) max by (instance) (match_instance_bytes)`,
+		matchCostMatchWindow,
+		"testdata/match_of_maxes_v1.25.0.sql",
+	},
 }
 
 // matchCostSpillBytes is where v1.25.0 spilled an aggregation or a sort to
@@ -113,8 +121,8 @@ var matchCostReferenceSettings = clickhouse.Settings{
 }
 
 // TestVectorMatchCost_StaysWithTheReference serves dashboard range queries
-// that keep a group per series and step, group_left joins and aggregates over
-// an aggregate, through the production handler, and requires the statement each
+// that keep a group per series and step, group_left joins, aggregates over an
+// aggregate and a match of two aggregates, through the production handler, and requires the statement each
 // dispatches to answer what v1.25.0's does within matchCostMaxRatio of its CPU
 // and peak memory (#5195, #5196). It needs this many series: the hash tables
 // it measures are lost in a small query's fixed costs.

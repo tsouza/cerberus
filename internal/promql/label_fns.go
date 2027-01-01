@@ -3,6 +3,7 @@ package promql
 import (
 	"fmt"
 
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -117,12 +118,54 @@ func lowerLabelCall(c *parser.Call, s schema.Metrics, load func() (chplan.Node, 
 	if err != nil {
 		return nil, err
 	}
-	project, err := projectAttributesOverInner(inner, s, mixedLabelFamily, func(refs sampleRoleRefs) chplan.Expr { return attrs(refs.Attributes) })
+	project, err := projectLabelsOverInner(inner, s, mixedLabelFamily, func(refs sampleRoleRefs) sampleRoleRewrite {
+		if refs.MetricName == nil {
+			return rewriteLabels(c, attrs, &chplan.LitString{V: ""}, refs.Attributes)
+		}
+		return rewriteLabels(c, attrs, refs.MetricName, refs.Attributes)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return guardLabelRewriteCollision(project, s), nil
 }
+
+// rewriteLabels applies build, the label-map rewrite of the validated
+// label_replace or label_join call c, to one series: attrs is its label map
+// and name its stored metric name.
+//
+// A call that writes `__name__` also gives the series that metric name, which
+// is where a vector match, a comparison's result and the response read it.
+// The name is read back from the rewrite of a label map holding the current
+// one's wire spelling, which stays the series' name where label_replace's
+// regex does not match. The rewrite reads its label map many times, so it runs
+// in a lambda over that map, as [wireNameExpr] does over the name.
+func rewriteLabels(c *parser.Call, build func(chplan.Expr) chplan.Expr, name, attrs chplan.Expr) sampleRoleRewrite {
+	rewrite := sampleRoleRewrite{attributes: build(attrs)}
+	if !callWritesMetricName(c) {
+		return rewrite
+	}
+	nameKey := &chplan.InlineString{V: model.MetricNameLabel}
+	named := &chplan.FuncCall{Fn: chplan.FnMapMerge, Args: []chplan.Expr{
+		chplan.CloneExpr(attrs),
+		&chplan.FuncCall{Fn: chplan.FnMap, Args: []chplan.Expr{
+			nameKey, &chplan.FuncCall{Fn: chplan.FnToString, Args: []chplan.Expr{wireNameExpr(name)}},
+		}},
+	}}
+	written := &chplan.FuncCall{Fn: chplan.FnArrayMap, Args: []chplan.Expr{
+		&chplan.Lambda{
+			Params: []string{namedLabelsParam},
+			Body:   &chplan.Subscript{Container: build(&chplan.BareIdent{Name: namedLabelsParam}), Key: nameKey},
+		},
+		&chplan.FuncCall{Fn: chplan.FnArray, Args: []chplan.Expr{named}},
+	}}
+	rewrite.name = &chplan.FuncCall{Fn: chplan.FnArrayElement, Args: []chplan.Expr{written, &chplan.LitInt{V: 1}}}
+	return rewrite
+}
+
+// namedLabelsParam is [rewriteLabels]' lambda parameter, a label map that
+// holds the metric name.
+const namedLabelsParam = "named_labels"
 
 // labelJoinAttributes validates label_join's string arguments and builds the
 // label-map expression shared by ordinary float rows and histogram rows.
@@ -188,6 +231,14 @@ func stringArg(e parser.Expr, fnName, paramName string) (string, error) {
 // payload policies while replacing only its label map. Pure histogram inputs
 // remain on their existing histogram-aware lowering path.
 func projectAttributesOverInner(inner chplan.Node, s schema.Metrics, family mixedWrapperFamily, build func(sampleRoleRefs) chplan.Expr) (*chplan.Project, error) {
+	return projectLabelsOverInner(inner, s, family, func(refs sampleRoleRefs) sampleRoleRewrite {
+		return sampleRoleRewrite{attributes: build(refs)}
+	})
+}
+
+// projectLabelsOverInner is projectAttributesOverInner for a rewrite that
+// may also give the series a new metric name.
+func projectLabelsOverInner(inner chplan.Node, s schema.Metrics, family mixedWrapperFamily, rewrite func(sampleRoleRefs) sampleRoleRewrite) (*chplan.Project, error) {
 	payload := preserveMixedSamplePayload
 	if mixedRowsNeedPreparation(inner) && family == mixedLabelFamily {
 		var err error
@@ -203,7 +254,7 @@ func projectAttributesOverInner(inner chplan.Node, s schema.Metrics, family mixe
 	return projectSampleRoles(inner, s,
 		sampleProjectionPolicy{name: preserveSampleName, payload: payload},
 		derivedSampleProjectionLayout(inner),
-		func(refs sampleRoleRefs) sampleRoleRewrite { return sampleRoleRewrite{attributes: build(refs)} }), nil
+		rewrite), nil
 }
 
 // labelPayloadPolicy maps this family's table mode to the forwarder's actual

@@ -1059,7 +1059,6 @@ func TestApplyHistogramAdaptiveAggregatorOff_SampleWindowStamps(t *testing.T) {
 		"summed rate grid": &chplan.RangeWindowGridNativeVectorAgg{Input: &chplan.RangeWindowGridNative{
 			Input: &chplan.Scan{Table: "otel_metrics_sum"},
 		}},
-		"selector lookback grid": &chplan.RangeWindowStaleResample{Input: &chplan.Scan{Table: "otel_metrics_gauge"}},
 		"two windows joined": &chplan.HistogramVectorJoin{
 			Left:  &chplan.HistogramQuantileNative{Input: expHistogramWindowAggregate(true)},
 			Right: &chplan.HistogramQuantileNative{Input: expHistogramWindowAggregate(true)},
@@ -1115,6 +1114,8 @@ func TestApplyHistogramAdaptiveAggregatorOff_OtherShapesStampNothing(t *testing.
 		}
 	}
 	cases := map[string]chplan.Node{
+		// Its rows are keyed on a LowCardinality column, so none are staged.
+		"selector lookback grid":                &chplan.RangeWindowStaleResample{Input: &chplan.Scan{Table: "otel_metrics_gauge"}},
 		"exp bare-selector lookback":            &chplan.HistogramQuantileNative{Input: expHistogramWindowAggregate(false)},
 		"exp cross-series merge":                merge,
 		"classic bucket-array window":           classicWindow,

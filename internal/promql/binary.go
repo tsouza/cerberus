@@ -3,6 +3,7 @@ package promql
 import (
 	"fmt"
 
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/tsouza/cerberus/internal/chplan"
@@ -687,6 +688,11 @@ func lowerVectorSetOp(b *parser.BinaryExpr, s schema.Metrics, ctx lowerCtx) (chp
 	if b.VectorMatching != nil {
 		match.Labels = append([]string(nil), b.VectorMatching.MatchingLabels...)
 		match.On = b.VectorMatching.On
+	}
+	if !match.On && (writesMetricName(b.LHS) || writesMetricName(b.RHS)) {
+		// The label map of a series whose name was written holds it
+		// ([rewriteLabels]), and only on(__name__) matches on the name.
+		match.Labels = append(match.Labels, model.MetricNameLabel)
 	}
 
 	if kind == chplan.VectorSetOr {

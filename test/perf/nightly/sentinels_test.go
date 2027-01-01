@@ -13,7 +13,7 @@ import (
 // broken request in the real-ClickHouse integration lane, where a driver
 // error is much more expensive to root-cause than this unit check.
 func TestSentinels_Roster(t *testing.T) {
-	const wantCount = 12
+	const wantCount = 13
 	if len(Sentinels) != wantCount {
 		t.Fatalf("len(Sentinels) = %d, want %d", len(Sentinels), wantCount)
 	}
@@ -67,7 +67,6 @@ func TestSentinels_SampleWindowsWantAdaptiveAggregatorOff(t *testing.T) {
 	want := map[string]bool{
 		"classic_histogram_quantile_by_route": true,
 		"native_histogram_quantiles_rate":     true,
-		"pod_status_reason_gauge":             true,
 	}
 	for _, line := range []struct {
 		version chopt.Version
@@ -89,6 +88,29 @@ func TestSentinels_SampleWindowsWantAdaptiveAggregatorOff(t *testing.T) {
 				t.Errorf("%s on %s wants %v; want enable_adaptive_aggregator=0", s.Name, line.version, wanted)
 			}
 		}
+	}
+}
+
+// TestSentinels_CountOverCountGoesWithoutTheAggregatorStamp pins the sentinel
+// that keeps many groups above its window (#5196): the stamp is absent from its
+// statement, and no sentinel both wants a setting and wants it absent.
+func TestSentinels_CountOverCountGoesWithoutTheAggregatorStamp(t *testing.T) {
+	carriers := 0
+	for _, s := range Sentinels {
+		for _, want := range s.WantSettings {
+			if slices.Contains(s.AbsentQuerySettings, want.Name) {
+				t.Errorf("%s wants %s both set and absent", s.Name, want.Name)
+			}
+		}
+		if s.Name == "count_over_count_every_series" {
+			carriers++
+			if !slices.Equal(s.AbsentQuerySettings, []string{"enable_adaptive_aggregator"}) {
+				t.Errorf("%s: AbsentQuerySettings = %v; want [enable_adaptive_aggregator]", s.Name, s.AbsentQuerySettings)
+			}
+		}
+	}
+	if carriers != 1 {
+		t.Errorf("%d sentinels named count_over_count_every_series, want 1", carriers)
 	}
 }
 

@@ -351,6 +351,33 @@ func TestVectorMatchingParity_ChDB(t *testing.T) {
 		// right-hand duplicate fails.
 		`label_replace(dup_b, "job", "same", "", "") + on(job) vector(1)`,
 		`vector(1) + on(job) label_replace(dup_b, "job", "same", "", "")`,
+		// A name label_replace or label_join writes is the series' metric
+		// name: a match reads it, a comparison and a set operator keep it.
+		`label_replace(dup_c, "__name__", "foo", "job", "(.*)")`,
+		`label_replace(dup_c, "__name__", "foo", "job", "(.*)") * on(job, __name__) dup_c`,
+		`dup_c * on(job, __name__) label_replace(dup_c, "__name__", "foo", "job", "(.*)")`,
+		`inc_b * on(job, __name__) label_replace(dup_c, "__name__", "inc_b", "", "")`,
+		`inc_b * on(job, __name__) label_join(dup_c, "__name__", "_", "job")`,
+		`label_join(dup_c, "__name__", "_", "job") * on(__name__) dup_c`,
+		`label_replace(dup_c, "__name__", "foo", "job", "(.*)") * on(job, __name__) group_left dup_c`,
+		`dup_c * on(job, __name__) group_right label_replace(dup_c, "__name__", "foo", "job", "(.*)")`,
+		`dup_c * on(job) group_left(__name__) label_replace(dup_c, "__name__", "foo", "job", "(.*)")`,
+		`label_replace(dup_c, "__name__", "foo", "job", "(.*)") > on(job, __name__) dup_c`,
+		`label_replace(dup_c, "__name__", "foo", "", "") == label_replace(dup_c, "__name__", "foo", "", "")`,
+		`label_replace(dup_c, "__name__", "foo", "job", "(.*)") and on(__name__) dup_c`,
+		`dup_c and on(job, __name__) label_join(dup_c, "__name__", "_", "job")`,
+		`inc_b and on(__name__) label_replace(dup_c, "__name__", "inc_b", "", "")`,
+		`label_replace(dup_c, "__name__", "foo", "job", "(.*)") unless on(__name__) dup_c`,
+		`dup_c or on(__name__) label_replace(dup_c, "__name__", "foo", "job", "(.*)")`,
+		`inc_b or on(__name__) label_replace(dup_c, "__name__", "inc_b", "", "")`,
+		`inc_b or label_replace(dup_c, "__name__", "foo", "job", "(.*)")`,
+		`dup_c and label_join(dup_c, "__name__", "_", "job")`,
+		// A regex that does not match leaves the name.
+		`label_replace(dup_c, "__name__", "foo", "job", "other") * on(__name__) dup_c`,
+		`label_replace({__name__=~"nm_a|nm_b"}, "__name__", "foo", "__name__", "nm_a") and on(__name__) nm_b`,
+		`label_replace(rate(dup_c[2m]), "__name__", "foo", "", "") * on(__name__) dup_c`,
+		`label_replace(hb_exp_hist, "__name__", "foo", "", "") + on(__name__) hb_exp_hist`,
+		`label_replace(hb_exp_hist, "__name__", "foo", "", "") and on(__name__) hb_exp_hist`,
 	}
 	var queries []vmQuery
 	for _, expr := range exprs {

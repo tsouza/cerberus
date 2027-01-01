@@ -389,8 +389,10 @@ func TestPerfNightlyRealCH(t *testing.T) {
 					}
 
 					// The settings prong, on every repeat like the status check:
-					// a stamp the peak depends on must reach every dispatch.
-					if wants := sentinel.WantedOn(line); len(wants) > 0 {
+					// a stamp the peak depends on must reach every dispatch, and
+					// one the engine withholds must reach none. The second is not
+					// fatal, so a run that carries it still reports its peak.
+					if wants := sentinel.WantedOn(line); len(wants) > 0 || len(sentinel.AbsentQuerySettings) > 0 {
 						_, stamped, err := dispatchedStatement(ctx, pipelineConns[sentinel.Deployment], queryID)
 						if err != nil {
 							t.Fatalf("%s repeat %d: %v", sentinel.Name, i, err)
@@ -399,6 +401,12 @@ func TestPerfNightlyRealCH(t *testing.T) {
 							if got := stamped[want.Name]; got != want.Value {
 								t.Fatalf("%s repeat %d: the dispatched statement ran with %s=%v, want %s on ClickHouse %s — %s may have regressed",
 									sentinel.Name, i, want.Name, got, want.Value, version, sentinel.Family)
+							}
+						}
+						for _, name := range sentinel.AbsentQuerySettings {
+							if got, ok := stamped[name]; ok {
+								t.Errorf("%s repeat %d: the dispatched statement ran with %s=%v, want it unset on ClickHouse %s — %s may have regressed",
+									sentinel.Name, i, name, got, version, sentinel.Family)
 							}
 						}
 					}
@@ -628,10 +636,11 @@ func knownSettings(ctx context.Context, t *testing.T, conn driver.Conn) map[stri
 	return known
 }
 
-// settingsServerKnows is the subset of settings the server has. Every
+// settingsServerKnows is the subset of settings the server has. A
 // Sentinel.QuerySettings entry switches a server mechanism off so it cannot
-// carry state between repeats (settingUseQueryConditionCache); a server
-// without the setting has no such mechanism — the query condition cache
+// carry state between repeats (settingUseQueryConditionCache), or fixes what
+// the host would otherwise decide (settingMaxThreads); a server without the
+// setting has no such mechanism — the query condition cache
 // arrived in 25.3 — and rejects the unknown name outright, so the entry is
 // dropped there rather than sent.
 func settingsServerKnows(settings map[string]any, known map[string]bool) map[string]any {
