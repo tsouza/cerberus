@@ -1124,13 +1124,24 @@ func (n NativeStalenessLowerer) LowerStaleness(in stalenessLowerInput) chplan.No
 	}
 }
 
+// closedStaleResampleInput closes input to the four sample columns a
+// RangeWindowStaleResample reads, its metric name as a LowCardinality whatever
+// type the stored column has: cerberus's own tables store one, the stock
+// collector exporter's a String. The node groups by that name, and ClickHouse
+// 26.8's adaptive aggregator takes no LowCardinality key, so it never stages
+// the node's rows. The engine relies on that to leave the aggregator on for the
+// groups above (planShapeFacts.stagingWindow). The matchers below still read
+// the stored column, so they prune as they would without the cast.
 func closedStaleResampleInput(input chplan.Node, metricName, attributes, timestamp, value string) chplan.Node {
-	return closeToColumns(input, []chplan.Column{
+	closed := closeToColumns(input, []chplan.Column{
 		{Name: metricName, Role: chplan.RoleMetricName},
 		{Name: attributes, Role: chplan.RoleAttributes},
 		{Name: timestamp, Role: chplan.RoleTimestamp},
 		{Name: value, Role: chplan.RoleValue},
 	})
+	name := &closed.Projections[0]
+	name.Expr = &chplan.FuncCall{Fn: chplan.FnToLowCardinality, Args: []chplan.Expr{name.Expr}}
+	return closed
 }
 
 // FanoutChangesLowerer is the concrete DEFAULT ChangesLowerer: it returns the

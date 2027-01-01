@@ -2312,8 +2312,8 @@ const (
 	// (#5196): its groups, one per step, can far outnumber the windows'
 	// series, and per-thread tables hold several copies of them. Neither does
 	// a range query over latest samples alone, whose windows key on the
-	// metric name, a LowCardinality column the adaptive aggregator does not
-	// take.
+	// metric name read as a LowCardinality, a key the adaptive aggregator does
+	// not take.
 	//
 	// It is RESULT-EQUIVALENT: the adaptive aggregator is an execution
 	// strategy, and either path emits the same groups with the same states.
