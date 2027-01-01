@@ -151,10 +151,8 @@ var nameKeepingRangeFunctions = map[string]bool{"last_over_time": true, "first_o
 // its arguments carry.
 func callNameState(c *parser.Call) nameState {
 	name := c.Func.Name
-	if name == "label_replace" || name == "label_join" {
-		if dst, ok := c.Args[labelFunctionDstArg].(*parser.StringLiteral); !ok || dst.Val == model.MetricNameLabel {
-			return namesVary
-		}
+	if callWritesMetricName(c) {
+		return namesVary
 	}
 	if nameDroppingFunctions[name] {
 		return namesNone
@@ -170,6 +168,29 @@ func callNameState(c *parser.Call) nameState {
 		state = combineNameStates(state, exprNameState(arg))
 	}
 	return state
+}
+
+// callWritesMetricName reports whether c is a label_replace or label_join
+// whose destination label is `__name__`.
+func callWritesMetricName(c *parser.Call) bool {
+	if c.Func.Name != fnLabelReplace && c.Func.Name != fnLabelJoin {
+		return false
+	}
+	dst, ok := tryStringLiteral(c.Args[labelFunctionDstArg])
+	return ok && dst == model.MetricNameLabel
+}
+
+// writesMetricName reports whether e calls a label function that writes
+// `__name__` anywhere.
+func writesMetricName(e parser.Expr) bool {
+	found := false
+	parser.Inspect(e, func(n parser.Node, _ []parser.Node) error {
+		if c, ok := n.(*parser.Call); ok && callWritesMetricName(c) {
+			found = true
+		}
+		return nil
+	})
+	return found
 }
 
 // labelFunctionDstArg is the position of label_replace's and label_join's
