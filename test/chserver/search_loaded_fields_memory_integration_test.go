@@ -5,6 +5,7 @@ package chserver
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -182,9 +183,7 @@ func (s *server) medianCost(ctx context.Context, t *testing.T, statement boundSt
 		"use_query_condition_cache": 0,
 		"max_untracked_memory":      0,
 	}
-	for name, v := range statement.settings {
-		settings[name] = v
-	}
+	maps.Copy(settings, statement.settings)
 	peaks, cpus := make([]int64, 0, runs), make([]int64, 0, runs)
 	for i := range runs {
 		qid := fmt.Sprintf("%s-%d-%d", label, i, time.Now().UnixNano())

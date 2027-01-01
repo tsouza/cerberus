@@ -232,17 +232,18 @@ func TestAttrStrategyJSON_ReadsTheTextAMapHolds(t *testing.T) {
 		{`null`, ""},
 	}
 	var want []sql.NullString
-	seed := "CREATE OR REPLACE TABLE attrs_values (id UInt32, ResourceAttributes JSON) ENGINE = MergeTree ORDER BY id;\n" +
+	var seed strings.Builder
+	seed.WriteString("CREATE OR REPLACE TABLE attrs_values (id UInt32, ResourceAttributes JSON) ENGINE = MergeTree ORDER BY id;\n" +
 		"CREATE OR REPLACE TABLE attrs_declared (id UInt32, ResourceAttributes JSON(s String, l LowCardinality(String), n Int64)) ENGINE = MergeTree ORDER BY id;\n" +
 		`INSERT INTO attrs_declared SELECT 1, '{"s":"text","l":"low","n":7}';` + "\n" +
-		"INSERT INTO attrs_values VALUES "
+		"INSERT INTO attrs_values VALUES ")
 	for i, v := range values {
-		seed += fmt.Sprintf("(%d, '{\"k\":%s}'), ", i, strings.ReplaceAll(v.json, `\`, `\\`))
+		fmt.Fprintf(&seed, "(%d, '{\"k\":%s}'), ", i, strings.ReplaceAll(v.json, `\`, `\\`))
 		want = append(want, ns(v.text))
 	}
-	seed += fmt.Sprintf("(%d, '{}');", len(values))
+	fmt.Fprintf(&seed, "(%d, '{}');", len(values))
 	want = append(want, ns(""))
-	if _, err := db.Exec(seed); err != nil {
+	if _, err := db.Exec(seed.String()); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 

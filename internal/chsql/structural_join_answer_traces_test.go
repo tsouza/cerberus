@@ -49,9 +49,9 @@ func TestEmitStructural_AnswerTracesConfineEveryWalk(t *testing.T) {
 				t.Errorf("the answer traces render %d times, want %d:\n%s", got, tc.want, sql)
 			}
 			for _, step := range strings.Split(sql, "UNION ALL SELECT DISTINCT t.")[1:] {
-				end := strings.Index(step, ") SELECT DISTINCT")
-				if end >= 0 && strings.Contains(step[:end], answerTracesMarker) {
-					t.Errorf("a step tests the answer traces:\n%s", step[:end])
+				before, _, ok := strings.Cut(step, ") SELECT DISTINCT")
+				if ok && strings.Contains(before, answerTracesMarker) {
+					t.Errorf("a step tests the answer traces:\n%s", before)
 				}
 			}
 		})
